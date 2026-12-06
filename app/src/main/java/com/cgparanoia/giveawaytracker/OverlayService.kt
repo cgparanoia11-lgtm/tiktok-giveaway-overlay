@@ -96,7 +96,7 @@ class OverlayService : Service() {
  private fun expand(){ if(expanded)return; expanded=true
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),dp(10),dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
-  val settings=TextView(this).apply { text="⚙"; textSize=19f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(8),dp(3),dp(8),dp(3)); setOnClickListener { showSettings() } }
+  val settings=TextView(this).apply { text="Settings"; textSize=14f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(8),dp(3),dp(8),dp(3)); setOnClickListener { showSettings() } }
   toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,true); panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
