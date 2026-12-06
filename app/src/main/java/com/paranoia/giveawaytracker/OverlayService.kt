@@ -1,0 +1,182 @@
+package com.cgparanoia.giveawaytracker
+
+import android.app.*
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.PixelFormat
+import android.os.*
+import android.view.*
+import android.view.Gravity
+import android.widget.*
+import android.graphics.Color
+
+class OverlayService : Service() {
+ private lateinit var wm:WindowManager
+ private var bubble:TextView?=null
+ private var panel:LinearLayout?=null
+ private var panelParams:WindowManager.LayoutParams?=null
+ private var bubbleParams:WindowManager.LayoutParams?=null
+ private var expanded=false
+ private var opacity=210
+ private var panelWidth=300
+ private var panelHeight=420
+ private var overlayTextSize=15f
+ private val active=mutableListOf<Entry>()
+ private var ticker:CountDownTimer?=null
+ data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L)
+
+ private val timerReceiver = object : BroadcastReceiver() {
+  override fun onReceive(context:Context?, intent:Intent?) {
+   val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
+   val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
+   if(seconds>0) {
+    val label=detectedName.ifBlank { "TikTok Live" }.trim()
+    // Keep one live countdown per channel. Returning to a channel updates its
+    // existing row instead of creating another copy or overwriting another channel.
+    val existing=active.firstOrNull { it.name.equals(label,true) }
+    if(existing!=null) {
+     existing.millis=seconds*1000L
+    } else {
+     active.add(Entry(label,seconds*1000L))
+    }
+    refresh()
+   }
+  }
+ }
+
+ override fun onCreate(){ super.onCreate(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
+  val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
+  if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
+  if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Giveaway Tracker running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
+  val b=TextView(this).apply { text="🎁"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(18,12,18,12); background=rounded(0xFF4055AA.toInt(),opacity) }
+  bubble=b; bubbleParams=lp(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT); wm.addView(b,bubbleParams)
+  var downX=0f; var downY=0f; var startX=0; var startY=0; var moved=false; var downAt=0L
+  b.setOnTouchListener { _,event ->
+   val p=bubbleParams ?: return@setOnTouchListener false
+   when(event.action){
+    MotionEvent.ACTION_DOWN -> { downX=event.rawX; downY=event.rawY; startX=p.x; startY=p.y; moved=false; downAt=SystemClock.elapsedRealtime(); true }
+    MotionEvent.ACTION_MOVE -> { val dx=(event.rawX-downX).toInt(); val dy=(event.rawY-downY).toInt(); if(kotlin.math.abs(dx)>5||kotlin.math.abs(dy)>5)moved=true; p.x=(startX+dx).coerceAtLeast(0); p.y=(startY+dy).coerceAtLeast(0); wm.updateViewLayout(b,p); true }
+    MotionEvent.ACTION_UP -> { if(!moved){ if(SystemClock.elapsedRealtime()-downAt>650L) showSettings() else if(expanded)collapse() else expand() }; true }
+    else -> true
+   }
+  }
+  startTicker()
+ }
+ private fun rounded(color:Int,alpha:Int)=android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(alpha,Color.red(color),Color.green(color),Color.blue(color))); cornerRadius=18f }
+ private fun dp(value:Int):Int = (value * resources.displayMetrics.density).toInt()
+ private fun lp(w:Int,h:Int,focusable:Boolean=false)=WindowManager.LayoutParams(
+  if(w==WindowManager.LayoutParams.WRAP_CONTENT) w else dp(w),
+  if(h==WindowManager.LayoutParams.WRAP_CONTENT) h else dp(h),
+  if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
+  if(focusable) WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+  PixelFormat.TRANSLUCENT
+ ).apply { gravity=Gravity.TOP or Gravity.START; x=18; y=180; if(focusable) softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE }
+ private fun attachDrag(view:View, params:WindowManager.LayoutParams){
+  val target=panel ?: return
+  var downX=0f; var downY=0f; var startX=0; var startY=0
+  view.setOnTouchListener { _,e -> when(e.action){
+   MotionEvent.ACTION_DOWN -> { downX=e.rawX; downY=e.rawY; startX=params.x; startY=params.y; true }
+   MotionEvent.ACTION_MOVE -> { params.x=(startX+(e.rawX-downX)).toInt().coerceAtLeast(0); params.y=(startY+(e.rawY-downY)).toInt().coerceAtLeast(0); try{wm.updateViewLayout(target,params)}catch(_:Exception){}; true }
+   else -> true
+  } }
+ }
+ private fun expand(){ if(expanded)return; expanded=true
+  val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),dp(10),dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
+  val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
+  val clear=TextView(this).apply { text="Clear"; textSize=12f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(7),dp(3),dp(7),dp(3)); setOnClickListener {
+   val confirm=AlertDialog.Builder(this@OverlayService)
+    .setTitle("Clear all timers?")
+    .setMessage("Are you sure you want to clear every active timer?")
+    .setPositiveButton("Yes") { _, _ -> active.clear(); refresh(); Toast.makeText(this@OverlayService,"All timers cleared",Toast.LENGTH_SHORT).show() }
+    .setNegativeButton("No",null)
+    .create()
+   confirm.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+   confirm.show()
+  } }
+  val settings=TextView(this).apply { text="Settings"; textSize=14f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(8),dp(3),dp(8),dp(3)); setOnClickListener { showSettings() } }
+  toolbar.addView(clear); toolbar.addView(settings); box.addView(toolbar)
+  val params=lp(panelWidth,panelHeight,false); panelParams=params
+  val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
+  val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+  panel=box; wm.addView(box,params); attachDrag(toolbar,params); refresh()
+ }
+ private fun showSettings(){
+  val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(8),dp(18),dp(4)) }
+  val channel=EditText(this).apply { hint="Streamer / channel name"; setSingleLine() }
+  val secs=EditText(this).apply { hint="Seconds remaining"; inputType=2; setSingleLine() }
+  content.addView(channel); content.addView(secs)
+  content.addView(Button(this).apply { text="Add timer manually"; setOnClickListener {
+   val n=channel.text.toString().trim(); val s=secs.text.toString().toLongOrNull()
+   if(n.isNotEmpty()&&s!=null&&s>0){active.add(Entry(n,s*1000));channel.text.clear();secs.text.clear();refresh();Toast.makeText(this@OverlayService,"Timer added",Toast.LENGTH_SHORT).show()}
+   else Toast.makeText(this@OverlayService,"Enter a name and seconds",Toast.LENGTH_SHORT).show()
+  } })
+  content.addView(TextView(this).apply { text="Text size"; setPadding(0,dp(8),0,0) })
+  content.addView(SeekBar(this).apply {
+   max=14; progress=(overlayTextSize.toInt()-10).coerceIn(0,14)
+   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){overlayTextSize=(10+v).toFloat();refresh()}}
+    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
+   })
+  })
+  content.addView(TextView(this).apply { text="Window size"; setPadding(0,dp(8),0,0) })
+  content.addView(SeekBar(this).apply {
+   max=100; progress=(((panelWidth-160)*100)/280).coerceIn(0,100)
+   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelWidth=160+v*28/10;panelHeight=180+v*48/10;panelParams?.let{it.width=dp(panelWidth);it.height=dp(panelHeight);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
+    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
+   })
+  })
+  content.addView(TextView(this).apply { text="Transparency"; setPadding(0,dp(8),0,0) })
+  content.addView(SeekBar(this).apply {
+   max=100;progress=((opacity-70)*100/185).coerceIn(0,100)
+   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){opacity=70+v*185/100;panel?.background=rounded(0xFF202432.toInt(),opacity);bubble?.background=rounded(0xFF4055AA.toInt(),opacity)}}
+    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
+   })
+  })
+  val dialog=AlertDialog.Builder(this).setTitle("Giveaway Tracker Settings").setView(content).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
+  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+  dialog.show()
+ }
+ private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false }
+ private fun refresh(){
+  val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return
+  rows.removeAllViews()
+  // Soonest giveaway first; each channel gets its own fixed row.
+  active.sortedBy { it.millis }.forEach { entry ->
+   val line=LinearLayout(this).apply {
+    orientation=LinearLayout.HORIZONTAL
+    gravity=Gravity.CENTER_VERTICAL
+    setPadding(dp(4),dp(7),dp(4),dp(7))
+   }
+   line.addView(TextView(this).apply {
+    text=entry.name
+    textSize=overlayTextSize
+    setTextColor(Color.WHITE)
+    maxLines=1
+    ellipsize=android.text.TextUtils.TruncateAt.END
+   },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+   line.addView(TextView(this).apply {
+    text=fmt(entry.millis)
+    textSize=overlayTextSize+1f
+    setTextColor(Color.WHITE)
+    gravity=Gravity.END
+   })
+   rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+  }
+ }
+ private fun fmt(ms:Long):String{val s=ms.coerceAtLeast(0)/1000;return "%02d:%02d".format(s/60,s%60)}
+ private fun startTicker(){ticker=object:CountDownTimer(Long.MAX_VALUE,1000){
+  override fun onTick(m:Long){
+   active.forEach{it.millis-=1000}
+   // Remove completed channels immediately; no expired rows are retained.
+   active.removeAll{it.millis<=0}
+   refresh()
+  }
+  override fun onFinish(){}
+ }.start()}
+ override fun onDestroy(){ticker?.cancel();try{unregisterReceiver(timerReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onBind(intent:Intent?):IBinder?=null
+}
