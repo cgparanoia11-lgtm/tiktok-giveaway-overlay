@@ -154,17 +154,29 @@ class ScreenCaptureService : Service() {
         return candidates.firstOrNull()
     }
 
-    private fun findStreamerName(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):String{
-        val excluded=setOf("LIVE","FOLLOWING","FOR YOU","TIKTOK","SHARE","GIFT","SHOP","COMMENTS","SUBSCRIBE","FOLLOW")
-        val candidates=result.textBlocks.flatMap{block->block.lines.mapNotNull{line->
-            val b=line.boundingBox?:return@mapNotNull null
-            val value=line.text.trim().replace(Regex("""\s+""")," ")
-            if(b.top>height*0.32f||b.left>width*0.72f||value.length !in 2..32)return@mapNotNull null
-            if(value.contains(Regex("""\d{1,2}:\d{2}"""))||value.uppercase() in excluded)return@mapNotNull null
-            if(value.count{it.isLetter()}<2)return@mapNotNull null
-            value
-        }}
-        return candidates.firstOrNull().orEmpty()
+    private fun findStreamerName(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):String {
+        val excluded=setOf(
+            "LIVE","FOLLOWING","FOR YOU","TIKTOK","SHARE","GIFT","SHOP",
+            "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK"
+        )
+        // Streamer identity is normally in the upper-left live header.
+        // Ignore most of the screen so captions, comments and gift labels
+        // are not mistaken for the account name.
+        val candidates=result.textBlocks.flatMap { block ->
+            block.lines.mapNotNull { line ->
+                val b=line.boundingBox ?: return@mapNotNull null
+                val value=line.text.trim().replace(Regex("""\s+""")," ")
+                val compact=value.filter { it.isLetterOrDigit() }
+                if(b.top>height*0.24f || b.left>width*0.58f) return@mapNotNull null
+                if(value.length !in 5..28 || compact.length<5) return@mapNotNull null
+                if(value.contains(Regex("""\d{1,2}:\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
+                if(value.count { it.isLetter() }<4) return@mapNotNull null
+                if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
+                Triple(b.top,b.left,value)
+            }
+        }
+        return candidates.sortedWith(compareBy<Triple<Int,Int,String>> { it.first }.thenBy { it.second })
+            .firstOrNull()?.third.orEmpty()
     }
 
     private fun createNotificationChannel(){if(Build.VERSION.SDK_INT>=26){
