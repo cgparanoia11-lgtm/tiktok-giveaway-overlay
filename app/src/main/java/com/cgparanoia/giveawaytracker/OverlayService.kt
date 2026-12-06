@@ -86,7 +86,7 @@ class OverlayService : Service() {
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
   val settings=TextView(this).apply { text="Settings"; textSize=14f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(8),dp(3),dp(8),dp(3)); setOnClickListener { showSettings() } }
   toolbar.addView(settings); box.addView(toolbar)
-  val params=lp(panelWidth,panelHeight,true); panelParams=params
+  val params=lp(panelWidth,panelHeight,false); panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
   panel=box; wm.addView(box,params); attachDrag(toolbar,params); refresh()
