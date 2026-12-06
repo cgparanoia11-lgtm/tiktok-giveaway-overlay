@@ -37,6 +37,11 @@ class ScreenCaptureService : Service() {
     private var lastScanAt = 0L
     private var lastSentSeconds = -1
     private var lastSentName = ""
+    // Smooth out partial or inconsistent OCR readings of the streamer name.
+    private val recentNames = ArrayDeque<String>()
+    private var stableName = ""
+    private var pendingNameKey = ""
+    private var pendingNameCount = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
@@ -74,7 +79,8 @@ class ScreenCaptureService : Service() {
             recognizer.process(InputImage.fromBitmap(bitmap,0))
                 .addOnSuccessListener { result ->
                     val seconds=findGiveawayTime(result,width,height)
-                    val name=findStreamerName(result,width,height)
+                    val candidate=findStreamerName(result,width,height)
+                    val name=stabilizeStreamerName(candidate)
                     if(seconds!=null&&(seconds!=lastSentSeconds||name.isNotBlank()&&name!=lastSentName)){
                         lastSentSeconds=seconds
                         if(name.isNotBlank())lastSentName=name
@@ -94,6 +100,46 @@ class ScreenCaptureService : Service() {
         buffer.rewind();padded.copyPixelsFromBuffer(buffer)
         val cropped=Bitmap.createBitmap(padded,0,0,image.width,image.height);padded.recycle();cropped
     }catch(_:Exception){null}
+
+    private fun stabilizeStreamerName(candidate:String):String {
+        if(candidate.isBlank()) return stableName
+        recentNames.addLast(candidate.trim())
+        while(recentNames.size>8) recentNames.removeFirst()
+
+        fun key(value:String):String = value.lowercase().filter { it.isLetterOrDigit() }.take(3)
+        val groups=recentNames.groupBy { key(it) }.filterKeys { it.length==3 }
+        val winner=groups.entries.sortedWith(
+            compareByDescending<Map.Entry<String,List<String>>> { it.value.size }
+                .thenByDescending { entry -> entry.value.maxOfOrNull { it.length } ?: 0 }
+        ).firstOrNull() ?: return stableName
+        val proposed=winner.value.maxByOrNull { it.length }.orEmpty()
+
+        if(stableName.isBlank()) {
+            if(winner.value.size>=2 || recentNames.size>=4) {
+                stableName=proposed
+                pendingNameKey=""
+                pendingNameCount=0
+            }
+        } else {
+            val currentKey=key(stableName)
+            if(winner.key==currentKey) {
+                if(proposed.length>stableName.length) stableName=proposed
+                pendingNameKey=""
+                pendingNameCount=0
+            } else {
+                if(winner.key==pendingNameKey) pendingNameCount++ else {
+                    pendingNameKey=winner.key
+                    pendingNameCount=1
+                }
+                if(pendingNameCount>=3) {
+                    stableName=proposed
+                    pendingNameKey=""
+                    pendingNameCount=0
+                }
+            }
+        }
+        return stableName
+    }
 
     private fun findGiveawayTime(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):Int?{
         val pattern=Regex("""(?<!\d)([0-5]?\d):([0-5]\d)(?!\d)""")
