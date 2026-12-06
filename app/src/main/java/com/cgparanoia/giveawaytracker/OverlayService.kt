@@ -18,7 +18,7 @@ class OverlayService : Service() {
  private var expanded=false
  private var opacity=210
  private var panelWidth=300
- private var panelHeight=420
+ private var panelHeight=560
  private val active=mutableListOf<Entry>()
  private val expired=mutableListOf<Entry>()
  private var ticker:CountDownTimer?=null
@@ -41,7 +41,14 @@ class OverlayService : Service() {
   startTicker()
  }
  private fun rounded(color:Int,alpha:Int)=android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(alpha,Color.red(color),Color.green(color),Color.blue(color))); cornerRadius=18f }
- private fun lp(w:Int,h:Int)=WindowManager.LayoutParams(w,h,if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.START; x=18; y=180 }
+ private fun dp(value:Int):Int = (value * resources.displayMetrics.density).toInt()
+ private fun lp(w:Int,h:Int,focusable:Boolean=false)=WindowManager.LayoutParams(
+  if(w==WindowManager.LayoutParams.WRAP_CONTENT) w else dp(w),
+  if(h==WindowManager.LayoutParams.WRAP_CONTENT) h else dp(h),
+  if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
+  if(focusable) WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+  PixelFormat.TRANSLUCENT
+ ).apply { gravity=Gravity.TOP or Gravity.START; x=18; y=180; if(focusable) softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE }
  private fun attachDrag(view:View, params:WindowManager.LayoutParams){
   val target=panel ?: return
   var downX=0f; var downY=0f; var startX=0; var startY=0
@@ -52,10 +59,10 @@ class OverlayService : Service() {
   } }
  }
  private fun expand(){ if(expanded)return; expanded=true
-  val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(12,12,12,12); background=rounded(0xFF202432.toInt(),opacity) }
+  val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(12),dp(12),dp(12),dp(12)); background=rounded(0xFF202432.toInt(),opacity) }
   val header=TextView(this).apply { text="GIVEAWAY TIMERS  •  DRAG TO MOVE"; textSize=14f; setTextColor(Color.WHITE); setPadding(4,8,4,12) }
-  box.addView(header); val params=lp(panelWidth,panelHeight); panelParams=params
-  val channel=EditText(this).apply { hint="Streamer / channel"; setSingleLine() }; val secs=EditText(this).apply { hint="Seconds remaining"; inputType=2; setSingleLine() }
+  box.addView(header); val params=lp(panelWidth,panelHeight,true); panelParams=params
+  val channel=EditText(this).apply { hint="Streamer / channel"; setSingleLine(); isFocusable=true; isFocusableInTouchMode=true; textSize=16f }; val secs=EditText(this).apply { hint="Seconds remaining"; inputType=2; setSingleLine(); isFocusable=true; isFocusableInTouchMode=true; textSize=16f }
   box.addView(channel); box.addView(secs)
   box.addView(Button(this).apply { text="Add giveaway"; setOnClickListener { val n=channel.text.toString().trim(); val s=secs.text.toString().toLongOrNull(); if(n.isNotEmpty()&&s!=null&&s>0){active.add(Entry(n,s*1000));channel.text.clear();secs.text.clear();refresh()}else Toast.makeText(this@OverlayService,"Enter channel and seconds",Toast.LENGTH_SHORT).show() } })
   val sizeLabel=TextView(this).apply { text="Window size"; setTextColor(Color.WHITE) }; box.addView(sizeLabel)
@@ -67,8 +74,8 @@ class OverlayService : Service() {
      if(user) {
       panelWidth=240+value*2
       panelHeight=300+value*3
-      params.width=panelWidth
-      params.height=panelHeight
+      params.width=dp(panelWidth)
+      params.height=dp(panelHeight)
       try { wm.updateViewLayout(box,params) } catch(_:Exception) {}
      }
     }
