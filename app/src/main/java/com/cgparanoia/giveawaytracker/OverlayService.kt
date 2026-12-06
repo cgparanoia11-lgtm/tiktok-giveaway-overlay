@@ -22,6 +22,7 @@ class OverlayService : Service() {
  private var opacity=210
  private var panelWidth=300
  private var panelHeight=420
+ private var overlayTextSize=15f
  private val active=mutableListOf<Entry>()
  private var ticker:CountDownTimer?=null
  data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L)
@@ -84,8 +85,9 @@ class OverlayService : Service() {
  private fun expand(){ if(expanded)return; expanded=true
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),dp(10),dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
+  val clear=TextView(this).apply { text="Clear"; textSize=12f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(7),dp(3),dp(7),dp(3)); setOnClickListener { active.clear(); refresh(); Toast.makeText(this@OverlayService,"All timers cleared",Toast.LENGTH_SHORT).show() } }
   val settings=TextView(this).apply { text="Settings"; textSize=14f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(8),dp(3),dp(8),dp(3)); setOnClickListener { showSettings() } }
-  toolbar.addView(settings); box.addView(toolbar)
+  toolbar.addView(clear); toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false); panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
@@ -101,6 +103,14 @@ class OverlayService : Service() {
    if(n.isNotEmpty()&&s!=null&&s>0){active.add(Entry(n,s*1000));channel.text.clear();secs.text.clear();refresh();Toast.makeText(this@OverlayService,"Timer added",Toast.LENGTH_SHORT).show()}
    else Toast.makeText(this@OverlayService,"Enter a name and seconds",Toast.LENGTH_SHORT).show()
   } })
+  content.addView(TextView(this).apply { text="Text size"; setPadding(0,dp(8),0,0) })
+  content.addView(SeekBar(this).apply {
+   max=14; progress=(overlayTextSize.toInt()-10).coerceIn(0,14)
+   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){overlayTextSize=(10+v).toFloat();refresh()}}
+    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
+   })
+  })
   content.addView(TextView(this).apply { text="Window size"; setPadding(0,dp(8),0,0) })
   content.addView(SeekBar(this).apply {
    max=100; progress=((panelWidth-240)/2).coerceIn(0,100)
@@ -134,14 +144,14 @@ class OverlayService : Service() {
    }
    line.addView(TextView(this).apply {
     text=entry.name
-    textSize=15f
+    textSize=overlayTextSize
     setTextColor(Color.WHITE)
     maxLines=1
     ellipsize=android.text.TextUtils.TruncateAt.END
    },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
    line.addView(TextView(this).apply {
     text=fmt(entry.millis)
-    textSize=16f
+    textSize=overlayTextSize+1f
     setTextColor(Color.WHITE)
     gravity=Gravity.END
    })
