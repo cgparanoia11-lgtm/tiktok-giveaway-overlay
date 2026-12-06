@@ -85,18 +85,8 @@ class OverlayService : Service() {
  private fun expand(){ if(expanded)return; expanded=true
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),dp(10),dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
-  val clear=TextView(this).apply { text="Clear"; textSize=12f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(7),dp(3),dp(7),dp(3)); setOnClickListener {
-   val confirm=AlertDialog.Builder(this@OverlayService)
-    .setTitle("Clear all timers?")
-    .setMessage("Are you sure you want to clear every active timer?")
-    .setPositiveButton("Yes") { _, _ -> active.clear(); refresh(); Toast.makeText(this@OverlayService,"All timers cleared",Toast.LENGTH_SHORT).show() }
-    .setNegativeButton("No",null)
-    .create()
-   confirm.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
-   confirm.show()
-  } }
   val settings=TextView(this).apply { text="Settings"; textSize=14f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(8),dp(3),dp(8),dp(3)); setOnClickListener { showSettings() } }
-  toolbar.addView(clear); toolbar.addView(settings); box.addView(toolbar)
+  toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false); panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
@@ -120,11 +110,21 @@ class OverlayService : Service() {
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
-  content.addView(TextView(this).apply { text="Window size"; setPadding(0,dp(8),0,0) })
+  val widthLabel=TextView(this).apply { text="Window width: ${panelWidth} dp"; setPadding(0,dp(8),0,0) }
+  content.addView(widthLabel)
   content.addView(SeekBar(this).apply {
-   max=100; progress=(((panelWidth-160)*100)/280).coerceIn(0,100)
+   max=100; progress=((panelWidth-160)*100/280).coerceIn(0,100)
    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelWidth=160+v*28/10;panelHeight=180+v*48/10;panelParams?.let{it.width=dp(panelWidth);it.height=dp(panelHeight);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelWidth=160+v*280/100;widthLabel.text="Window width: ${panelWidth} dp";panelParams?.let{it.width=dp(panelWidth);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
+    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
+   })
+  })
+  val heightLabel=TextView(this).apply { text="Window height: ${panelHeight} dp"; setPadding(0,dp(8),0,0) }
+  content.addView(heightLabel)
+  content.addView(SeekBar(this).apply {
+   max=100; progress=((panelHeight-180)*100/480).coerceIn(0,100)
+   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelHeight=180+v*480/100;heightLabel.text="Window height: ${panelHeight} dp";panelParams?.let{it.height=dp(panelHeight);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
@@ -163,6 +163,15 @@ class OverlayService : Service() {
     textSize=overlayTextSize+1f
     setTextColor(Color.WHITE)
     gravity=Gravity.END
+   })
+   line.addView(TextView(this).apply {
+    text="×"
+    textSize=20f
+    setTextColor(Color.WHITE)
+    gravity=Gravity.CENTER
+    setPadding(dp(10),0,dp(4),0)
+    contentDescription="Remove ${entry.name}"
+    setOnClickListener { active.remove(entry); refresh() }
    })
    rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
