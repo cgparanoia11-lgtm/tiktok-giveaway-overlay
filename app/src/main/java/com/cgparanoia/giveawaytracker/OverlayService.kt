@@ -21,7 +21,7 @@ class OverlayService : Service() {
  override fun onCreate(){ super.onCreate(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
   if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Giveaway Tracker running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
   val b=TextView(this).apply { text="🎁"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setBackgroundColor(0xFF4055AA.toInt()); setPadding(18,12,18,12) }
-  bubble=b; wm.addView(b,lp(WRAP_CONTENT,WRAP_CONTENT)); b.setOnClickListener { if(expanded)collapse() else expand() }; startTicker()
+  bubble=b; wm.addView(b,lp(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT)); b.setOnClickListener { if(expanded)collapse() else expand() }; startTicker()
  }
  private fun lp(w:Int,h:Int)=WindowManager.LayoutParams(w,h,if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.END; x=18; y=180 }
  private fun expand(){ if(expanded)return; expanded=true
@@ -32,7 +32,7 @@ class OverlayService : Service() {
   box.addView(Button(this).apply { text="Add giveaway"; setOnClickListener { val n=channel.text.toString().trim(); val s=secs.text.toString().toLongOrNull(); if(n.isNotEmpty()&&s!=null&&s>0){active.add(Entry(n,s*1000));channel.text.clear();secs.text.clear();refresh()}else Toast.makeText(this@OverlayService,"Enter channel and seconds",Toast.LENGTH_SHORT).show() } })
   box.addView(LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" })
   box.addView(Button(this).apply { text="Close tracker"; setOnClickListener { stopSelf() } })
-  panel=box; wm.addView(box,lp(290,WRAP_CONTENT)); refresh()
+  panel=box; wm.addView(box,lp(290,ViewGroup.LayoutParams.WRAP_CONTENT)); refresh()
  }
  private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;expanded=false }
  private fun refresh(){ val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return; rows.removeAllViews()
