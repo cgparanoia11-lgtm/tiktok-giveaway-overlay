@@ -117,14 +117,14 @@ class ScreenCaptureService : Service() {
                 }
         }, handler)
 
+        projection?.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() { stopSelf() }
+        }, handler)
         virtualDisplay = projection?.createVirtualDisplay(
             "GiveawayTimerCapture", width, height, density,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             imageReader?.surface, null, handler
         )
-        projection?.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { stopSelf() }
-        }, handler)
     }
 
     private fun imageToBitmap(image: Image): Bitmap? {
@@ -146,7 +146,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun findGiveawayTime(result: com.google.mlkit.vision.text.Text, width: Int, height: Int): Int? {
-        val pattern = Regex("""(?<!\\d)([0-5]?\\d):([0-5]\\d)(?!\\d)""")
+        val pattern = Regex("""(?<!\d)([0-5]?\d):([0-5]\d)(?!\d)""")
         val candidates = result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val bounds = line.boundingBox ?: return@mapNotNull null
