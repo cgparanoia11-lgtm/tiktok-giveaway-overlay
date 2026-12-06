@@ -13,28 +13,66 @@ class OverlayService : Service() {
  private lateinit var wm:WindowManager
  private var bubble:TextView?=null
  private var panel:LinearLayout?=null
+ private var panelParams:WindowManager.LayoutParams?=null
+ private var bubbleParams:WindowManager.LayoutParams?=null
  private var expanded=false
+ private var opacity=210
+ private var panelWidth=300
+ private var panelHeight=420
  private val active=mutableListOf<Entry>()
  private val expired=mutableListOf<Entry>()
  private var ticker:CountDownTimer?=null
  data class Entry(val name:String,var millis:Long,var expiredAt:Long=0L)
+
  override fun onCreate(){ super.onCreate(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
   if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Giveaway Tracker running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
-  val b=TextView(this).apply { text="🎁"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setBackgroundColor(0xFF4055AA.toInt()); setPadding(18,12,18,12) }
-  bubble=b; wm.addView(b,lp(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT)); b.setOnClickListener { if(expanded)collapse() else expand() }; startTicker()
+  val b=TextView(this).apply { text="🎁"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(18,12,18,12); background=rounded(0xFF4055AA.toInt(),opacity) }
+  bubble=b; bubbleParams=lp(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT); wm.addView(b,bubbleParams)
+  var downX=0f; var downY=0f; var startX=0; var startY=0; var moved=false
+  b.setOnTouchListener { _,event ->
+   val p=bubbleParams ?: return@setOnTouchListener false
+   when(event.action){
+    MotionEvent.ACTION_DOWN -> { downX=event.rawX; downY=event.rawY; startX=p.x; startY=p.y; moved=false; true }
+    MotionEvent.ACTION_MOVE -> { val dx=(event.rawX-downX).toInt(); val dy=(event.rawY-downY).toInt(); if(kotlin.math.abs(dx)>5||kotlin.math.abs(dy)>5)moved=true; p.x=(startX+dx).coerceAtLeast(0); p.y=(startY+dy).coerceAtLeast(0); wm.updateViewLayout(b,p); true }
+    MotionEvent.ACTION_UP -> { if(!moved){ if(expanded)collapse() else expand() }; true }
+    else -> true
+   }
+  }
+  startTicker()
  }
- private fun lp(w:Int,h:Int)=WindowManager.LayoutParams(w,h,if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.END; x=18; y=180 }
+ private fun rounded(color:Int,alpha:Int)=android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(alpha,Color.red(color),Color.green(color),Color.blue(color))); cornerRadius=18f }
+ private fun lp(w:Int,h:Int)=WindowManager.LayoutParams(w,h,if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.START; x=18; y=180 }
+ private fun attachDrag(view:View, params:WindowManager.LayoutParams){
+  var downX=0f; var downY=0f; var startX=0; var startY=0
+  view.setOnTouchListener { _,e -> when(e.action){
+   MotionEvent.ACTION_DOWN -> { downX=e.rawX; downY=e.rawY; startX=params.x; startY=params.y; true }
+   MotionEvent.ACTION_MOVE -> { params.x=(startX+(e.rawX-downX)).toInt().coerceAtLeast(0); params.y=(startY+(e.rawY-downY)).toInt().coerceAtLeast(0); try{wm.updateViewLayout(panel,params)}catch(_:Exception){}; true }
+   else -> true
+  } }
+ }
  private fun expand(){ if(expanded)return; expanded=true
-  val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(12,12,12,12); setBackgroundColor(0xFF202432.toInt()) }
-  box.addView(TextView(this).apply { text="GIVEAWAY TIMERS"; textSize=16f; setTextColor(Color.WHITE) })
+  val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(12,12,12,12); background=rounded(0xFF202432.toInt(),opacity) }
+  val header=TextView(this).apply { text="GIVEAWAY TIMERS  •  DRAG TO MOVE"; textSize=14f; setTextColor(Color.WHITE); setPadding(4,8,4,12) }
+  box.addView(header); val params=lp(panelWidth,panelHeight); panelParams=params
   val channel=EditText(this).apply { hint="Streamer / channel"; setSingleLine() }; val secs=EditText(this).apply { hint="Seconds remaining"; inputType=2; setSingleLine() }
   box.addView(channel); box.addView(secs)
   box.addView(Button(this).apply { text="Add giveaway"; setOnClickListener { val n=channel.text.toString().trim(); val s=secs.text.toString().toLongOrNull(); if(n.isNotEmpty()&&s!=null&&s>0){active.add(Entry(n,s*1000));channel.text.clear();secs.text.clear();refresh()}else Toast.makeText(this@OverlayService,"Enter channel and seconds",Toast.LENGTH_SHORT).show() } })
-  box.addView(LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" })
+  val sizeLabel=TextView(this).apply { text="Window size"; setTextColor(Color.WHITE) }; box.addView(sizeLabel)
+  box.addView(SeekBar(this).apply { max=100; progress=40; setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+   override fun onProgressChanged(seek:SeekBar?,value:Int,user:Boolean){ if(user){panelWidth=240+value*2;panelHeight=300+value*3;params.width=panelWidth;params.height=panelHeight;try{wm.updateViewLayout(box,params)}catch(_:Exception){}} }
+   override fun onStartTrackingTouch(seek:SeekBar?){}; override fun onStopTrackingTouch(seek:SeekBar?){}
+  } })
+  box.addView(TextView(this).apply { text="Transparency"; setTextColor(Color.WHITE) })
+  box.addView(SeekBar(this).apply { max=100; progress=70; setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+   override fun onProgressChanged(seek:SeekBar?,value:Int,user:Boolean){ opacity=70+value*185/100; box.background=rounded(0xFF202432.toInt(),opacity); bubble?.background=rounded(0xFF4055AA.toInt(),opacity) }
+   override fun onStartTrackingTouch(seek:SeekBar?){}; override fun onStopTrackingTouch(seek:SeekBar?){}
+  } })
+  val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
+  val scroll=ScrollView(this).apply { addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
   box.addView(Button(this).apply { text="Close tracker"; setOnClickListener { stopSelf() } })
-  panel=box; wm.addView(box,lp(290,ViewGroup.LayoutParams.WRAP_CONTENT)); refresh()
+  panel=box; wm.addView(box,params); attachDrag(header,params); refresh()
  }
- private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;expanded=false }
+ private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false }
  private fun refresh(){ val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return; rows.removeAllViews()
   active.forEach { entry -> rows.addView(TextView(this).apply { text=entry.name+"  •  "+fmt(entry.millis); textSize=15f; setTextColor(Color.WHITE); setPadding(3,7,3,7) }) }
   if(expired.isNotEmpty()){rows.addView(TextView(this).apply{text="EXPIRED (30 sec)";setTextColor(0xFFFFCC66.toInt())});expired.forEach{entry->rows.addView(TextView(this).apply{text=entry.name+"  •  00:00";setTextColor(Color.LTGRAY)})}}
