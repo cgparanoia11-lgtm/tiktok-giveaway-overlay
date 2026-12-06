@@ -85,7 +85,14 @@ class OverlayService : Service() {
  private fun expand(){ if(expanded)return; expanded=true
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),dp(10),dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
-  val clear=TextView(this).apply { text="Clear"; textSize=12f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(7),dp(3),dp(7),dp(3)); setOnClickListener {\n   AlertDialog.Builder(this@OverlayService)\n    .setTitle("Clear all timers?")\n    .setMessage("Are you sure you want to clear every active timer?")\n    .setPositiveButton("Yes") { _, _ -> active.clear(); refresh(); Toast.makeText(this@OverlayService,"All timers cleared",Toast.LENGTH_SHORT).show() }\n    .setNegativeButton("No",null)\n    .show()\n  } }
+  val clear=TextView(this).apply { text="Clear"; textSize=12f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(7),dp(3),dp(7),dp(3)); setOnClickListener {
+   AlertDialog.Builder(this@OverlayService)
+    .setTitle("Clear all timers?")
+    .setMessage("Are you sure you want to clear every active timer?")
+    .setPositiveButton("Yes") { _, _ -> active.clear(); refresh(); Toast.makeText(this@OverlayService,"All timers cleared",Toast.LENGTH_SHORT).show() }
+    .setNegativeButton("No",null)
+    .show()
+  } }
   val settings=TextView(this).apply { text="Settings"; textSize=14f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(8),dp(3),dp(8),dp(3)); setOnClickListener { showSettings() } }
   toolbar.addView(clear); toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false); panelParams=params
