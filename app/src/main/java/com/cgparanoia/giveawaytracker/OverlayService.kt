@@ -1,7 +1,10 @@
 package com.cgparanoia.giveawaytracker
 
 import android.app.*
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.os.*
 import android.view.*
@@ -21,10 +24,30 @@ class OverlayService : Service() {
  private var panelHeight=560
  private val active=mutableListOf<Entry>()
  private val expired=mutableListOf<Entry>()
+ private var autoEntry:Entry?=null
  private var ticker:CountDownTimer?=null
  data class Entry(val name:String,var millis:Long,var expiredAt:Long=0L)
 
+ private val timerReceiver = object : BroadcastReceiver() {
+  override fun onReceive(context:Context?, intent:Intent?) {
+   val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
+   if(seconds>0) {
+    var entry=autoEntry
+    if(entry==null) {
+     entry=Entry("TikTok giveaway",seconds*1000L)
+     autoEntry=entry
+    } else {
+     entry.millis=seconds*1000L
+    }
+    if(!active.contains(entry)) active.add(entry)
+    refresh()
+   }
+  }
+ }
+
  override fun onCreate(){ super.onCreate(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
+  val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
+  if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
   if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Giveaway Tracker running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
   val b=TextView(this).apply { text="🎁"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(18,12,18,12); background=rounded(0xFF4055AA.toInt(),opacity) }
   bubble=b; bubbleParams=lp(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT); wm.addView(b,bubbleParams)
@@ -109,6 +132,6 @@ class OverlayService : Service() {
  }
  private fun fmt(ms:Long):String{val s=ms.coerceAtLeast(0)/1000;return "%02d:%02d".format(s/60,s%60)}
  private fun startTicker(){ticker=object:CountDownTimer(Long.MAX_VALUE,1000){override fun onTick(m:Long){active.forEach{it.millis-=1000};val done=active.filter{it.millis<=0};active.removeAll(done.toSet());val now=System.currentTimeMillis();done.forEach{it.millis=0;it.expiredAt=now;expired.add(it)};expired.removeAll{now-it.expiredAt>=30000};refresh()};override fun onFinish(){}}.start()}
- override fun onDestroy(){ticker?.cancel();collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onDestroy(){ticker?.cancel();try{unregisterReceiver(timerReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
