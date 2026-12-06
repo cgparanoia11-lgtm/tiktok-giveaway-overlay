@@ -43,10 +43,11 @@ class OverlayService : Service() {
  private fun rounded(color:Int,alpha:Int)=android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(alpha,Color.red(color),Color.green(color),Color.blue(color))); cornerRadius=18f }
  private fun lp(w:Int,h:Int)=WindowManager.LayoutParams(w,h,if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.START; x=18; y=180 }
  private fun attachDrag(view:View, params:WindowManager.LayoutParams){
+  val target=panel ?: return
   var downX=0f; var downY=0f; var startX=0; var startY=0
   view.setOnTouchListener { _,e -> when(e.action){
    MotionEvent.ACTION_DOWN -> { downX=e.rawX; downY=e.rawY; startX=params.x; startY=params.y; true }
-   MotionEvent.ACTION_MOVE -> { params.x=(startX+(e.rawX-downX)).toInt().coerceAtLeast(0); params.y=(startY+(e.rawY-downY)).toInt().coerceAtLeast(0); try{wm.updateViewLayout(panel,params)}catch(_:Exception){}; true }
+   MotionEvent.ACTION_MOVE -> { params.x=(startX+(e.rawX-downX)).toInt().coerceAtLeast(0); params.y=(startY+(e.rawY-downY)).toInt().coerceAtLeast(0); try{wm.updateViewLayout(target,params)}catch(_:Exception){}; true }
    else -> true
   } }
  }
