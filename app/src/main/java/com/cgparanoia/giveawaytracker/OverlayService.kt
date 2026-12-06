@@ -23,11 +23,6 @@ class OverlayService : Service() {
  private var panelWidth=300
  private var panelHeight=420
  private val active=mutableListOf<Entry>()
- private val expired=mutableListOf<Entry>()
- private var autoEntry:Entry?=null
- private var lastAutoSeconds=0
- private var lastAutoAt=0L
- private var lastAutoName=""
  private var ticker:CountDownTimer?=null
  data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L)
 
@@ -36,22 +31,15 @@ class OverlayService : Service() {
    val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
    val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
    if(seconds>0) {
-    val now=SystemClock.elapsedRealtime()
-    val expected=if(autoEntry!=null) (autoEntry!!.millis/1000L).toInt() else 0
-    val newGiveaway=autoEntry==null || (seconds>expected+8) ||
-      (now-lastAutoAt>7000L && seconds>lastAutoSeconds+3) ||
-      (detectedName.isNotBlank() && lastAutoName.isNotBlank() && !detectedName.equals(lastAutoName,true))
-    if(newGiveaway) {
-     val label=detectedName.ifBlank { "TikTok Live" }
-     autoEntry=Entry(label,seconds*1000L)
-     active.add(autoEntry!!)
+    val label=detectedName.ifBlank { "TikTok Live" }.trim()
+    // Keep one live countdown per channel. Returning to a channel updates its
+    // existing row instead of creating another copy or overwriting another channel.
+    val existing=active.firstOrNull { it.name.equals(label,true) }
+    if(existing!=null) {
+     existing.millis=seconds*1000L
     } else {
-     autoEntry!!.millis=seconds*1000L
-     if(detectedName.isNotBlank() && autoEntry!!.name=="TikTok Live") autoEntry!!.name=detectedName
+     active.add(Entry(label,seconds*1000L))
     }
-    lastAutoSeconds=seconds
-    lastAutoAt=now
-    if(detectedName.isNotBlank()) lastAutoName=detectedName
     refresh()
    }
   }
@@ -129,17 +117,47 @@ class OverlayService : Service() {
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
-  val dialog=AlertDialog.Builder(this).setTitle("Giveaway Tracker Settings").setView(content).setNegativeButton("Done",null).setNeutralButton("Clear expired"){_,_->expired.clear();refresh()}.setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
+  val dialog=AlertDialog.Builder(this).setTitle("Giveaway Tracker Settings").setView(content).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
  private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false }
- private fun refresh(){ val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return; rows.removeAllViews()
-  active.forEach { entry -> rows.addView(TextView(this).apply { text=entry.name+"  •  "+fmt(entry.millis); textSize=16f; setTextColor(Color.WHITE); setPadding(dp(4),dp(7),dp(4),dp(7)) }) }
-  if(expired.isNotEmpty()){rows.addView(TextView(this).apply{text="—";setTextColor(0xFFFFCC66.toInt())});expired.forEach{entry->rows.addView(TextView(this).apply{text=entry.name+"  •  00:00";textSize=15f;setTextColor(Color.LTGRAY);setPadding(dp(4),dp(4),dp(4),dp(4))})}}
+ private fun refresh(){
+  val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return
+  rows.removeAllViews()
+  // Soonest giveaway first; each channel gets its own fixed row.
+  active.sortedBy { it.millis }.forEach { entry ->
+   val line=LinearLayout(this).apply {
+    orientation=LinearLayout.HORIZONTAL
+    gravity=Gravity.CENTER_VERTICAL
+    setPadding(dp(4),dp(7),dp(4),dp(7))
+   }
+   line.addView(TextView(this).apply {
+    text=entry.name
+    textSize=15f
+    setTextColor(Color.WHITE)
+    maxLines=1
+    ellipsize=android.text.TextUtils.TruncateAt.END
+   },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+   line.addView(TextView(this).apply {
+    text=fmt(entry.millis)
+    textSize=16f
+    setTextColor(Color.WHITE)
+    gravity=Gravity.END
+   })
+   rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+  }
  }
  private fun fmt(ms:Long):String{val s=ms.coerceAtLeast(0)/1000;return "%02d:%02d".format(s/60,s%60)}
- private fun startTicker(){ticker=object:CountDownTimer(Long.MAX_VALUE,1000){override fun onTick(m:Long){active.forEach{it.millis-=1000};val done=active.filter{it.millis<=0};active.removeAll(done.toSet());val now=System.currentTimeMillis();done.forEach{it.millis=0;it.expiredAt=now;expired.add(it);if(it===autoEntry)autoEntry=null};expired.removeAll{now-it.expiredAt>=30000};refresh()};override fun onFinish(){}}.start()}
+ private fun startTicker(){ticker=object:CountDownTimer(Long.MAX_VALUE,1000){
+  override fun onTick(m:Long){
+   active.forEach{it.millis-=1000}
+   // Remove completed channels immediately; no expired rows are retained.
+   active.removeAll{it.millis<=0}
+   refresh()
+  }
+  override fun onFinish(){}
+ }.start()}
  override fun onDestroy(){ticker?.cancel();try{unregisterReceiver(timerReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
