@@ -59,15 +59,37 @@ class OverlayService : Service() {
   box.addView(channel); box.addView(secs)
   box.addView(Button(this).apply { text="Add giveaway"; setOnClickListener { val n=channel.text.toString().trim(); val s=secs.text.toString().toLongOrNull(); if(n.isNotEmpty()&&s!=null&&s>0){active.add(Entry(n,s*1000));channel.text.clear();secs.text.clear();refresh()}else Toast.makeText(this@OverlayService,"Enter channel and seconds",Toast.LENGTH_SHORT).show() } })
   val sizeLabel=TextView(this).apply { text="Window size"; setTextColor(Color.WHITE) }; box.addView(sizeLabel)
-  box.addView(SeekBar(this).apply { max=100; progress=40; setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-   override fun onProgressChanged(seek:SeekBar?,value:Int,user:Boolean){ if(user){panelWidth=240+value*2;panelHeight=300+value*3;params.width=panelWidth;params.height=panelHeight;try{wm.updateViewLayout(box,params)}catch(_:Exception){}} }
-   override fun onStartTrackingTouch(seek:SeekBar?){}; override fun onStopTrackingTouch(seek:SeekBar?){}
-  } })
+  box.addView(SeekBar(this).apply {
+   max=100
+   progress=40
+   setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+    override fun onProgressChanged(seek:SeekBar?, value:Int, user:Boolean) {
+     if(user) {
+      panelWidth=240+value*2
+      panelHeight=300+value*3
+      params.width=panelWidth
+      params.height=panelHeight
+      try { wm.updateViewLayout(box,params) } catch(_:Exception) {}
+     }
+    }
+    override fun onStartTrackingTouch(seek:SeekBar?) {}
+    override fun onStopTrackingTouch(seek:SeekBar?) {}
+   })
+  })
   box.addView(TextView(this).apply { text="Transparency"; setTextColor(Color.WHITE) })
-  box.addView(SeekBar(this).apply { max=100; progress=70; setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-   override fun onProgressChanged(seek:SeekBar?,value:Int,user:Boolean){ opacity=70+value*185/100; box.background=rounded(0xFF202432.toInt(),opacity); bubble?.background=rounded(0xFF4055AA.toInt(),opacity) }
-   override fun onStartTrackingTouch(seek:SeekBar?){}; override fun onStopTrackingTouch(seek:SeekBar?){}
-  } })
+  box.addView(SeekBar(this).apply {
+   max=100
+   progress=70
+   setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+    override fun onProgressChanged(seek:SeekBar?, value:Int, user:Boolean) {
+     opacity=70+value*185/100
+     box.background=rounded(0xFF202432.toInt(),opacity)
+     bubble?.background=rounded(0xFF4055AA.toInt(),opacity)
+    }
+    override fun onStartTrackingTouch(seek:SeekBar?) {}
+    override fun onStopTrackingTouch(seek:SeekBar?) {}
+   })
+  })
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
   box.addView(Button(this).apply { text="Close tracker"; setOnClickListener { stopSelf() } })
