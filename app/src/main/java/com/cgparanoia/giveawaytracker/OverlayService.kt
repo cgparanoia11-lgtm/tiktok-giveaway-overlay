@@ -85,7 +85,7 @@ class OverlayService : Service() {
  private fun expand(){ if(expanded)return; expanded=true
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),dp(10),dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
-  val clear=TextView(this).apply { text="Clear"; textSize=12f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(7),dp(3),dp(7),dp(3)); setOnClickListener { active.clear(); refresh(); Toast.makeText(this@OverlayService,"All timers cleared",Toast.LENGTH_SHORT).show() } }
+  val clear=TextView(this).apply { text="Clear"; textSize=12f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(7),dp(3),dp(7),dp(3)); setOnClickListener {\n   AlertDialog.Builder(this@OverlayService)\n    .setTitle("Clear all timers?")\n    .setMessage("Are you sure you want to clear every active timer?")\n    .setPositiveButton("Yes") { _, _ -> active.clear(); refresh(); Toast.makeText(this@OverlayService,"All timers cleared",Toast.LENGTH_SHORT).show() }\n    .setNegativeButton("No",null)\n    .show()\n  } }
   val settings=TextView(this).apply { text="Settings"; textSize=14f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(8),dp(3),dp(8),dp(3)); setOnClickListener { showSettings() } }
   toolbar.addView(clear); toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false); panelParams=params
@@ -113,9 +113,9 @@ class OverlayService : Service() {
   })
   content.addView(TextView(this).apply { text="Window size"; setPadding(0,dp(8),0,0) })
   content.addView(SeekBar(this).apply {
-   max=100; progress=((panelWidth-240)/2).coerceIn(0,100)
+   max=100; progress=(((panelWidth-160)*100)/280).coerceIn(0,100)
    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelWidth=240+v*2;panelHeight=300+v*3;panelParams?.let{it.width=dp(panelWidth);it.height=dp(panelHeight);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelWidth=160+v*28/10;panelHeight=180+v*48/10;panelParams?.let{it.width=dp(panelWidth);it.height=dp(panelHeight);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
