@@ -129,7 +129,9 @@ class OverlayService : Service() {
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
-  AlertDialog.Builder(this).setTitle("Giveaway Tracker Settings").setView(content).setNegativeButton("Done",null).setNeutralButton("Clear expired"){_,_->expired.clear();refresh()}.setPositiveButton("Close tracker"){_,_->stopSelf()}.show()
+  val dialog=AlertDialog.Builder(this).setTitle("Giveaway Tracker Settings").setView(content).setNegativeButton("Done",null).setNeutralButton("Clear expired"){_,_->expired.clear();refresh()}.setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
+  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+  dialog.show()
  }
  private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false }
  private fun refresh(){ val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return; rows.removeAllViews()
