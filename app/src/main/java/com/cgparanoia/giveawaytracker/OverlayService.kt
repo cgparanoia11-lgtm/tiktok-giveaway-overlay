@@ -29,7 +29,7 @@ class OverlayService : Service() {
  private var lastAutoAt=0L
  private var lastAutoName=""
  private var ticker:CountDownTimer?=null
- data class Entry(val name:String,var millis:Long,var expiredAt:Long=0L)
+ data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L)
 
  private val timerReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
