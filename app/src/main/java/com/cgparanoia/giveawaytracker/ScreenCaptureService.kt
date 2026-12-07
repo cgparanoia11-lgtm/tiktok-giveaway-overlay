@@ -45,6 +45,9 @@ class ScreenCaptureService : Service() {
     private var stableName = ""
     private var pendingNameKey = ""
     private var pendingNameCount = 0
+    // Hold a newly detected streamer until its own countdown is readable.
+    private var pendingEntryName = ""
+    private var pendingEntrySince = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
@@ -87,14 +90,33 @@ class ScreenCaptureService : Service() {
                         lastClearTimerSeconds=detectedSeconds
                         lastClearTimerAt=now
                     }
-                    // If the Galaxy animation washes out the timer, briefly extrapolate
-                    // from the last clear reading instead of dropping the countdown.
-                    val seconds=detectedSeconds ?: estimateOccludedTimer(now)
                     val candidate=findStreamerName(result,width,height)
                     val name=stabilizeStreamerName(candidate)
+                    val isNewEntry=name.isNotBlank() && name!=lastSentName
+
+                    // A previous stream's countdown must never seed a new stream.
+                    // Keep the stable name pending and wait for OCR to read this
+                    // stream's actual timer (for example, after the Galaxy banner moves).
+                    if(isNewEntry && detectedSeconds==null) {
+                        if(pendingEntryName!=name) {
+                            pendingEntryName=name
+                            pendingEntrySince=now
+                        }
+                    } else if(detectedSeconds!=null && name.isNotBlank()) {
+                        pendingEntryName=""
+                        pendingEntrySince=0L
+                    }
+
+                    // Existing entries retain the short occlusion fallback. New
+                    // entries require a fresh, directly recognized countdown.
+                    val seconds=if(isNewEntry) detectedSeconds else detectedSeconds ?: estimateOccludedTimer(now)
                     if(seconds!=null&&(seconds!=lastSentSeconds||name.isNotBlank()&&name!=lastSentName)){
                         lastSentSeconds=seconds
                         if(name.isNotBlank())lastSentName=name
+                        if(name==pendingEntryName) {
+                            pendingEntryName=""
+                            pendingEntrySince=0L
+                        }
                         sendBroadcast(Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
                             .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name))
                     }
