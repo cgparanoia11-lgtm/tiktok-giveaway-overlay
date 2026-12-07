@@ -228,6 +228,60 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Found $targetName in the chat header, but couldn't open the profile")
             return
         }
+        toast("Creator header opened; selecting the large profile thumbnail…")
+        handler.postDelayed({ openProfileFromPreview() }, 850L)
+    }
+
+    /**
+     * TikTok may show an intermediate creator preview after the chat header.
+     * Its large avatar/thumbnail is positioned on the right; tap that image's
+     * clickable container to finish opening the actual profile.
+     */
+    private fun openProfileFromPreview() {
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before the profile preview opened")
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            fail("Couldn't read the creator preview")
+            return
+        }
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        val rightStart = screen.left + (screen.width() * 0.48f).toInt()
+        val candidates = findNodes(root) { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            val label = listOfNotNull(
+                node.contentDescription?.toString(),
+                node.text?.toString()
+            ).joinToString(" ").lowercase()
+            val imageNode = node.className?.toString()?.contains("Image", true) == true
+            val avatarLabel = label.contains("profile") || label.contains("avatar") ||
+                label.contains("photo") || label.contains("picture")
+            bounds.centerX() >= rightStart &&
+                bounds.width() > 0 && bounds.height() > 0 &&
+                (imageNode || avatarLabel)
+        }
+        // Prefer a clearly identified profile/avatar image, then the largest
+        // image on the right side of the preview.
+        val selected = candidates.sortedWith(
+            compareBy<AccessibilityNodeInfo> {
+                val label = listOfNotNull(
+                    it.contentDescription?.toString(), it.text?.toString()
+                ).joinToString(" ").lowercase()
+                if (label.contains("profile") || label.contains("avatar") ||
+                    label.contains("photo") || label.contains("picture")) 0 else 1
+            }.thenByDescending {
+                val bounds = Rect()
+                it.getBoundsInScreen(bounds)
+                bounds.width().toLong() * bounds.height().toLong()
+            }
+        ).firstOrNull { clickHeaderNode(it) }
+        if (selected == null) {
+            fail("Preview opened, but couldn't identify the large creator thumbnail on the right")
+            return
+        }
         step = Step.IDLE
         toast("Opening $targetName's TikTok profile")
     }
