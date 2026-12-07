@@ -11,6 +11,11 @@ import android.view.*
 import android.view.Gravity
 import android.widget.*
 import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.GradientDrawable
+import android.util.Base64
 
 class OverlayService : Service() {
  private lateinit var wm:WindowManager
@@ -40,13 +45,48 @@ class OverlayService : Service() {
   panelY=settings.getInt("panel_y",panelY).coerceAtLeast(0)
  }
  private val active=mutableListOf<Entry>()
+ private val ignoredNames by lazy {
+  settings.getStringSet("ignored_streams", emptySet())?.toMutableSet() ?: mutableSetOf()
+ }
  private var ticker:CountDownTimer?=null
- data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L)
+ data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null)
+ private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
+ private fun loadThumbnail(key:String):Bitmap?=try {
+  val encoded=settings.getString("thumbnail_$key",null) ?: return null
+  val bytes=Base64.decode(encoded,Base64.NO_WRAP)
+  BitmapFactory.decodeByteArray(bytes,0,bytes.size)
+ } catch(_:Exception){null}
+ private fun saveThumbnail(key:String,bytes:ByteArray) {
+  try {
+   val encoded=Base64.encodeToString(bytes,Base64.NO_WRAP)
+   val keys=settings.getStringSet("thumbnail_cache_keys",emptySet())?.toMutableSet() ?: mutableSetOf()
+   keys.add(key)
+   while(keys.size>100) {
+    val oldest=keys.first()
+    keys.remove(oldest)
+    settings.edit().remove("thumbnail_$oldest").apply()
+   }
+   settings.edit().putString("thumbnail_$key",encoded).putStringSet("thumbnail_cache_keys",keys).apply()
+  } catch(_:Exception){}
+ }
+ private fun ignoreStream(name:String) {
+  val key=normalizedName(name)
+  if(key.isBlank())return
+  ignoredNames.add(key)
+  settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).apply()
+  active.removeAll { normalizedName(it.name)==key }
+  refresh()
+ }
 
  private val timerReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
    val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
    val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
+   val nameKey=normalizedName(detectedName)
+   if(nameKey.isNotBlank() && nameKey in ignoredNames)return
+   val thumbnailBytes=intent?.getByteArrayExtra(ScreenCaptureService.EXTRA_THUMBNAIL)
+   if(thumbnailBytes!=null && nameKey.isNotBlank())saveThumbnail(nameKey,thumbnailBytes)
+   val thumbnail=thumbnailBytes?.let { BitmapFactory.decodeByteArray(it,0,it.size) }
    // Never route a timer to a different channel through fuzzy name matching.
    // If OCR has not identified a channel, skip this update rather than risk
    // assigning one stream's countdown to another stream.
@@ -55,8 +95,9 @@ class OverlayService : Service() {
     val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
     if(existing!=null) {
      existing.millis=seconds*1000L
+     if(thumbnail!=null)existing.thumbnail=thumbnail
     } else {
-     active.add(Entry(label,seconds*1000L))
+     active.add(Entry(label,seconds*1000L,thumbnail=thumbnail ?: loadThumbnail(nameKey)))
     }
     refresh()
    }
@@ -175,6 +216,10 @@ class OverlayService : Service() {
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
+  content.addView(Button(this).apply {
+   text="Ignored Streams (${ignoredNames.size})"
+   setOnClickListener { showIgnoredStreamsDialog() }
+  })
   content.addView(TextView(this).apply { text="Transparency"; setPadding(0,dp(8),0,0) })
   content.addView(SeekBar(this).apply {
    max=100;progress=((opacity-70)*100/185).coerceIn(0,100)
@@ -185,6 +230,39 @@ class OverlayService : Service() {
   })
   val dialog=AlertDialog.Builder(this).setTitle("Giveaway Tracker Settings").setView(content).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+  dialog.show()
+ }
+ private fun showIgnoreConfirmation(name:String) {
+  val dialog=AlertDialog.Builder(this)
+   .setTitle("Ignore this stream?")
+   .setMessage("Hide \"$name\" from the overlay until you remove it from Ignored Streams in Settings.")
+   .setNegativeButton("Cancel",null)
+   .setPositiveButton("Ignore") { _,_ -> ignoreStream(name) }
+   .create()
+  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+  dialog.show()
+ }
+ private fun showIgnoredStreamsDialog() {
+  val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(8),dp(16),dp(8)) }
+  val names=ignoredNames.toList().sorted()
+  if(names.isEmpty()) {
+   content.addView(TextView(this).apply { text="No ignored streams"; setPadding(0,dp(12),0,dp(12)) })
+  } else names.forEach { key ->
+   val line=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+   line.addView(TextView(this).apply { text=key; setTextColor(Color.BLACK) },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+   line.addView(Button(this).apply {
+    text="Remove"
+    setOnClickListener {
+     ignoredNames.remove(key)
+     settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).apply()
+     showIgnoredStreamsDialog()
+    }
+   })
+   content.addView(line)
+  }
+  val scroll=ScrollView(this).apply { addView(content) }
+  val dialog=AlertDialog.Builder(this).setTitle("Ignored Streams").setView(scroll).setPositiveButton("Done",null).create()
+  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
  private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false; bubble?.let { b -> val appIcon=packageManager.getApplicationIcon(packageName); appIcon.setBounds(0,0,dp(30),dp(30)); b.text=""; b.setCompoundDrawables(appIcon,null,null,null); b.contentDescription="Open Giveaway Tracker"; b.visibility=View.VISIBLE } }
@@ -199,13 +277,25 @@ class OverlayService : Service() {
     val verticalPadding = if(overlayTextSize <= 10f) 0 else 2
     setPadding(dp(4),dp(verticalPadding),dp(4),dp(verticalPadding))
    }
-   line.addView(TextView(this).apply {
+   entry.thumbnail?.let { image ->
+    line.addView(ImageView(this).apply {
+     setImageDrawable(BitmapDrawable(resources,image))
+     scaleType=ImageView.ScaleType.CENTER_CROP
+     background=GradientDrawable().apply { shape=GradientDrawable.OVAL; setColor(Color.DKGRAY) }
+     clipToOutline=true
+     contentDescription="Thumbnail for ${entry.name}"
+    },LinearLayout.LayoutParams(dp(30),dp(30)).apply { rightMargin=dp(6) })
+   }
+   val nameView=TextView(this).apply {
     text=entry.name
     textSize=overlayTextSize
     setTextColor(Color.WHITE)
     maxLines=1
     ellipsize=android.text.TextUtils.TruncateAt.END
-   },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+   }
+   nameView.setOnLongClickListener { showIgnoreConfirmation(entry.name); true }
+   line.setOnLongClickListener { showIgnoreConfirmation(entry.name); true }
+   line.addView(nameView,LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
    line.addView(TextView(this).apply {
     text=fmt(entry.millis)
     textSize=overlayTextSize+1f
