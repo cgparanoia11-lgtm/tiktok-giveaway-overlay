@@ -317,25 +317,25 @@ class OverlayService : Service() {
     }
    }
   })
-  val soundDurationLabel=TextView(this).apply { text="Sound length: \${"%.1f".format(settings.getInt("alert_sound_duration_ms",500)/1000f)}s"; setPadding(0,dp(6),0,0) }
+  val soundDurationLabel=TextView(this).apply { text="Sound length: ${"%.1f".format(settings.getInt("alert_sound_duration_ms",500)/1000f)}s"; setPadding(0,dp(6),0,0) }
   content.addView(soundDurationLabel)
   content.addView(SeekBar(this).apply {
    max=14; progress=((settings.getInt("alert_sound_duration_ms",500).coerceIn(100,1500)-100)/100).coerceIn(0,14)
    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
     override fun onProgressChanged(seek:SeekBar?,value:Int,user:Boolean) {
-     if(user) { val duration=100+value*100; settings.edit().putInt("alert_sound_duration_ms",duration).apply(); soundDurationLabel.text="Sound length: \${"%.1f".format(duration/1000f)}s" }
+     if(user) { val duration=100+value*100; settings.edit().putInt("alert_sound_duration_ms",duration).apply(); soundDurationLabel.text="Sound length: ${"%.1f".format(duration/1000f)}s" }
     }
     override fun onStartTrackingTouch(seek:SeekBar?){}
     override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
-  val vibrationDurationLabel=TextView(this).apply { text="Vibration length: \${"%.1f".format(settings.getInt("alert_vibration_duration_ms",400)/1000f)}s"; setPadding(0,dp(6),0,0) }
+  val vibrationDurationLabel=TextView(this).apply { text="Vibration length: ${"%.1f".format(settings.getInt("alert_vibration_duration_ms",400)/1000f)}s"; setPadding(0,dp(6),0,0) }
   content.addView(vibrationDurationLabel)
   content.addView(SeekBar(this).apply {
    max=14; progress=((settings.getInt("alert_vibration_duration_ms",400).coerceIn(100,1500)-100)/100).coerceIn(0,14)
    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
     override fun onProgressChanged(seek:SeekBar?,value:Int,user:Boolean) {
-     if(user) { val duration=100+value*100; settings.edit().putInt("alert_vibration_duration_ms",duration).apply(); vibrationDurationLabel.text="Vibration length: \${"%.1f".format(duration/1000f)}s" }
+     if(user) { val duration=100+value*100; settings.edit().putInt("alert_vibration_duration_ms",duration).apply(); vibrationDurationLabel.text="Vibration length: ${"%.1f".format(duration/1000f)}s" }
     }
     override fun onStartTrackingTouch(seek:SeekBar?){}
     override fun onStopTrackingTouch(seek:SeekBar?){}
