@@ -159,7 +159,7 @@ class OverlayService : Service() {
   val duration=settings.getInt("main_sound_duration_ms",800).coerceIn(500,1500)
   val style=settings.getInt("main_sound_style",0).coerceIn(0,2)
   try {
-   val tone=ToneGenerator(AudioManager.STREAM_NOTIFICATION,volume)
+   val tone=ToneGenerator(AudioManager.STREAM_MUSIC,volume)
    when(style) {
     1 -> {
      val first=(duration/2).coerceAtLeast(200)
@@ -301,15 +301,24 @@ class OverlayService : Service() {
    body.addView(Switch(this).apply { text=label; isChecked=settings.getBoolean(key,initial); setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply() } })
   }
   fun slider(label:String,key:String,minValue:Int,maxValue:Int,initial:Int,suffix:String) {
-   fun shown(number:Int):String = if(key.endsWith("_duration_ms")) String.format("%.1fs",number/1000f) else number.toString()+suffix
-   val value=TextView(this).apply { text=label+": "+shown(settings.getInt(key,initial).coerceIn(minValue,maxValue)); setTextColor(Color.WHITE) }
-   body.addView(value)
+   fun shown(number:Int):String = when(key) {
+    "main_sound_duration_ms","critical_sound_duration_ms" -> String.format("%.1f s",number/1000f)
+    "opacity" -> (number*100/255).toString()+"%"
+    else -> number.toString()+suffix
+   }
+   val header=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+   val title=TextView(this).apply { text=label; textSize=13f; setTextColor(Color.WHITE) }
+   val value=TextView(this).apply { text=shown(settings.getInt(key,initial).coerceIn(minValue,maxValue)); textSize=13f; setTextColor(0xFFFFD36A.toInt()); gravity=Gravity.END }
+   header.addView(title,LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+   header.addView(value,LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT))
+   body.addView(header)
    body.addView(SeekBar(this).apply {
     max=maxValue-minValue
     progress=settings.getInt(key,initial).coerceIn(minValue,maxValue)-minValue
+    contentDescription=label
     setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
      override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean) {
-      if(user) { val selected=minValue+v; settings.edit().putInt(key,selected).apply(); value.text=label+": "+shown(selected) }
+      if(user) { val selected=minValue+v; settings.edit().putInt(key,selected).apply(); value.text=shown(selected) }
      }
      override fun onStartTrackingTouch(seek:SeekBar?){}
      override fun onStopTrackingTouch(seek:SeekBar?){}
@@ -343,9 +352,9 @@ class OverlayService : Service() {
       option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("main_sound_style",index).apply() }
      }
      body.addView(styleGroup)
-     slider("Main sound length","main_sound_duration_ms",500,1500,800," ms")
-     slider("Main sound volume","main_sound_volume",0,100,80,"%")
-     body.addView(Button(this).apply { text="Test Main"; setOnClickListener { if(settings.getBoolean("alert_sound_enabled",true))playMainAlertSound() else Toast.makeText(this@OverlayService,"Turn on main alert sound first",Toast.LENGTH_SHORT).show() } })
+     slider("Main alert sound duration","main_sound_duration_ms",500,1500,800,"")
+     slider("Main alert sound volume","main_sound_volume",0,100,80,"%")
+     body.addView(Button(this).apply { text="Test Main"; setOnClickListener { playMainAlertSound(); Toast.makeText(this@OverlayService,"Testing main alert sound",Toast.LENGTH_SHORT).show() } })
      heading("Critical Alert")
      toggle("Enable critical timer alert","critical_timer_enabled",false)
      val criticalGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
@@ -359,9 +368,9 @@ class OverlayService : Service() {
      body.addView(criticalGroup)
      toggle("Critical alert sound","critical_sound_enabled",true)
      toggle("Critical alert vibration","critical_vibration_enabled",true)
-     slider("Critical sound length","critical_sound_duration_ms",500,1500,800," ms")
-     slider("Critical sound volume","critical_sound_volume",0,100,90,"%")
-     body.addView(Button(this).apply { text="Test Critical"; setOnClickListener { if(settings.getBoolean("critical_sound_enabled",true))playCriticalAlertSound() else Toast.makeText(this@OverlayService,"Turn on critical alert sound first",Toast.LENGTH_SHORT).show() } })
+     slider("Critical alert sound duration","critical_sound_duration_ms",500,1500,800,"")
+     slider("Critical alert sound volume","critical_sound_volume",0,100,90,"%")
+     body.addView(Button(this).apply { text="Test Critical"; setOnClickListener { playCriticalAlertSound(); Toast.makeText(this@OverlayService,"Testing critical alert sound",Toast.LENGTH_SHORT).show() } })
      toggle("Mute all alerts","alerts_muted",false)
      description("30-second cooldown · no delayed alerts")
     }
@@ -380,11 +389,11 @@ class OverlayService : Service() {
     }
     else -> {
      heading("Overlay Adjustments")
-     slider("Text size","text_size",10,24,overlayTextSize.toInt(),"")
-     slider("Window width","panel_width",160,440,panelWidth," dp")
-     slider("Window height","panel_height",180,660,panelHeight," dp")
+     slider("Overlay text size","text_size",10,24,overlayTextSize.toInt()," sp")
+     slider("Overlay window width","panel_width",160,440,panelWidth," dp")
+     slider("Overlay window height","panel_height",180,660,panelHeight," dp")
      heading("Appearance")
-     slider("Transparency","opacity",70,255,opacity,"")
+     slider("Panel opacity","opacity",70,255,opacity,"")
      body.addView(Button(this).apply {
       text="Apply adjustments"
       setOnClickListener {
