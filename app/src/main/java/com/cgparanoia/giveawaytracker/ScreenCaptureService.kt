@@ -205,27 +205,3 @@ class ScreenCaptureService : Service() {
         private const val NOTIFICATION_ID=2
     }
 }
-) || value.contains('%')) return@mapNotNull null
-            val score=(b.height().toFloat()/prominentHeight)*100f - (b.top.toFloat()/height)*18f - (b.left.toFloat()/width)*8f
-            Triple(score,b.left,value)
-        }
-        return candidates.maxWithOrNull(compareBy<Triple<Float,Int,String>> { it.first }.thenBy { -it.second })?.third.orEmpty()
-    }
-
-    private fun createNotificationChannel(){if(Build.VERSION.SDK_INT>=26){
-        val manager=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID,"Giveaway auto-detection",NotificationManager.IMPORTANCE_LOW))
-    }}
-    override fun onDestroy(){virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
-    override fun onBind(intent:Intent?):IBinder?=null
-    companion object{
-        const val ACTION_TIMER_DETECTED="com.cgparanoia.giveawaytracker.TIMER_DETECTED"
-        const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
-        const val EXTRA_RESULT_CODE="capture_result_code"
-        const val EXTRA_DATA="capture_data"
-        const val EXTRA_SECONDS="timer_seconds"
-        const val EXTRA_STREAMER="streamer_name"
-        private const val CHANNEL_ID="giveaway_capture"
-        private const val NOTIFICATION_ID=2
-    }
-}
