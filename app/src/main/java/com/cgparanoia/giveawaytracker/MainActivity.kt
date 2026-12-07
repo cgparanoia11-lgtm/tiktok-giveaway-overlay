@@ -31,9 +31,17 @@ class MainActivity : Activity() {
             text = "Start floating overlay"
             setOnClickListener {
                 if (Settings.canDrawOverlays(this@MainActivity)) {
+                    // Start the floating panel first, then bring TikTok's existing task
+                    // to the foreground. The system overlay remains above the TikTok activity.
                     startForegroundService(Intent(this@MainActivity, OverlayService::class.java))
-                    // Close this launcher screen; the foreground overlay service remains active.
-                    finish()
+                    val tikTokIntent = packageManager.getLaunchIntentForPackage("com.zhiliaoapp.musically")
+                    if (tikTokIntent != null) {
+                        tikTokIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                        startActivity(tikTokIntent)
+                        finish()
+                    } else {
+                        Toast.makeText(this@MainActivity, "TikTok was not found. Open TikTok, then try again.", Toast.LENGTH_LONG).show()
+                    }
                 } else {
                     Toast.makeText(this@MainActivity, "Allow overlay permission first", Toast.LENGTH_LONG).show()
                 }
