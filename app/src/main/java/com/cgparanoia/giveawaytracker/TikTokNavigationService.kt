@@ -17,7 +17,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var targetName = ""
     private var step = Step.IDLE
 
-    private enum class Step { IDLE, OPEN_INBOX, OPEN_LIVE_SEARCH, ENTER_QUERY, SELECT_RESULT }
+    private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT }
 
     private val requestReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -45,9 +45,10 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun beginNavigation(name: String) {
         handler.removeCallbacksAndMessages(null)
-        targetName = name
+        targetName = name.replace(Regex("[.…]+\\s*$"), "").trim()
+        if (targetName.isBlank()) { fail("The stream name only contained an ellipsis"); return }
         step = Step.OPEN_INBOX
-        toast("Finding $targetName in TikTok LIVE list…")
+        toast("Finding $targetName using TikTok Inbox search…")
         // The user opened this Live from the Inbox LIVE creators row.
         toast("Step 1/5: backing out of the current Live")
         val backed = performGlobalAction(GLOBAL_ACTION_BACK)
@@ -78,7 +79,7 @@ class TikTokNavigationService : AccessibilityService() {
                 fail("Step 3 failed: found Inbox but couldn't tap it")
                 return
             }
-            handler.postDelayed({ openLiveSearch() }, 900L)
+            handler.postDelayed({ openInboxSearch() }, 900L)
         } else if (inboxNodes.isNotEmpty()) {
             toast("Step 3/5: Inbox is already selected")
             handler.postDelayed({ openLiveSearch() }, 650L)
@@ -88,10 +89,9 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     /**
-     * Only use a Search control that belongs to the LIVE section's own
-     * accessibility subtree. Do not fall back to TikTok's general Inbox search.
+     * Use TikTok's main Inbox search bar, not the small LIVE-row search.
      */
-    private fun openLiveSearch() {
+    private fun openInboxSearch() {
         if (!isTikTokForeground()) {
             fail("TikTok left the foreground")
             return
@@ -100,43 +100,30 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Couldn't read the Inbox")
             return
         }
-        val liveMarkers = findNodes(root) { node ->
-            val label = nodeText(node)
-            label.equals("LIVE", ignoreCase = true) ||
-                label.contains("LIVE creators", ignoreCase = true) ||
-                label.contains("LIVE accounts", ignoreCase = true)
+        val search = findNodes(root) { node ->
+            node.isClickable && isSearchLabel(node)
+        }.minByOrNull { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.top().toLong() * bounds.top().toLong() +
+                bounds.left().toLong() * bounds.left().toLong()
         }
-        toast("Step 4/5: found ${liveMarkers.size} LIVE section label(s)")
-        val search = findSearchControlInsideLiveSection(liveMarkers)
         if (search == null) {
-            fail("Step 4 failed: LIVE labels found (${liveMarkers.size}), but no search control was exposed inside that section.")
+            if (findNodes(root) { it.isEditable }.isEmpty()) {
+                fail("Couldn't find TikTok's main Inbox search bar")
+                return
+            }
+            step = Step.ENTER_QUERY
+            handler.postDelayed({ enterSearchQuery() }, 250L)
             return
         }
         if (!clickNodeOrParent(search)) {
-            fail("Step 4 failed: found the LIVE search control, but couldn't tap it.")
+            fail("Found Inbox search, but couldn't tap it")
             return
         }
-        toast("Step 4/5: LIVE search opened")
+        toast("Inbox search opened")
         step = Step.ENTER_QUERY
-        handler.postDelayed({ enterSearchQuery() }, 700L)
-    }
-
-    private fun findSearchControlInsideLiveSection(
-        liveMarkers: List<AccessibilityNodeInfo>
-    ): AccessibilityNodeInfo? {
-        for (marker in liveMarkers) {
-            var ancestor: AccessibilityNodeInfo? = marker
-            // Keep the search lookup local to the LIVE label and its nearby row.
-            repeat(4) {
-                val section = ancestor ?: return@repeat
-                val candidates = findNodes(section) { node ->
-                    node.isClickable && isSearchLabel(node)
-                }
-                if (candidates.isNotEmpty()) return candidates.minByOrNull { distance(marker, it) }
-                ancestor = section.parent
-            }
-        }
-        return null
+        handler.postDelayed({ enterSearchQuery() }, 650L)
     }
 
     private fun isSearchLabel(node: AccessibilityNodeInfo): Boolean {
@@ -145,18 +132,7 @@ class TikTokNavigationService : AccessibilityService() {
             node.contentDescription?.toString(),
             node.hintText?.toString()
         ).joinToString(" ").lowercase()
-        return labels == "search" || labels.contains("search live") ||
-            labels.contains("search creators") || labels.contains("search following")
-    }
-
-    private fun distance(first: AccessibilityNodeInfo, second: AccessibilityNodeInfo): Long {
-        val a = Rect()
-        val b = Rect()
-        first.getBoundsInScreen(a)
-        second.getBoundsInScreen(b)
-        val dx = (a.centerX() - b.centerX()).toLong()
-        val dy = (a.centerY() - b.centerY()).toLong()
-        return dx * dx + dy * dy
+        return labels.contains("search")
     }
 
     private fun enterSearchQuery() {
@@ -168,7 +144,7 @@ class TikTokNavigationService : AccessibilityService() {
             node.isEditable || node.className?.toString()?.contains("EditText", true) == true
         }.firstOrNull()
         if (field == null) {
-            fail("Couldn't find the LIVE-list search field")
+            fail("Couldn't find the Inbox search field")
             return
         }
         toast("Step 5/5: search field found; entering creator name")
@@ -195,13 +171,18 @@ class TikTokNavigationService : AccessibilityService() {
         val matches = findNodes(root) { node ->
             !node.isEditable &&
                 node.className?.toString()?.contains("EditText", true) != true &&
-                normalize(nodeText(node)) == wanted && nodeText(node).isNotBlank()
+                normalize(nodeText(node)).startsWith(wanted) && nodeText(node).isNotBlank()
         }
         if (matches.isEmpty()) {
-            fail("No exact match for $targetName in your LIVE list")
+            fail("No creator result begins with $targetName")
             return
         }
-        // Exact match only: never open a partial or similarly named creator.
+        // Do not risk opening the wrong account if the truncated prefix is ambiguous.
+        val distinctNames = matches.map { normalize(nodeText(it)) }.distinct()
+        if (distinctNames.size > 1) {
+            fail("More than one creator starts with $targetName; refusing to open the wrong account")
+            return
+        }
         val selected = matches.firstOrNull { clickNodeOrParent(it) }
         if (selected == null) {
             fail("Found $targetName, but couldn't open it")
