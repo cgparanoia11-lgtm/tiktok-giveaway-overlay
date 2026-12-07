@@ -249,7 +249,7 @@ class ScreenCaptureService : Service() {
 
     private fun findStreamerName(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):String {
         val excluded=setOf(
-            "LIVE","FOLLOWING","FOR YOU","TIKTOK","SHARE","GIFT","SHOP",
+            "LIVE","FOLLOWING","FOR YOU","TIKTOK","SHARE","GIFT",
             "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK",
             "RANKING","RANKINGS","LEADERBOARD","LIKES","LIKE","SALES","SOLD","SALE",
             "WATCHING","WATCH","JOIN","JOIN NOW","JOIN LIVE","SEND","BATTLE",
@@ -257,18 +257,18 @@ class ScreenCaptureService : Service() {
         )
         // Use the known broader header scan rather than comparing every line's
         // font height against unrelated UI text. TikTok layouts vary by device.
-        val controlWords=Regex("""\\b(JOIN(?:\\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\\b.*$""",RegexOption.IGNORE_CASE)
+        val controlWords=Regex("""\b(JOIN(?:\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\b.*$""",RegexOption.IGNORE_CASE)
         val candidates=result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val b=line.boundingBox ?: return@mapNotNull null
-                if(b.top>height*0.20f || b.left>width*0.48f) return@mapNotNull null
-                if(b.width()>width*0.46f || b.height()>height*0.09f) return@mapNotNull null
+                if(b.top>height*0.23f || b.left>width*0.55f) return@mapNotNull null
+                if(b.width()>width*0.55f || b.height()>height*0.10f) return@mapNotNull null
 
-                val raw=line.text.trim().replace(Regex("""\\s+""")," ")
+                val raw=line.text.trim().replace(Regex("""\s+""")," ")
                 val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
                 val compact=value.filter { it.isLetterOrDigit() }
-                if(value.length !in 5..24 || compact.length<5) return@mapNotNull null
-                if(value.contains(Regex("""\\d{1,2}[:：]\\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
+                if(value.length !in 4..32 || compact.length<4) return@mapNotNull null
+                if(value.contains(Regex("""\d{1,2}[:：]\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
                 if(value.count { it.isLetter() }<4) return@mapNotNull null
                 if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
                 if(value.any { it=='$' || it=='%' }) return@mapNotNull null
