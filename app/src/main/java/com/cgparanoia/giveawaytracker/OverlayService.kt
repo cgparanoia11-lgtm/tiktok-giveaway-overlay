@@ -136,13 +136,7 @@ class OverlayService : Service() {
   val now=SystemClock.elapsedRealtime()
   if(lastAlertAt!=0L && now-lastAlertAt<alertCooldownMs)return
   lastAlertAt=now
-  if(soundEnabled) {
-   try {
-    val tone=ToneGenerator(AudioManager.STREAM_NOTIFICATION,80)
-    tone.startTone(ToneGenerator.TONE_PROP_BEEP,250)
-    Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },400L)
-   } catch(_:Exception){}
-  }
+  if(soundEnabled) playMainAlertSound()
   if(vibrationEnabled) {
    try {
     val vibrator=getSystemService(android.os.Vibrator::class.java)
@@ -159,16 +153,45 @@ class OverlayService : Service() {
   if(settings.getBoolean("alerts_muted",false))return
   playCriticalAlert()
  }
+ private fun playMainAlertSound() {
+  val volume=settings.getInt("main_sound_volume",80).coerceIn(0,100)
+  if(volume==0)return
+  val duration=settings.getInt("main_sound_duration_ms",800).coerceIn(500,1500)
+  val style=settings.getInt("main_sound_style",0).coerceIn(0,2)
+  try {
+   val tone=ToneGenerator(AudioManager.STREAM_NOTIFICATION,volume)
+   when(style) {
+    1 -> {
+     val first=(duration/2).coerceAtLeast(200)
+     tone.startTone(ToneGenerator.TONE_PROP_BEEP,first)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.startTone(ToneGenerator.TONE_PROP_BEEP,(duration-first).coerceAtLeast(200))}catch(_:Exception){} },(first+100).toLong())
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+700).toLong())
+    }
+    2 -> {
+     tone.startTone(ToneGenerator.TONE_PROP_PROMPT,duration)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
+    }
+    else -> {
+     tone.startTone(ToneGenerator.TONE_PROP_BEEP,duration)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
+    }
+   }
+  } catch(_:Exception){}
+ }
+ private fun playCriticalAlertSound() {
+  val volume=settings.getInt("critical_sound_volume",90).coerceIn(0,100)
+  if(volume==0)return
+  val duration=settings.getInt("critical_sound_duration_ms",800).coerceIn(500,1500)
+  try {
+   val tone=ToneGenerator(AudioManager.STREAM_NOTIFICATION,volume)
+   tone.startTone(ToneGenerator.TONE_PROP_BEEP2,duration)
+   Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
+  } catch(_:Exception){}
+ }
  private fun playCriticalAlert() {
   val soundEnabled=settings.getBoolean("critical_sound_enabled",true)
   val vibrationEnabled=settings.getBoolean("critical_vibration_enabled",true)
-  if(soundEnabled) {
-   try {
-    val tone=ToneGenerator(AudioManager.STREAM_NOTIFICATION,90)
-    tone.startTone(ToneGenerator.TONE_PROP_BEEP2,350)
-    Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },500L)
-   } catch(_:Exception){}
-  }
+  if(soundEnabled) playCriticalAlertSound()
   if(vibrationEnabled) {
    try {
     val vibrator=getSystemService(android.os.Vibrator::class.java)
@@ -258,105 +281,128 @@ class OverlayService : Service() {
   panel=box; wm.addView(box,params); bubble?.visibility=View.GONE; attachDrag(toolbar,params); refresh()
  }
  private fun showSettings(){
-  val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(8),dp(18),dp(4)) }
-  content.addView(TextView(this).apply { text="Text size"; setPadding(0,dp(8),0,0) })
-  content.addView(SeekBar(this).apply {
-   max=14; progress=(overlayTextSize.toInt()-10).coerceIn(0,14)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){overlayTextSize=(10+v).toFloat();saveSetting("text_size",overlayTextSize.toInt());refresh()}}
-    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  val widthLabel=TextView(this).apply { text="Window width: ${panelWidth} dp"; setPadding(0,dp(8),0,0) }
-  content.addView(widthLabel)
-  content.addView(SeekBar(this).apply {
-   max=100; progress=((panelWidth-160)*100/280).coerceIn(0,100)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelWidth=160+v*280/100;saveSetting("panel_width",panelWidth);widthLabel.text="Window width: ${panelWidth} dp";panelParams?.let{it.width=dp(panelWidth);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
-    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  val heightLabel=TextView(this).apply { text="Window height: ${panelHeight} dp"; setPadding(0,dp(8),0,0) }
-  content.addView(heightLabel)
-  content.addView(SeekBar(this).apply {
-   max=100; progress=((panelHeight-180)*100/480).coerceIn(0,100)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelHeight=180+v*480/100;saveSetting("panel_height",panelHeight);heightLabel.text="Window height: ${panelHeight} dp";panelParams?.let{it.height=dp(panelHeight);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
-    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  content.addView(TextView(this).apply { text="Goblin Alerts"; textSize=18f; setPadding(0,dp(14),0,dp(2)) })
-  val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
-  val selectedThreshold=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
-  listOf(45,30,20,10).forEach { seconds ->
-   val option=RadioButton(this).apply { text="${seconds}s"; id=View.generateViewId(); isChecked=seconds==selectedThreshold }
-   thresholdGroup.addView(option)
-   option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("alert_threshold_seconds",seconds).apply() }
+  val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(4)) }
+  val tabs=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
+  val body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(6),dp(10),dp(6),dp(6)) }
+  val scroll=ScrollView(this).apply { addView(body) }
+  root.addView(tabs)
+  root.addView(scroll,LinearLayout.LayoutParams(-1,dp(430)))
+  lateinit var renderTab:(String)->Unit
+  val tabButtons=mutableMapOf<String,Button>()
+  listOf("Goblin Alerts","Ignore List","Adjustments").forEach { label ->
+   val button=Button(this).apply { text=label; textSize=10f; isAllCaps=false }
+   button.setOnClickListener { renderTab(label) }
+   tabs.addView(button,LinearLayout.LayoutParams(0,dp(48),1f))
+   tabButtons[label]=button
   }
-  content.addView(TextView(this).apply { text="Alert when a giveaway reaches"; setPadding(0,dp(4),0,0) })
-  content.addView(thresholdGroup)
-  content.addView(Switch(this).apply {
-   text="Sound"
-   isChecked=settings.getBoolean("alert_sound_enabled",true)
-   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alert_sound_enabled",checked).apply() }
-  })
-  content.addView(Switch(this).apply {
-   text="Vibration"
-   isChecked=settings.getBoolean("alert_vibration_enabled",true)
-   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alert_vibration_enabled",checked).apply() }
-  })
-  content.addView(TextView(this).apply { text="Critical Timer"; textSize=18f; setPadding(0,dp(14),0,dp(2)) })
-  content.addView(Switch(this).apply {
-   text="Enable critical timer alert"
-   isChecked=settings.getBoolean("critical_timer_enabled",false)
-   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("critical_timer_enabled",checked).apply() }
-  })
-  val criticalGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
-  val criticalSeconds=settings.getInt("critical_timer_seconds",5).coerceIn(5,10)
-  listOf(5,10).forEach { seconds ->
-   val option=RadioButton(this).apply { text="${seconds}s"; id=View.generateViewId(); isChecked=seconds==criticalSeconds }
-   criticalGroup.addView(option)
-   option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("critical_timer_seconds",seconds).apply() }
+  fun heading(value:String) { body.addView(TextView(this).apply { text=value; textSize=17f; setTextColor(Color.WHITE); setPadding(0,dp(10),0,dp(4)) }) }
+  fun description(value:String) { body.addView(TextView(this).apply { text=value; textSize=12f; setTextColor(0xFFBBBBBB.toInt()); setPadding(0,dp(2),0,dp(4)) }) }
+  fun toggle(label:String,key:String,initial:Boolean) {
+   body.addView(Switch(this).apply { text=label; isChecked=settings.getBoolean(key,initial); setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply() } })
   }
-  content.addView(TextView(this).apply { text="Alert before giveaway ends"; setPadding(0,dp(4),0,0) })
-  content.addView(criticalGroup)
-  content.addView(Switch(this).apply {
-   text="Critical beep"
-   isChecked=settings.getBoolean("critical_sound_enabled",true)
-   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("critical_sound_enabled",checked).apply() }
-  })
-  content.addView(Switch(this).apply {
-   text="Critical vibration"
-   isChecked=settings.getBoolean("critical_vibration_enabled",true)
-   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("critical_vibration_enabled",checked).apply() }
-  })
-  content.addView(Button(this).apply {
-   text="Test Critical Timer"
-   setOnClickListener {
-    if(settings.getBoolean("critical_sound_enabled",true) || settings.getBoolean("critical_vibration_enabled",true)) playCriticalAlert()
-    else Toast.makeText(this@OverlayService,"Turn on critical beep or vibration first",Toast.LENGTH_SHORT).show()
+  fun slider(label:String,key:String,minValue:Int,maxValue:Int,initial:Int,suffix:String) {
+   val value=TextView(this).apply { text=label+": "+settings.getInt(key,initial).coerceIn(minValue,maxValue)+suffix; setTextColor(Color.WHITE) }
+   body.addView(value)
+   body.addView(SeekBar(this).apply {
+    max=maxValue-minValue
+    progress=settings.getInt(key,initial).coerceIn(minValue,maxValue)-minValue
+    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+     override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean) {
+      if(user) { val selected=minValue+v; settings.edit().putInt(key,selected).apply(); value.text=label+": "+selected+suffix }
+     }
+     override fun onStartTrackingTouch(seek:SeekBar?){}
+     override fun onStopTrackingTouch(seek:SeekBar?){}
+    })
+   })
+  }
+  renderTab = { selected ->
+   body.removeAllViews()
+   tabButtons.forEach { (name,button) -> button.alpha=if(name==selected)1f else 0.65f }
+   when(selected) {
+    "Goblin Alerts" -> {
+     heading("Main Alert")
+     description("Choose when the main alert triggers and how it sounds.")
+     val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
+     val threshold=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
+     listOf(45,30,20,10).forEach { seconds ->
+      val option=RadioButton(this).apply { text=seconds.toString()+"s"; id=View.generateViewId(); isChecked=seconds==threshold }
+      thresholdGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("alert_threshold_seconds",seconds).apply() }
+     }
+     body.addView(TextView(this).apply { text="Alert when a giveaway reaches"; setTextColor(Color.WHITE) })
+     body.addView(thresholdGroup)
+     toggle("Main alert sound","alert_sound_enabled",true)
+     toggle("Main alert vibration","alert_vibration_enabled",true)
+     body.addView(TextView(this).apply { text="Main alert sound style"; setTextColor(Color.WHITE); setPadding(0,dp(6),0,0) })
+     val styleGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
+     val style=settings.getInt("main_sound_style",0).coerceIn(0,2)
+     listOf("Beep","Double Beep","High Beep").forEachIndexed { index,label ->
+      val option=RadioButton(this).apply { text=label; id=View.generateViewId(); isChecked=index==style }
+      styleGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("main_sound_style",index).apply() }
+     }
+     body.addView(styleGroup)
+     slider("Main sound length","main_sound_duration_ms",500,1500,800," ms")
+     slider("Main sound volume","main_sound_volume",0,100,80,"%")
+     body.addView(Button(this).apply { text="Test Main"; setOnClickListener { if(settings.getBoolean("alert_sound_enabled",true))playMainAlertSound() else Toast.makeText(this@OverlayService,"Turn on main alert sound first",Toast.LENGTH_SHORT).show() } })
+     heading("Critical Alert")
+     toggle("Enable critical timer alert","critical_timer_enabled",false)
+     val criticalGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
+     val criticalSeconds=settings.getInt("critical_timer_seconds",5).coerceIn(5,10)
+     listOf(5,10).forEach { seconds ->
+      val option=RadioButton(this).apply { text=seconds.toString()+"s"; id=View.generateViewId(); isChecked=seconds==criticalSeconds }
+      criticalGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("critical_timer_seconds",seconds).apply() }
+     }
+     body.addView(TextView(this).apply { text="Critical alert before giveaway ends"; setTextColor(Color.WHITE) })
+     body.addView(criticalGroup)
+     toggle("Critical alert sound","critical_sound_enabled",true)
+     toggle("Critical alert vibration","critical_vibration_enabled",true)
+     slider("Critical sound length","critical_sound_duration_ms",500,1500,800," ms")
+     slider("Critical sound volume","critical_sound_volume",0,100,90,"%")
+     body.addView(Button(this).apply { text="Test Critical"; setOnClickListener { if(settings.getBoolean("critical_sound_enabled",true))playCriticalAlertSound() else Toast.makeText(this@OverlayService,"Turn on critical alert sound first",Toast.LENGTH_SHORT).show() } })
+     toggle("Mute all alerts","alerts_muted",false)
+     description("30-second cooldown · no delayed alerts")
+    }
+    "Ignore List" -> {
+     heading("Ignored Streams")
+     description("Streams listed here are hidden from the giveaway overlay.")
+     val names=ignoredNames.toList().sorted()
+     if(names.isEmpty())description("No ignored streams yet.")
+     names.forEach { key ->
+      val line=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+      val displayName=settings.getString("ignored_display_"+key,key) ?: key
+      line.addView(TextView(this).apply { text=displayName; setTextColor(Color.WHITE) },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+      line.addView(Button(this).apply { text="Remove"; setOnClickListener { ignoredNames.remove(key); settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).remove("ignored_display_"+key).apply(); renderTab("Ignore List") } })
+      body.addView(line)
+     }
+    }
+    else -> {
+     heading("Overlay Adjustments")
+     slider("Text size","text_size",10,24,overlayTextSize.toInt(),"")
+     slider("Window width","panel_width",160,440,panelWidth," dp")
+     slider("Window height","panel_height",180,660,panelHeight," dp")
+     heading("Appearance")
+     slider("Transparency","opacity",70,255,opacity,"")
+     body.addView(Button(this).apply {
+      text="Apply adjustments"
+      setOnClickListener {
+       overlayTextSize=settings.getInt("text_size",overlayTextSize.toInt()).coerceIn(10,24).toFloat()
+       panelWidth=settings.getInt("panel_width",panelWidth).coerceIn(160,440)
+       panelHeight=settings.getInt("panel_height",panelHeight).coerceIn(180,660)
+       opacity=settings.getInt("opacity",opacity).coerceIn(70,255)
+       panel?.background=rounded(0xFF202432.toInt(),opacity)
+       bubble?.background=rounded(0xFF4055AA.toInt(),opacity)
+       panelParams?.let { params -> params.width=dp(panelWidth); params.height=dp(panelHeight); try{panel?.let{wm.updateViewLayout(it,params)}}catch(_:Exception){} }
+       refresh()
+       Toast.makeText(this@OverlayService,"Adjustments applied",Toast.LENGTH_SHORT).show()
+      }
+     })
+    }
    }
-  })
-  content.addView(Switch(this).apply {
-   text="Mute all alerts"
-   isChecked=settings.getBoolean("alerts_muted",false)
-   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alerts_muted",checked).apply() }
-  })
-  content.addView(TextView(this).apply { text="30-second cooldown · no delayed alerts"; textSize=12f; setPadding(0,0,0,dp(6)) })
-  content.addView(Button(this).apply {
-   text="Ignored Streams (${ignoredNames.size})"
-   setOnClickListener { showIgnoredStreamsDialog() }
-  })
-  content.addView(TextView(this).apply { text="Transparency"; setPadding(0,dp(8),0,0) })
-  content.addView(SeekBar(this).apply {
-   max=100;progress=((opacity-70)*100/185).coerceIn(0,100)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){opacity=70+v*185/100;saveSetting("opacity",opacity);panel?.background=rounded(0xFF202432.toInt(),opacity);bubble?.background=rounded(0xFF4055AA.toInt(),opacity)}}
-    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  val settingsScroll=ScrollView(this).apply { addView(content) }
-  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin v1.1 Settings").setView(settingsScroll).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
+  }
+  renderTab("Goblin Alerts")
+  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin v1.1 Settings").setView(root).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
