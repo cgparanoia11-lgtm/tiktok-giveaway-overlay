@@ -92,7 +92,7 @@ class ScreenCaptureService : Service() {
                     val thumbnailKey = normalizeChannelName(name)
                     val thumbnailAlreadyCached = thumbnailKey.isNotBlank() &&
                         getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
-                            .contains("thumbnail_v2_$thumbnailKey")
+                            .contains("thumbnail_v3_$thumbnailKey")
                     val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank() &&
                         thumbnailKey != lastThumbnailName && !thumbnailAlreadyCached)
                         createStreamerThumbnail(bitmap, result, candidate, width, height) else null
@@ -319,12 +319,11 @@ class ScreenCaptureService : Service() {
         val side = maxOf(bounds.height().toFloat() * 1.8f, 40f * density)
             .toInt().coerceIn((36f * density).toInt(), (72f * density).toInt())
         val gap = (6f * density).toInt()
-        // Center the avatar slightly farther into the crop instead of letting
-        // the OCR text-box edge determine the thumbnail's visual center.
-        val horizontalCenterOffset = (side * 0.08f).toInt()
-        val verticalCenterOffset = (side * 0.02f).toInt()
-        val left = bounds.left - side - gap + horizontalCenterOffset
-        val top = bounds.centerY() - side / 2 + verticalCenterOffset
+        // The avatar is immediately left of the name. Center the square
+        // exactly one avatar-width left of the text edge and on the text line's
+        // vertical midpoint; do not bias the crop toward the name.
+        val left = bounds.left - side - gap
+        val top = bounds.centerY() - side / 2
         if (left < 0 || top < 0 || left + side > screen.width || top + side > screen.height) return null
         val crop = Bitmap.createBitmap(screen, left, top, side, side)
         val output = java.io.ByteArrayOutputStream()
