@@ -17,7 +17,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var targetName = ""
     private var step = Step.IDLE
 
-    private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT }
+    private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE }
 
     private val requestReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -188,8 +188,59 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Found $targetName, but couldn't open it")
             return
         }
+        step = Step.OPEN_CREATOR_PROFILE
+        toast("Creator result opened; opening profile from chat header…")
+        handler.postDelayed({ openCreatorProfileFromChat() }, 900L)
+    }
+
+    /**
+     * Inbox search results open a DM thread. The creator identity at the top
+     * of that thread is the safe route to the creator profile.
+     */
+    private fun openCreatorProfileFromChat() {
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before the creator profile opened")
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            fail("Couldn't read the creator conversation")
+            return
+        }
+        val rootBounds = Rect()
+        root.getBoundsInScreen(rootBounds)
+        val headerBottom = rootBounds.top + (rootBounds.height() * 0.22f).toInt()
+        val headerMatches = findNodes(root) { node ->
+            val label = nodeText(node)
+            if (label.isBlank() || !normalize(label).startsWith(normalize(targetName))) {
+                false
+            } else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                bounds.top >= rootBounds.top && bounds.top <= headerBottom
+            }
+        }
+        if (headerMatches.isEmpty()) {
+            fail("Opened the chat, but couldn't find $targetName in its top header")
+            return
+        }
+        val opened = headerMatches.any { clickHeaderNode(it) }
+        if (!opened) {
+            fail("Found $targetName in the chat header, but couldn't open the profile")
+            return
+        }
         step = Step.IDLE
-        toast("Opening $targetName")
+        toast("Opening $targetName's TikTok profile")
+    }
+
+    private fun clickHeaderNode(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        repeat(5) {
+            val candidate = current ?: return false
+            if (candidate.isClickable &&
+                candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            current = candidate.parent
+        }
+        return false
     }
 
     private fun isTikTokForeground(): Boolean =
