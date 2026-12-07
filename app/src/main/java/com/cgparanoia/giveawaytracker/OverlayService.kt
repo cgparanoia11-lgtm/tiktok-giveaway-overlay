@@ -140,7 +140,7 @@ class OverlayService : Service() {
  private fun playConfiguredAlert(soundEnabled:Boolean,vibrationEnabled:Boolean) {
   if(soundEnabled) {
    try {
-    val tone=ToneGenerator(AudioManager.STREAM_MUSIC,80)
+    val tone=ToneGenerator(AudioManager.STREAM_ALARM,80)
     val toneChoice=settings.getInt("alert_tone_choice",0).coerceIn(0,2)
     val toneType=when(toneChoice) {
      1 -> ToneGenerator.TONE_PROP_ACK
@@ -156,8 +156,9 @@ class OverlayService : Service() {
    try {
     val vibrator=getSystemService(android.os.Vibrator::class.java)
     val duration=settings.getInt("alert_vibration_duration_ms",400).coerceIn(100,1500).toLong()
-    vibrator?.vibrate(VibrationEffect.createOneShot(duration,VibrationEffect.DEFAULT_AMPLITUDE))
-   } catch(_:Exception){}
+    if(vibrator==null) throw IllegalStateException("Vibrator service unavailable")
+    vibrator.vibrate(VibrationEffect.createOneShot(duration,VibrationEffect.DEFAULT_AMPLITUDE))
+   } catch(error:Exception){ android.util.Log.e("GivvyGoblin","Alert vibration failed",error) }
   }
  }
 
@@ -169,6 +170,7 @@ class OverlayService : Service() {
    return
   }
   // Manual preview bypasses mute and cooldown, but respects individual switches.
+  Toast.makeText(this,"Test alert started",Toast.LENGTH_SHORT).show()
   playConfiguredAlert(soundEnabled,vibrationEnabled)
  }
  private fun namesReferToSameChannel(first:String,second:String):Boolean {
