@@ -157,35 +157,32 @@ class ScreenCaptureService : Service() {
         val excluded=setOf(
             "LIVE","FOLLOWING","FOR YOU","TIKTOK","SHARE","GIFT","SHOP",
             "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK",
-            "RANKING","LEADERBOARD","LIKES","LIKE","SALES","SOLD","SALE",
+            "RANKING","RANKINGS","LEADERBOARD","LIKES","LIKE","SALES","SOLD","SALE",
             "WATCHING","WATCH","JOIN","JOIN NOW","JOIN LIVE","SEND","BATTLE",
-            "POPULAR","TRENDING","GUEST","INVITE","MORE"
+            "POPULAR","TRENDING","GUEST","INVITE","MORE","HOLIDAY"
         )
-        val headerLines=result.textBlocks.flatMap { it.lines }.mapNotNull { line ->
-            val bounds=line.boundingBox ?: return@mapNotNull null
-            if(bounds.top>height*0.19f || bounds.left>width*0.68f || bounds.width()>width*0.68f) return@mapNotNull null
-            line to bounds
-        }
-        val prominentHeight=headerLines.maxOfOrNull { it.second.height() } ?: return ""
-        val candidates=headerLines.mapNotNull { (line,bounds) ->
-            if(bounds.top>height*0.19f || bounds.left>width*0.62f) return@mapNotNull null
-            if(bounds.height()<maxOf(height*0.010f,prominentHeight*0.72f)) return@mapNotNull null
-            if(bounds.height()>height*0.085f || bounds.width()>width*0.48f) return@mapNotNull null
+        // Use the known broader header scan rather than comparing every line's
+        // font height against unrelated UI text. TikTok layouts vary by device.
+        val controlWords=Regex("""\\b(JOIN(?:\\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\\b.*$""",RegexOption.IGNORE_CASE)
+        val candidates=result.textBlocks.flatMap { block ->
+            block.lines.mapNotNull { line ->
+                val b=line.boundingBox ?: return@mapNotNull null
+                if(b.top>height*0.20f || b.left>width*0.48f) return@mapNotNull null
+                if(b.width()>width*0.46f || b.height()>height*0.09f) return@mapNotNull null
 
-            val value=line.text.trim().replace(Regex("\\s+")," ").trimEnd('·','|','-','—',':')
-            val compact=value.filter { it.isLetterOrDigit() }
-            if(value.length !in 5..24 || compact.length<5) return@mapNotNull null
-            if(value.contains(Regex("\\d{1,2}[:：]\\d{2}")) || value.uppercase() in excluded) return@mapNotNull null
-            val letters=value.count { it.isLetter() }
-            if(letters<5 || letters.toFloat()/compact.length<0.72f) return@mapNotNull null
-            if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
-            if(value.any { it.isDigit() || it=='$' || it=='%' }) return@mapNotNull null
-
-            val score=(bounds.height().toFloat()/prominentHeight)*100f -
-                (bounds.top.toFloat()/height)*18f - (bounds.left.toFloat()/width)*8f
-            Triple(score,bounds.left,value)
+                val raw=line.text.trim().replace(Regex("""\\s+""")," ")
+                val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
+                val compact=value.filter { it.isLetterOrDigit() }
+                if(value.length !in 5..24 || compact.length<5) return@mapNotNull null
+                if(value.contains(Regex("""\\d{1,2}[:：]\\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
+                if(value.count { it.isLetter() }<4) return@mapNotNull null
+                if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
+                if(value.any { it=='$' || it=='%' }) return@mapNotNull null
+                Triple(b.top,b.left,value)
+            }
         }
-        return candidates.maxWithOrNull(compareBy<Triple<Float,Int,String>> { it.first }.thenBy { -it.second })?.third.orEmpty()
+        return candidates.sortedWith(compareBy<Triple<Int,Int,String>> { it.first }.thenBy { it.second })
+            .firstOrNull()?.third.orEmpty()
     }
 
     private fun createNotificationChannel(){if(Build.VERSION.SDK_INT>=26){
