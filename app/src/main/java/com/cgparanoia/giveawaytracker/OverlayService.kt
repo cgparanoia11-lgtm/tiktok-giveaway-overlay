@@ -23,6 +23,22 @@ class OverlayService : Service() {
  private var panelWidth=300
  private var panelHeight=420
  private var overlayTextSize=15f
+ private var bubbleX=18
+ private var bubbleY=180
+ private var panelX=18
+ private var panelY=180
+ private val settings by lazy { getSharedPreferences("overlay_settings", Context.MODE_PRIVATE) }
+ private fun saveSetting(key:String,value:Int){ settings.edit().putInt(key,value).apply() }
+ private fun loadSettings(){
+  opacity=settings.getInt("opacity",opacity).coerceIn(70,255)
+  panelWidth=settings.getInt("panel_width",panelWidth).coerceIn(160,440)
+  panelHeight=settings.getInt("panel_height",panelHeight).coerceIn(180,660)
+  overlayTextSize=settings.getInt("text_size",overlayTextSize.toInt()).coerceIn(10,24).toFloat()
+  bubbleX=settings.getInt("bubble_x",bubbleX).coerceAtLeast(0)
+  bubbleY=settings.getInt("bubble_y",bubbleY).coerceAtLeast(0)
+  panelX=settings.getInt("panel_x",panelX).coerceAtLeast(0)
+  panelY=settings.getInt("panel_y",panelY).coerceAtLeast(0)
+ }
  private val active=mutableListOf<Entry>()
  private var ticker:CountDownTimer?=null
  data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L)
@@ -57,19 +73,19 @@ class OverlayService : Service() {
   return shorter.length>=8 && longer.startsWith(shorter) && (longer.length-shorter.length) in 1..2
  }
 
- override fun onCreate(){ super.onCreate(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
+ override fun onCreate(){ super.onCreate(); loadSettings(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
   if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Giveaway Tracker running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
   val b=TextView(this).apply { text="🎁"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(18,12,18,12); background=rounded(0xFF4055AA.toInt(),opacity) }
-  bubble=b; bubbleParams=lp(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT); wm.addView(b,bubbleParams)
+  bubble=b; bubbleParams=lp(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT).apply{x=bubbleX;y=bubbleY}; wm.addView(b,bubbleParams)
   var downX=0f; var downY=0f; var startX=0; var startY=0; var moved=false; var downAt=0L
   b.setOnTouchListener { _,event ->
    val p=bubbleParams ?: return@setOnTouchListener false
    when(event.action){
     MotionEvent.ACTION_DOWN -> { downX=event.rawX; downY=event.rawY; startX=p.x; startY=p.y; moved=false; downAt=SystemClock.elapsedRealtime(); true }
     MotionEvent.ACTION_MOVE -> { val dx=(event.rawX-downX).toInt(); val dy=(event.rawY-downY).toInt(); if(kotlin.math.abs(dx)>5||kotlin.math.abs(dy)>5)moved=true; p.x=(startX+dx).coerceAtLeast(0); p.y=(startY+dy).coerceAtLeast(0); wm.updateViewLayout(b,p); true }
-    MotionEvent.ACTION_UP -> { if(!moved){ if(SystemClock.elapsedRealtime()-downAt>650L) showSettings() else if(expanded)collapse() else expand() }; true }
+    MotionEvent.ACTION_UP -> { if(moved){saveSetting("bubble_x",p.x);saveSetting("bubble_y",p.y)} else { if(SystemClock.elapsedRealtime()-downAt>650L) showSettings() else if(expanded)collapse() else expand() }; true }
     else -> true
    }
   }
@@ -90,6 +106,7 @@ class OverlayService : Service() {
   view.setOnTouchListener { _,e -> when(e.action){
    MotionEvent.ACTION_DOWN -> { downX=e.rawX; downY=e.rawY; startX=params.x; startY=params.y; true }
    MotionEvent.ACTION_MOVE -> { params.x=(startX+(e.rawX-downX)).toInt().coerceAtLeast(0); params.y=(startY+(e.rawY-downY)).toInt().coerceAtLeast(0); try{wm.updateViewLayout(target,params)}catch(_:Exception){}; true }
+   MotionEvent.ACTION_UP -> { if(target===panel){panelX=params.x;panelY=params.y;saveSetting("panel_x",panelX);saveSetting("panel_y",panelY)}; true }
    else -> true
   } }
  }
@@ -98,7 +115,7 @@ class OverlayService : Service() {
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
   val settings=TextView(this).apply { text="Settings"; textSize=14f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(8),dp(3),dp(8),dp(3)); setOnClickListener { showSettings() } }
   toolbar.addView(settings); box.addView(toolbar)
-  val params=lp(panelWidth,panelHeight,false); panelParams=params
+  val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
   panel=box; wm.addView(box,params); attachDrag(toolbar,params); refresh()
@@ -117,7 +134,7 @@ class OverlayService : Service() {
   content.addView(SeekBar(this).apply {
    max=14; progress=(overlayTextSize.toInt()-10).coerceIn(0,14)
    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){overlayTextSize=(10+v).toFloat();refresh()}}
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){overlayTextSize=(10+v).toFloat();saveSetting("text_size",overlayTextSize.toInt());refresh()}}
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
@@ -126,7 +143,7 @@ class OverlayService : Service() {
   content.addView(SeekBar(this).apply {
    max=100; progress=((panelWidth-160)*100/280).coerceIn(0,100)
    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelWidth=160+v*280/100;widthLabel.text="Window width: ${panelWidth} dp";panelParams?.let{it.width=dp(panelWidth);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelWidth=160+v*280/100;saveSetting("panel_width",panelWidth);widthLabel.text="Window width: ${panelWidth} dp";panelParams?.let{it.width=dp(panelWidth);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
@@ -135,7 +152,7 @@ class OverlayService : Service() {
   content.addView(SeekBar(this).apply {
    max=100; progress=((panelHeight-180)*100/480).coerceIn(0,100)
    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelHeight=180+v*480/100;heightLabel.text="Window height: ${panelHeight} dp";panelParams?.let{it.height=dp(panelHeight);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelHeight=180+v*480/100;saveSetting("panel_height",panelHeight);heightLabel.text="Window height: ${panelHeight} dp";panelParams?.let{it.height=dp(panelHeight);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
@@ -143,7 +160,7 @@ class OverlayService : Service() {
   content.addView(SeekBar(this).apply {
    max=100;progress=((opacity-70)*100/185).coerceIn(0,100)
    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){opacity=70+v*185/100;panel?.background=rounded(0xFF202432.toInt(),opacity);bubble?.background=rounded(0xFF4055AA.toInt(),opacity)}}
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){opacity=70+v*185/100;saveSetting("opacity",opacity);panel?.background=rounded(0xFF202432.toInt(),opacity);bubble?.background=rounded(0xFF4055AA.toInt(),opacity)}}
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
