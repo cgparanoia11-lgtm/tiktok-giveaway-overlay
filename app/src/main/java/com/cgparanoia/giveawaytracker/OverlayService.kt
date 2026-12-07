@@ -40,6 +40,7 @@ class OverlayService : Service() {
   panelY=settings.getInt("panel_y",panelY).coerceAtLeast(0)
  }
  private val active=mutableListOf<Entry>()
+ private val manuallyDismissedUntil=mutableMapOf<String,Long>()
  private var ticker:CountDownTimer?=null
  data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L)
 
@@ -49,9 +50,17 @@ class OverlayService : Service() {
    val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
    if(seconds>0) {
     val label=detectedName.ifBlank { "TikTok Live" }.trim()
-    // Keep one live countdown per channel. Returning to a channel updates its
-    // existing row instead of creating another copy or overwriting another channel.
-    val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
+    val key=channelKey(label)
+    val now=SystemClock.elapsedRealtime()
+    manuallyDismissedUntil.entries.removeAll { it.value<=now }
+    // A just-cleared row stays dismissed while delayed OCR broadcasts arrive.
+    if(manuallyDismissedUntil[key]?.let { it>now } == true) return
+    // Match by channel identity, not exact countdown value: the ticker and OCR
+    // can be a second or two apart when revisiting an already-listed Live.
+    val existing=active.firstOrNull {
+     namesReferToSameChannel(it.name,label) ||
+      (it.name=="TikTok Live" && label=="TikTok Live" && kotlin.math.abs(it.millis-seconds*1000L)<=3000L)
+    }
     if(existing!=null) {
      existing.millis=seconds*1000L
     } else {
@@ -65,9 +74,11 @@ class OverlayService : Service() {
  // OCR can append a tiny stray token (for example "gg") to a real
  // channel name. Treat a short trailing addition as the same channel,
  // while requiring a substantial exact prefix to avoid merging unrelated users.
+ private fun channelKey(value:String):String = value.lowercase().filter { it.isLetterOrDigit() }
+
  private fun namesReferToSameChannel(first:String,second:String):Boolean {
-  val a=first.lowercase().filter { it.isLetterOrDigit() }
-  val b=second.lowercase().filter { it.isLetterOrDigit() }
+  val a=channelKey(first)
+  val b=channelKey(second)
   if(a==b)return true
   val shorter=minOf(a,b);val longer=maxOf(a,b)
   return shorter.length>=8 && longer.startsWith(shorter) && (longer.length-shorter.length) in 1..2
@@ -200,7 +211,12 @@ class OverlayService : Service() {
     gravity=Gravity.CENTER
     setPadding(dp(10),0,dp(4),0)
     contentDescription="Remove ${entry.name}"
-    setOnClickListener { active.remove(entry); refresh() }
+    setOnClickListener {
+     active.remove(entry)
+     // Suppress re-adds for 60 seconds while the screen reader catches up.
+     manuallyDismissedUntil[channelKey(entry.name)]=SystemClock.elapsedRealtime()+60_000L
+     refresh()
+    }
    })
    rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
