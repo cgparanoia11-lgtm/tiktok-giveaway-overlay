@@ -256,6 +256,34 @@ class OverlayService : Service() {
  }
  private fun showSettings(){
   val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(8),dp(18),dp(4)) }
+  content.addView(TextView(this).apply {
+   text="Choose a settings category"
+   textSize=14f
+   setPadding(0,0,0,dp(8))
+  })
+  content.addView(Button(this).apply {
+   text="Goblin Alerts"
+   setOnClickListener { showAlertSettingsDialog() }
+  })
+  content.addView(Button(this).apply {
+   text="Overlay Size & Appearance"
+   setOnClickListener { showOverlaySizeDialog() }
+  })
+  content.addView(Button(this).apply {
+   text="Ignored Streams (${ignoredNames.size})"
+   setOnClickListener { showIgnoredStreamsDialog() }
+  })
+  val dialog=AlertDialog.Builder(this)
+   .setTitle("Givvy Goblin v1.0 Options")
+   .setView(content)
+   .setNegativeButton("Done",null)
+   .setPositiveButton("Close tracker"){_,_->stopSelf()}
+   .create()
+  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+  dialog.show()
+ }
+ private fun showOverlaySizeDialog(){
+  val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(8),dp(18),dp(4)) }
   content.addView(TextView(this).apply { text="Text size"; setPadding(0,dp(8),0,0) })
   content.addView(SeekBar(this).apply {
    max=14; progress=(overlayTextSize.toInt()-10).coerceIn(0,14)
@@ -282,7 +310,21 @@ class OverlayService : Service() {
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
-  content.addView(TextView(this).apply { text="Goblin Alerts"; textSize=18f; setPadding(0,dp(14),0,dp(2)) })
+  content.addView(TextView(this).apply { text="Transparency"; setPadding(0,dp(8),0,0) })
+  content.addView(SeekBar(this).apply {
+   max=100;progress=((opacity-70)*100/185).coerceIn(0,100)
+   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){opacity=70+v*185/100;saveSetting("opacity",opacity);panel?.background=rounded(0xFF202432.toInt(),opacity);bubble?.background=rounded(0xFF4055AA.toInt(),opacity)}}
+    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
+   })
+  })
+  val scroll=ScrollView(this).apply { addView(content) }
+  val dialog=AlertDialog.Builder(this).setTitle("Overlay Size & Appearance").setView(scroll).setPositiveButton("Done",null).create()
+  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+  dialog.show()
+ }
+ private fun showAlertSettingsDialog(){
+  val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(8),dp(18),dp(4)) }
   val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
   val selectedThreshold=settings.getInt("alert_threshold_seconds",20).coerceIn(10,30)
   listOf(30,20,10).forEach { seconds ->
@@ -348,20 +390,8 @@ class OverlayService : Service() {
    setOnClickListener { testConfiguredAlert() }
   })
   content.addView(TextView(this).apply { text="30-second cooldown · no delayed alerts"; textSize=12f; setPadding(0,0,0,dp(6)) })
-  content.addView(Button(this).apply {
-   text="Ignored Streams (${ignoredNames.size})"
-   setOnClickListener { showIgnoredStreamsDialog() }
-  })
-  content.addView(TextView(this).apply { text="Transparency"; setPadding(0,dp(8),0,0) })
-  content.addView(SeekBar(this).apply {
-   max=100;progress=((opacity-70)*100/185).coerceIn(0,100)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){opacity=70+v*185/100;saveSetting("opacity",opacity);panel?.background=rounded(0xFF202432.toInt(),opacity);bubble?.background=rounded(0xFF4055AA.toInt(),opacity)}}
-    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  val settingsScroll=ScrollView(this).apply { addView(content) }
-  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin v1.0 Settings").setView(settingsScroll).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
+  val scroll=ScrollView(this).apply { addView(content) }
+  val dialog=AlertDialog.Builder(this).setTitle("Goblin Alerts").setView(scroll).setPositiveButton("Done",null).create()
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
