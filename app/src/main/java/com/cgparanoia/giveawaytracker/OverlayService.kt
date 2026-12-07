@@ -129,7 +129,7 @@ class OverlayService : Service() {
  private fun expand(){ if(expanded)return; expanded=true
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),dp(10),dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
-  val settings=TextView(this).apply { text="Settings"; textSize=14f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(8),dp(3),dp(8),dp(3)); setOnClickListener { showSettings() } }
+  val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
   val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
@@ -138,14 +138,6 @@ class OverlayService : Service() {
  }
  private fun showSettings(){
   val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(8),dp(18),dp(4)) }
-  val channel=EditText(this).apply { hint="Streamer / channel name"; setSingleLine() }
-  val secs=EditText(this).apply { hint="Seconds remaining"; inputType=2; setSingleLine() }
-  content.addView(channel); content.addView(secs)
-  content.addView(Button(this).apply { text="Add timer manually"; setOnClickListener {
-   val n=channel.text.toString().trim(); val s=secs.text.toString().toLongOrNull()
-   if(n.isNotEmpty()&&s!=null&&s>0){active.add(Entry(n,s*1000));channel.text.clear();secs.text.clear();refresh();Toast.makeText(this@OverlayService,"Timer added",Toast.LENGTH_SHORT).show()}
-   else Toast.makeText(this@OverlayService,"Enter a name and seconds",Toast.LENGTH_SHORT).show()
-  } })
   content.addView(TextView(this).apply { text="Text size"; setPadding(0,dp(8),0,0) })
   content.addView(SeekBar(this).apply {
    max=14; progress=(overlayTextSize.toInt()-10).coerceIn(0,14)
