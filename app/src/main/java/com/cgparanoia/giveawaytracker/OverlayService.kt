@@ -57,7 +57,7 @@ class OverlayService : Service() {
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun loadThumbnail(key:String):Bitmap? {
   return try {
-   val encoded=settings.getString("thumbnail_v3_$key",null) ?: return null
+   val encoded=settings.getString("thumbnail_v4_$key",null) ?: return null
    val bytes=Base64.decode(encoded,Base64.NO_WRAP)
    BitmapFactory.decodeByteArray(bytes,0,bytes.size)
   } catch(_:Exception){null}
@@ -72,7 +72,7 @@ class OverlayService : Service() {
     keys.remove(oldest)
     settings.edit().remove("thumbnail_v3_$oldest").apply()
    }
-   settings.edit().putString("thumbnail_v3_$key",encoded).putStringSet("thumbnail_cache_keys",keys).apply()
+   settings.edit().putString("thumbnail_v4_$key",encoded).putStringSet("thumbnail_cache_keys",keys).apply()
   } catch(_:Exception){}
  }
  private fun ignoreStream(name:String) {
