@@ -35,7 +35,7 @@ class OverlayService : Service() {
     val label=detectedName.ifBlank { "TikTok Live" }.trim()
     // Keep one live countdown per channel. Returning to a channel updates its
     // existing row instead of creating another copy or overwriting another channel.
-    val existing=active.firstOrNull { it.name.equals(label,true) }
+    val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
     if(existing!=null) {
      existing.millis=seconds*1000L
     } else {
@@ -44,6 +44,17 @@ class OverlayService : Service() {
     refresh()
    }
   }
+ }
+
+ // OCR can append a tiny stray token (for example "gg") to a real
+ // channel name. Treat a short trailing addition as the same channel,
+ // while requiring a substantial exact prefix to avoid merging unrelated users.
+ private fun namesReferToSameChannel(first:String,second:String):Boolean {
+  val a=first.lowercase().filter { it.isLetterOrDigit() }
+  val b=second.lowercase().filter { it.isLetterOrDigit() }
+  if(a==b)return true
+  val shorter=minOf(a,b);val longer=maxOf(a,b)
+  return shorter.length>=8 && longer.startsWith(shorter) && (longer.length-shorter.length) in 1..2
  }
 
  override fun onCreate(){ super.onCreate(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
