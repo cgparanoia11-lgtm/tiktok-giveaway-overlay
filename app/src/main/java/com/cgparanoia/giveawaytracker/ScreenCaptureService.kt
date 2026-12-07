@@ -157,19 +157,26 @@ class ScreenCaptureService : Service() {
     private fun findStreamerName(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):String {
         val excluded=setOf(
             "LIVE","FOLLOWING","FOR YOU","TIKTOK","SHARE","GIFT","SHOP",
-            "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK"
+            "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK",
+            "JOIN","JOIN NOW","JOIN LIVE","SEND","WATCH"
         )
-        // Streamer identity is normally in the upper-left live header.
-        // Ignore most of the screen so captions, comments and gift labels
-        // are not mistaken for the account name.
+        // The channel name sits in TikTok's upper-left LIVE header.
+        // Keep the OCR search inside that header and strip UI controls that
+        // OCR may combine with the name on the same line (especially Join).
+        val controlWords=Regex("""\\b(JOIN(?:\\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\\b.*$""",RegexOption.IGNORE_CASE)
         val candidates=result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val b=line.boundingBox ?: return@mapNotNull null
-                val value=line.text.trim().replace(Regex("""\s+""")," ")
+                if(b.top>height*0.20f || b.left>width*0.48f) return@mapNotNull null
+                if(b.width()>width*0.46f || b.height()>height*0.09f) return@mapNotNull null
+
+                val raw=line.text.trim().replace(Regex("""\\s+""")," ")
+                // If the name and a button are detected as one OCR line,
+                // retain only the text before the button.
+                val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
                 val compact=value.filter { it.isLetterOrDigit() }
-                if(b.top>height*0.24f || b.left>width*0.58f) return@mapNotNull null
-                if(value.length !in 5..28 || compact.length<5) return@mapNotNull null
-                if(value.contains(Regex("""\d{1,2}:\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
+                if(value.length !in 5..24 || compact.length<5) return@mapNotNull null
+                if(value.contains(Regex("""\\d{1,2}:\\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
                 if(value.count { it.isLetter() }<4) return@mapNotNull null
                 if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
                 Triple(b.top,b.left,value)
