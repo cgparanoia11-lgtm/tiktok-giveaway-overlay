@@ -37,6 +37,7 @@ class ScreenCaptureService : Service() {
     private var lastScanAt = 0L
     private var lastSentSeconds = -1
     private var lastSentName = ""
+    private var lastThumbnailName = ""
     // Keep the last clear countdown reading so brief visual overlays do not interrupt tracking.
     private var lastClearTimerSeconds = -1
     private var lastClearTimerAt = 0L
@@ -88,7 +89,9 @@ class ScreenCaptureService : Service() {
                     val detectedSeconds=findGiveawayTime(result,width,height)
                     val candidate=findStreamerName(result,width,height)
                     val name=stabilizeStreamerName(candidate)
-                    val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank())
+                    val thumbnailKey = normalizeChannelName(name)
+                    val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank() &&
+                        thumbnailKey != lastThumbnailName)
                         createStreamerThumbnail(bitmap, result, candidate, width, height) else null
                     val candidateKey=normalizeChannelName(candidate)
                     val stableKey=normalizeChannelName(name)
@@ -141,7 +144,10 @@ class ScreenCaptureService : Service() {
                         }
                         val update = Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
                             .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name)
-                        if (thumbnailBytes != null) update.putExtra(EXTRA_THUMBNAIL, thumbnailBytes)
+                        if (thumbnailBytes != null) {
+                            update.putExtra(EXTRA_THUMBNAIL, thumbnailBytes)
+                            lastThumbnailName = thumbnailKey
+                        }
                         sendBroadcast(update)
                     }
                 }.addOnCompleteListener{bitmap.recycle();processing=false}
