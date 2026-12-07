@@ -306,12 +306,21 @@ class OverlayService : Service() {
     "opacity" -> (number*100/255).toString()+"%"
     else -> number.toString()+suffix
    }
-   val header=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
-   val title=TextView(this).apply { text=label; textSize=13f; setTextColor(Color.WHITE) }
-   val value=TextView(this).apply { text=shown(settings.getInt(key,initial).coerceIn(minValue,maxValue)); textSize=13f; setTextColor(0xFFFFD36A.toInt()); gravity=Gravity.END }
-   header.addView(title,LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
-   header.addView(value,LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT))
-   body.addView(header)
+   // Put the setting name on its own full-width line above the slider.
+   // This avoids the label collapsing or disappearing in the narrow overlay settings dialog.
+   val title=TextView(this).apply {
+    text=label
+    textSize=14f
+    setTextColor(Color.WHITE)
+    setPadding(0,dp(5),0,0)
+   }
+   val value=TextView(this).apply {
+    text=shown(settings.getInt(key,initial).coerceIn(minValue,maxValue))
+    textSize=13f
+    setTextColor(0xFFFFD36A.toInt())
+    gravity=Gravity.END
+   }
+   body.addView(title,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
    body.addView(SeekBar(this).apply {
     max=maxValue-minValue
     progress=settings.getInt(key,initial).coerceIn(minValue,maxValue)-minValue
@@ -324,6 +333,7 @@ class OverlayService : Service() {
      override fun onStopTrackingTouch(seek:SeekBar?){}
     })
    })
+   body.addView(value,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
   renderTab = { selected ->
    body.removeAllViews()
