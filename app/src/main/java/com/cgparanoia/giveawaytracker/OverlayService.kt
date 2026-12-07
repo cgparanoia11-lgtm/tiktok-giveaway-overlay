@@ -149,7 +149,7 @@ class OverlayService : Service() {
    val line=LinearLayout(this).apply {
     orientation=LinearLayout.HORIZONTAL
     gravity=Gravity.CENTER_VERTICAL
-    setPadding(dp(4),dp(7),dp(4),dp(7))
+    setPadding(dp(4),dp(2),dp(4),dp(2))
    }
    line.addView(TextView(this).apply {
     text=entry.name
