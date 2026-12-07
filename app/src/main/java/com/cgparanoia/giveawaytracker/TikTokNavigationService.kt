@@ -63,15 +63,18 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Couldn't read TikTok's screen")
             return
         }
-        val inbox = findNodes(root) { node ->
-            node.isClickable && nodeText(node).equals("Inbox", ignoreCase = true)
-        }.firstOrNull()
-        if (inbox != null) {
-            clickNodeOrParent(inbox)
+        val inboxNodes = findNodes(root) { node ->
+            nodeText(node).equals("Inbox", ignoreCase = true)
+        }
+        val inboxButton = inboxNodes.firstOrNull { it.isClickable }
+        if (inboxButton != null) {
+            clickNodeOrParent(inboxButton)
             handler.postDelayed({ openLiveSearch() }, 900L)
+        } else if (inboxNodes.isNotEmpty()) {
+            // A visible Inbox heading means Back already returned to the Inbox page.
+            handler.postDelayed({ openLiveSearch() }, 650L)
         } else {
-            // If Back did not return to Inbox, use TikTok's bottom navigation.
-            fail("Couldn't find TikTok's Inbox button")
+            fail("Couldn't find TikTok's Inbox page")
         }
     }
 
@@ -133,7 +136,9 @@ class TikTokNavigationService : AccessibilityService() {
         }
         val wanted = normalize(targetName)
         val matches = findNodes(root) { node ->
-            normalize(nodeText(node)) == wanted && nodeText(node).isNotBlank()
+            !node.isEditable &&
+                node.className?.toString()?.contains("EditText", true) != true &&
+                normalize(nodeText(node)) == wanted && nodeText(node).isNotBlank()
         }
         if (matches.isEmpty()) {
             fail("No exact match for $targetName in your LIVE list")
@@ -173,7 +178,9 @@ class TikTokNavigationService : AccessibilityService() {
     private fun nodeText(node: AccessibilityNodeInfo): String {
         return sequenceOf(node.text, node.contentDescription, node.hintText)
             .filterNotNull()
-            .joinToString(" ")
+            .firstOrNull { it.isNotBlank() }
+            ?.toString()
+            .orEmpty()
             .trim()
     }
 
