@@ -125,7 +125,7 @@ class OverlayService : Service() {
  // channel name. Treat a short trailing addition as the same channel,
  // while requiring a substantial exact prefix to avoid merging unrelated users.
  private fun maybeFireAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
-  val thresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,30)*1000L
+  val thresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
   val crossed=(isNewEntry && newMillis<=thresholdMs) || (previousMillis>thresholdMs && newMillis<=thresholdMs)
   if(!crossed || entry.alertFired)return
   // Suppressed alerts are not queued; this giveaway can alert only once.
