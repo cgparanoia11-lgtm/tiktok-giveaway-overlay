@@ -37,8 +37,7 @@ class ScreenCaptureService : Service() {
     private var lastScanAt = 0L
     private var lastSentSeconds = -1
     private var lastSentName = ""
-    // Lock onto one channel name. A sustained different header reading is
-    // required before switching the lock when the viewer changes LIVE channels.
+    // Confirm names quickly while grouping partial OCR variations.
     private var stableName = ""
     private var pendingNameKey = ""
     private var pendingNameCandidate = ""
@@ -105,20 +104,15 @@ class ScreenCaptureService : Service() {
     private fun stabilizeStreamerName(candidate:String):String {
         if(candidate.isBlank()) return stableName
         fun key(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
-        val candidateKey=key(candidate)
-        val currentKey=key(stableName)
+        val candidateKey=key(candidate).take(5)
+        val currentKey=key(stableName).take(5)
 
-        if(stableName.isNotBlank()) {
-            val shorter=minOf(candidateKey,currentKey)
-            val longer=maxOf(candidateKey,currentKey)
-            val sameChannel=candidateKey==currentKey ||
-                (shorter.length>=8 && longer.startsWith(shorter) && longer.length-shorter.length<=2)
-            if(sameChannel) {
-                pendingNameKey=""
-                pendingNameCandidate=""
-                pendingNameCount=0
-                return stableName
-            }
+        if(stableName.isNotBlank() && candidateKey==currentKey) {
+            if(candidate.length>stableName.length) stableName=candidate
+            pendingNameKey=""
+            pendingNameCandidate=""
+            pendingNameCount=0
+            return stableName
         }
 
         if(candidateKey==pendingNameKey) {
@@ -130,8 +124,8 @@ class ScreenCaptureService : Service() {
             pendingNameCount=1
         }
 
-        val requiredScans=if(stableName.isBlank()) 3 else 4
-        if(pendingNameCount>=requiredScans) {
+        // Two matching reads are enough to accept a name or recognize a channel change.
+        if(pendingNameCount>=2) {
             stableName=pendingNameCandidate
             pendingNameKey=""
             pendingNameCandidate=""
@@ -157,16 +151,17 @@ class ScreenCaptureService : Service() {
         val excluded=setOf(
             "LIVE","FOLLOWING","FOR YOU","TIKTOK","SHARE","GIFT","SHOP",
             "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK",
-            "RANKING","RANKINGS","JOIN","JOIN NOW","JOIN LIVE","SEND","WATCH",
-            "POPULAR","BATTLE","BATTLES","RECOMMENDED","TRENDING"
+            "JOIN","JOIN NOW","JOIN LIVE","SEND","WATCH"
         )
         // Restrict OCR to the compact account-name area in the upper-left LIVE header.
         val controlWords=Regex("""\b(JOIN(?:\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\b.*$""",RegexOption.IGNORE_CASE)
         val candidates=result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val b=line.boundingBox ?: return@mapNotNull null
-                if(b.top>height*0.14f || b.left>width*0.38f) return@mapNotNull null
-                if(b.width()>width*0.34f || b.height()>height*0.065f) return@mapNotNull null
+                // Use the broader LIVE-header area again so names are not missed
+                // across different screen sizes and TikTok layouts.
+                if(b.top>height*0.20f || b.left>width*0.48f) return@mapNotNull null
+                if(b.width()>width*0.46f || b.height()>height*0.09f) return@mapNotNull null
 
                 val raw=line.text.trim().replace(Regex("""\s+""")," ")
                 val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
@@ -175,7 +170,6 @@ class ScreenCaptureService : Service() {
                 if(value.contains(Regex("""\d{1,2}:\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
                 if(value.count { it.isLetter() }<4) return@mapNotNull null
                 if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
-                if(value.split(" ").size>3) return@mapNotNull null
                 Triple(b.top,b.left,value)
             }
         }
