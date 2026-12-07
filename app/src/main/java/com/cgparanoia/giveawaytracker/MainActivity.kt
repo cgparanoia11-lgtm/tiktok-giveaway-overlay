@@ -32,6 +32,8 @@ class MainActivity : Activity() {
             setOnClickListener {
                 if (Settings.canDrawOverlays(this@MainActivity)) {
                     startForegroundService(Intent(this@MainActivity, OverlayService::class.java))
+                    // Close this launcher screen; the foreground overlay service remains active.
+                    finish()
                 } else {
                     Toast.makeText(this@MainActivity, "Allow overlay permission first", Toast.LENGTH_LONG).show()
                 }
