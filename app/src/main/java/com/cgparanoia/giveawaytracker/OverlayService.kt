@@ -16,6 +16,8 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.util.Base64
+import android.media.AudioManager
+import android.media.ToneGenerator
 
 class OverlayService : Service() {
  private lateinit var wm:WindowManager
@@ -49,7 +51,9 @@ class OverlayService : Service() {
   settings.getStringSet("ignored_streams", emptySet())?.toMutableSet() ?: mutableSetOf()
  }
  private var ticker:CountDownTimer?=null
- data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null)
+ private var lastAlertAt=0L
+ private val alertCooldownMs=30_000L
+ data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var lastObservedMillis:Long=millis)
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun loadThumbnail(key:String):Bitmap? {
   return try {
@@ -97,10 +101,16 @@ class OverlayService : Service() {
     val label=detectedName
     val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
     if(existing!=null) {
-     existing.millis=seconds*1000L
+     val previousMillis=existing.lastObservedMillis
+     val newMillis=seconds*1000L
+     existing.millis=newMillis
+     existing.lastObservedMillis=newMillis
      if(thumbnail!=null)existing.thumbnail=thumbnail
+     maybeFireAlert(existing,previousMillis,newMillis,false)
     } else {
-     active.add(Entry(label,seconds*1000L,thumbnail=thumbnail ?: loadThumbnail(nameKey)))
+     val newEntry=Entry(label,seconds*1000L,thumbnail=thumbnail ?: loadThumbnail(nameKey))
+     active.add(newEntry)
+     maybeFireAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
     }
     refresh()
    }
@@ -110,6 +120,32 @@ class OverlayService : Service() {
  // OCR can append a tiny stray token (for example "gg") to a real
  // channel name. Treat a short trailing addition as the same channel,
  // while requiring a substantial exact prefix to avoid merging unrelated users.
+ private fun maybeFireAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
+  val thresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,30)*1000L
+  val crossed=(isNewEntry && newMillis<=thresholdMs) || (previousMillis>thresholdMs && newMillis<=thresholdMs)
+  if(!crossed || entry.alertFired)return
+  // Suppressed alerts are not queued; this giveaway can alert only once.
+  entry.alertFired=true
+  val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
+  val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
+  if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled))return
+  val now=SystemClock.elapsedRealtime()
+  if(lastAlertAt!=0L && now-lastAlertAt<alertCooldownMs)return
+  lastAlertAt=now
+  if(soundEnabled) {
+   try {
+    val tone=ToneGenerator(AudioManager.STREAM_NOTIFICATION,80)
+    tone.startTone(ToneGenerator.TONE_PROP_BEEP,250)
+    Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },400L)
+   } catch(_:Exception){}
+  }
+  if(vibrationEnabled) {
+   try {
+    val vibrator=getSystemService(android.os.Vibrator::class.java)
+    vibrator?.vibrate(VibrationEffect.createOneShot(300L,VibrationEffect.DEFAULT_AMPLITUDE))
+   } catch(_:Exception){}
+  }
+ }
  private fun namesReferToSameChannel(first:String,second:String):Boolean {
   val a=first.lowercase().filter { it.isLetterOrDigit() }
   val b=second.lowercase().filter { it.isLetterOrDigit() }
@@ -219,6 +255,32 @@ class OverlayService : Service() {
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
+  content.addView(TextView(this).apply { text="Goblin Alerts"; textSize=18f; setPadding(0,dp(14),0,dp(2)) })
+  val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
+  val selectedThreshold=settings.getInt("alert_threshold_seconds",20).coerceIn(10,30)
+  listOf(30,20,10).forEach { seconds ->
+   val option=RadioButton(this).apply { text="${seconds}s"; id=View.generateViewId(); isChecked=seconds==selectedThreshold }
+   thresholdGroup.addView(option)
+   option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("alert_threshold_seconds",seconds).apply() }
+  }
+  content.addView(TextView(this).apply { text="Alert when a giveaway reaches"; setPadding(0,dp(4),0,0) })
+  content.addView(thresholdGroup)
+  content.addView(Switch(this).apply {
+   text="Sound"
+   isChecked=settings.getBoolean("alert_sound_enabled",true)
+   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alert_sound_enabled",checked).apply() }
+  })
+  content.addView(Switch(this).apply {
+   text="Vibration"
+   isChecked=settings.getBoolean("alert_vibration_enabled",true)
+   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alert_vibration_enabled",checked).apply() }
+  })
+  content.addView(Switch(this).apply {
+   text="Mute all alerts"
+   isChecked=settings.getBoolean("alerts_muted",false)
+   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alerts_muted",checked).apply() }
+  })
+  content.addView(TextView(this).apply { text="30-second cooldown · no delayed alerts"; textSize=12f; setPadding(0,0,0,dp(6)) })
   content.addView(Button(this).apply {
    text="Ignored Streams (${ignoredNames.size})"
    setOnClickListener { showIgnoredStreamsDialog() }
@@ -231,7 +293,8 @@ class OverlayService : Service() {
     override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
    })
   })
-  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin Settings").setView(content).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
+  val settingsScroll=ScrollView(this).apply { addView(content) }
+  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin Settings").setView(settingsScroll).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
