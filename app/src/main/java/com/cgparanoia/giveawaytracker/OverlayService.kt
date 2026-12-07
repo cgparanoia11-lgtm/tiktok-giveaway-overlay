@@ -14,7 +14,7 @@ import android.graphics.Color
 
 class OverlayService : Service() {
  private lateinit var wm:WindowManager
- private var bubble:ImageView?=null
+ private var bubble:TextView?=null
  private var panel:LinearLayout?=null
  private var panelParams:WindowManager.LayoutParams?=null
  private var bubbleParams:WindowManager.LayoutParams?=null
@@ -77,7 +77,7 @@ class OverlayService : Service() {
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
   if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Giveaway Tracker running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
-  val b=ImageView(this).apply { setImageDrawable(packageManager.getApplicationIcon(packageName)); scaleType=ImageView.ScaleType.FIT_CENTER; setPadding(dp(9),dp(9),dp(9),dp(9)); contentDescription="Open Giveaway Tracker"; background=rounded(0xFF4055AA.toInt(),opacity); layoutParams=ViewGroup.LayoutParams(dp(48),dp(48)) }
+  val b=TextView(this).apply { text="🎁"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(12),dp(8),dp(12),dp(8)); contentDescription="Open Giveaway Tracker"; background=rounded(0xFF4055AA.toInt(),opacity) }
   bubble=b; bubbleParams=lp(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT).apply{x=bubbleX;y=bubbleY}; wm.addView(b,bubbleParams)
   var downX=0f; var downY=0f; var startX=0; var startY=0; var moved=false; var downAt=0L
   b.setOnTouchListener { _,event ->
@@ -168,7 +168,7 @@ class OverlayService : Service() {
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
- private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false; bubble?.visibility=View.VISIBLE }
+ private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false; bubble?.let { b -> val appIcon=packageManager.getApplicationIcon(packageName); appIcon.setBounds(0,0,dp(30),dp(30)); b.text=""; b.setCompoundDrawables(appIcon,null,null,null); b.contentDescription="Open Giveaway Tracker"; b.visibility=View.VISIBLE } }
  private fun refresh(){
   val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return
   rows.removeAllViews()
