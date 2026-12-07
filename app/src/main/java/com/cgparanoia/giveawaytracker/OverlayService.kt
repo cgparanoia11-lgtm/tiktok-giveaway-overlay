@@ -134,19 +134,42 @@ class OverlayService : Service() {
   val now=SystemClock.elapsedRealtime()
   if(lastAlertAt!=0L && now-lastAlertAt<alertCooldownMs)return
   lastAlertAt=now
+  playConfiguredAlert(soundEnabled,vibrationEnabled)
+ }
+
+ private fun playConfiguredAlert(soundEnabled:Boolean,vibrationEnabled:Boolean) {
   if(soundEnabled) {
    try {
-    val tone=ToneGenerator(AudioManager.STREAM_NOTIFICATION,80)
-    tone.startTone(ToneGenerator.TONE_PROP_BEEP,250)
-    Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },400L)
+    val tone=ToneGenerator(AudioManager.STREAM_MUSIC,80)
+    val toneChoice=settings.getInt("alert_tone_choice",0).coerceIn(0,2)
+    val toneType=when(toneChoice) {
+     1 -> ToneGenerator.TONE_PROP_ACK
+     2 -> ToneGenerator.TONE_DTMF_0
+     else -> ToneGenerator.TONE_PROP_BEEP
+    }
+    val duration=settings.getInt("alert_sound_duration_ms",500).coerceIn(100,1500)
+    tone.startTone(toneType,duration)
+    Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },duration.toLong()+200L)
    } catch(_:Exception){}
   }
   if(vibrationEnabled) {
    try {
     val vibrator=getSystemService(android.os.Vibrator::class.java)
-    vibrator?.vibrate(VibrationEffect.createOneShot(300L,VibrationEffect.DEFAULT_AMPLITUDE))
+    val duration=settings.getInt("alert_vibration_duration_ms",400).coerceIn(100,1500).toLong()
+    vibrator?.vibrate(VibrationEffect.createOneShot(duration,VibrationEffect.DEFAULT_AMPLITUDE))
    } catch(_:Exception){}
   }
+ }
+
+ private fun testConfiguredAlert() {
+  val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
+  val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
+  if(!soundEnabled && !vibrationEnabled) {
+   Toast.makeText(this,"Turn on sound or vibration to test alerts",Toast.LENGTH_SHORT).show()
+   return
+  }
+  // Manual preview bypasses mute and cooldown, but respects individual switches.
+  playConfiguredAlert(soundEnabled,vibrationEnabled)
  }
  private fun namesReferToSameChannel(first:String,second:String):Boolean {
   val a=first.lowercase().filter { it.isLetterOrDigit() }
@@ -281,6 +304,46 @@ class OverlayService : Service() {
    text="Mute all alerts"
    isChecked=settings.getBoolean("alerts_muted",false)
    setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alerts_muted",checked).apply() }
+  })
+  content.addView(TextView(this).apply { text="Alert tone"; setPadding(0,dp(6),0,0) })
+  val toneOptions=listOf("Classic beep","Two-tone chime","High-pitched beep")
+  content.addView(Spinner(this).apply {
+   adapter=ArrayAdapter(this@OverlayService,android.R.layout.simple_spinner_dropdown_item,toneOptions)
+   setSelection(settings.getInt("alert_tone_choice",0).coerceIn(0,2))
+   onItemSelectedListener=object:AdapterView.OnItemSelectedListener {
+    override fun onNothingSelected(parent:AdapterView<*>?){}
+    override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long) {
+     settings.edit().putInt("alert_tone_choice",position).apply()
+    }
+   }
+  })
+  val soundDurationLabel=TextView(this).apply { text="Sound length: \${"%.1f".format(settings.getInt("alert_sound_duration_ms",500)/1000f)}s"; setPadding(0,dp(6),0,0) }
+  content.addView(soundDurationLabel)
+  content.addView(SeekBar(this).apply {
+   max=14; progress=((settings.getInt("alert_sound_duration_ms",500).coerceIn(100,1500)-100)/100).coerceIn(0,14)
+   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+    override fun onProgressChanged(seek:SeekBar?,value:Int,user:Boolean) {
+     if(user) { val duration=100+value*100; settings.edit().putInt("alert_sound_duration_ms",duration).apply(); soundDurationLabel.text="Sound length: \${"%.1f".format(duration/1000f)}s" }
+    }
+    override fun onStartTrackingTouch(seek:SeekBar?){}
+    override fun onStopTrackingTouch(seek:SeekBar?){}
+   })
+  })
+  val vibrationDurationLabel=TextView(this).apply { text="Vibration length: \${"%.1f".format(settings.getInt("alert_vibration_duration_ms",400)/1000f)}s"; setPadding(0,dp(6),0,0) }
+  content.addView(vibrationDurationLabel)
+  content.addView(SeekBar(this).apply {
+   max=14; progress=((settings.getInt("alert_vibration_duration_ms",400).coerceIn(100,1500)-100)/100).coerceIn(0,14)
+   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+    override fun onProgressChanged(seek:SeekBar?,value:Int,user:Boolean) {
+     if(user) { val duration=100+value*100; settings.edit().putInt("alert_vibration_duration_ms",duration).apply(); vibrationDurationLabel.text="Vibration length: \${"%.1f".format(duration/1000f)}s" }
+    }
+    override fun onStartTrackingTouch(seek:SeekBar?){}
+    override fun onStopTrackingTouch(seek:SeekBar?){}
+   })
+  })
+  content.addView(Button(this).apply {
+   text="Test Alert"
+   setOnClickListener { testConfiguredAlert() }
   })
   content.addView(TextView(this).apply { text="30-second cooldown · no delayed alerts"; textSize=12f; setPadding(0,0,0,dp(6)) })
   content.addView(Button(this).apply {
