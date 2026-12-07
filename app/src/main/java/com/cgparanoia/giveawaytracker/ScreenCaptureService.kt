@@ -88,6 +88,8 @@ class ScreenCaptureService : Service() {
                     val detectedSeconds=findGiveawayTime(result,width,height)
                     val candidate=findStreamerName(result,width,height)
                     val name=stabilizeStreamerName(candidate)
+                    val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank())
+                        createStreamerThumbnail(bitmap, result, candidate, width, height) else null
                     val candidateKey=normalizeChannelName(candidate)
                     val stableKey=normalizeChannelName(name)
 
@@ -137,8 +139,10 @@ class ScreenCaptureService : Service() {
                             pendingEntryName=""
                             pendingEntrySince=0L
                         }
-                        sendBroadcast(Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
-                            .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name))
+                        val update = Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
+                            .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name)
+                        if (thumbnailBytes != null) update.putExtra(EXTRA_THUMBNAIL, thumbnailBytes)
+                        sendBroadcast(update)
                     }
                 }.addOnCompleteListener{bitmap.recycle();processing=false}
         },handler)
@@ -279,6 +283,39 @@ class ScreenCaptureService : Service() {
             .firstOrNull()?.third.orEmpty()
     }
 
+    // Capture only the small avatar immediately to the left of the recognized
+    // streamer-name text. This is optional metadata; OCR/timer decisions do not depend on it.
+    private fun createStreamerThumbnail(
+        screen: Bitmap,
+        result: com.google.mlkit.vision.text.Text,
+        candidate: String,
+        width: Int,
+        height: Int
+    ): ByteArray? = try {
+        val wanted = normalizeChannelName(candidate)
+        val line = result.textBlocks.flatMap { it.lines }.filter { item ->
+            val bounds = item.boundingBox ?: return@filter false
+            val actual = normalizeChannelName(item.text)
+            bounds.top <= height * 0.23f && bounds.left <= width * 0.55f &&
+                wanted.length >= 4 && actual.contains(wanted)
+        }.minByOrNull { item ->
+            kotlin.math.abs(normalizeChannelName(item.text).length - wanted.length)
+        } ?: return null
+        val bounds = line.boundingBox ?: return null
+        val side = (bounds.height() * 1.65f).toInt().coerceIn(48, 112)
+        val margin = (side * 0.12f).toInt()
+        val left = (bounds.left - side - margin).coerceAtLeast(0)
+        val top = (bounds.centerY() - side / 2).coerceAtLeast(0)
+        if (bounds.left < side / 2 || left + side > screen.width || top + side > screen.height) return null
+        val crop = Bitmap.createBitmap(screen, left, top, side, side)
+        val output = java.io.ByteArrayOutputStream()
+        crop.compress(Bitmap.CompressFormat.JPEG, 78, output)
+        crop.recycle()
+        output.toByteArray().takeIf { it.isNotEmpty() && it.size <= 18000 }
+    } catch (_: Exception) {
+        null
+    }
+
     private fun createNotificationChannel(){if(Build.VERSION.SDK_INT>=26){
         val manager=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(NotificationChannel(CHANNEL_ID,"Giveaway auto-detection",NotificationManager.IMPORTANCE_LOW))
@@ -292,6 +329,7 @@ class ScreenCaptureService : Service() {
         const val EXTRA_DATA="capture_data"
         const val EXTRA_SECONDS="timer_seconds"
         const val EXTRA_STREAMER="streamer_name"
+        const val EXTRA_THUMBNAIL="streamer_thumbnail"
         private const val CHANNEL_ID="giveaway_capture"
         private const val NOTIFICATION_ID=2
     }
