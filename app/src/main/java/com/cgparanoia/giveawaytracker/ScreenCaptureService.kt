@@ -297,7 +297,8 @@ class ScreenCaptureService : Service() {
         candidate: String,
         width: Int,
         height: Int
-    ): ByteArray? = try {
+    ): ByteArray? {
+      return try {
         val wanted = normalizeChannelName(candidate)
         val line = result.textBlocks.flatMap { it.lines }.filter { item ->
             val bounds = item.boundingBox ?: return@filter false
@@ -318,8 +319,9 @@ class ScreenCaptureService : Service() {
         crop.compress(Bitmap.CompressFormat.JPEG, 78, output)
         crop.recycle()
         output.toByteArray().takeIf { it.isNotEmpty() && it.size <= 18000 }
-    } catch (_: Exception) {
+      } catch (_: Exception) {
         null
+      }
     }
 
     private fun createNotificationChannel(){if(Build.VERSION.SDK_INT>=26){
