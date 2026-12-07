@@ -37,6 +37,9 @@ class ScreenCaptureService : Service() {
     private var lastScanAt = 0L
     private var lastSentSeconds = -1
     private var lastSentName = ""
+    // Keep the last clear countdown reading so brief visual overlays do not interrupt tracking.
+    private var lastClearTimerSeconds = -1
+    private var lastClearTimerAt = 0L
     // Smooth out partial or inconsistent OCR readings of the streamer name.
     private val recentNames = ArrayDeque<String>()
     private var stableName = ""
@@ -78,7 +81,15 @@ class ScreenCaptureService : Service() {
             if(bitmap==null){processing=false;return@setOnImageAvailableListener}
             recognizer.process(InputImage.fromBitmap(bitmap,0))
                 .addOnSuccessListener { result ->
-                    val seconds=findGiveawayTime(result,width,height)
+                    val now=SystemClock.elapsedRealtime()
+                    val detectedSeconds=findGiveawayTime(result,width,height)
+                    if(detectedSeconds!=null){
+                        lastClearTimerSeconds=detectedSeconds
+                        lastClearTimerAt=now
+                    }
+                    // If the Galaxy animation washes out the timer, briefly extrapolate
+                    // from the last clear reading instead of dropping the countdown.
+                    val seconds=detectedSeconds ?: estimateOccludedTimer(now)
                     val candidate=findStreamerName(result,width,height)
                     val name=stabilizeStreamerName(candidate)
                     if(seconds!=null&&(seconds!=lastSentSeconds||name.isNotBlank()&&name!=lastSentName)){
@@ -139,6 +150,15 @@ class ScreenCaptureService : Service() {
             }
         }
         return stableName
+    }
+
+    private fun estimateOccludedTimer(now:Long):Int? {
+        if(lastClearTimerSeconds<0 || lastClearTimerAt==0L) return null
+        val elapsed=now-lastClearTimerAt
+        // Limit prediction to short interruptions; never invent a timer indefinitely.
+        if(elapsed !in 0L..10000L) return null
+        val remaining=lastClearTimerSeconds-(elapsed/1000L).toInt()
+        return remaining.takeIf { it in 0..3600 }
     }
 
     private fun findGiveawayTime(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):Int?{
