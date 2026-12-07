@@ -135,16 +135,22 @@ class ScreenCaptureService : Service() {
     }
 
     private fun findGiveawayTime(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):Int?{
-        val pattern=Regex("""(?<!\d)([0-5]?\d):([0-5]\d)(?!\d)""")
+        // TikTok can place the giveaway countdown directly below the floating
+        // gift/Galaxy bar. Keep the scan focused on the upper-left half, but
+        // allow more room for devices and layouts where that row sits lower.
+        val pattern=Regex("""(?<!\d)([0-5]?\d)\\s*[:：]\\s*([0-5]\d)(?!\d)""")
         val candidates=result.textBlocks.flatMap{block->block.lines.mapNotNull{line->
             val bounds=line.boundingBox?:return@mapNotNull null
-            if(bounds.left>width*0.65f||bounds.top>height*0.45f)return@mapNotNull null
+            if(bounds.left>width*0.80f||bounds.top>height*0.60f)return@mapNotNull null
             val match=pattern.find(line.text)?:return@mapNotNull null
             val min=match.groupValues[1].toIntOrNull()?:return@mapNotNull null
             val sec=match.groupValues[2].toIntOrNull()?:return@mapNotNull null
-            val total=min*60+sec;if(total in 1..3600)total else null
+            val total=min*60+sec
+            if(total in 1..3600) Triple(bounds.top,bounds.left,total) else null
         }}
-        return candidates.firstOrNull()
+        // Prefer the highest, leftmost matching countdown instead of relying
+        // on ML Kit's text-block ordering.
+        return candidates.minWithOrNull(compareBy<Triple<Int,Int,Int>> { it.first }.thenBy { it.second })?.third
     }
 
     private fun findStreamerName(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):String {
