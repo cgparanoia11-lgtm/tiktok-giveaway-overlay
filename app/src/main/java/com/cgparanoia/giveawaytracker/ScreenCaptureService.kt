@@ -113,7 +113,7 @@ class ScreenCaptureService : Service() {
     }catch(_:Exception){null}
 
     private fun stabilizeStreamerName(candidate:String):String {
-        if(candidate.isBlank()) return stableName
+        if(candidate.isBlank() || candidate.equals("INBOX", ignoreCase=true)) return stableName
         recentNames.addLast(candidate.trim())
         while(recentNames.size>8) recentNames.removeFirst()
 
@@ -186,7 +186,7 @@ class ScreenCaptureService : Service() {
             "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK",
             "RANKING","RANKINGS","LEADERBOARD","LIKES","LIKE","SALES","SOLD","SALE",
             "WATCHING","WATCH","JOIN","JOIN NOW","JOIN LIVE","SEND","BATTLE",
-            "POPULAR","TRENDING","GUEST","INVITE","MORE","HOLIDAY"
+            "POPULAR","TRENDING","GUEST","INVITE","MORE","HOLIDAY","INBOX"
         )
         // Use the known broader header scan rather than comparing every line's
         // font height against unrelated UI text. TikTok layouts vary by device.
