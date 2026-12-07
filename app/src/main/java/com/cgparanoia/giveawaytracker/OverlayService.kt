@@ -57,7 +57,7 @@ class OverlayService : Service() {
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun loadThumbnail(key:String):Bitmap? {
   return try {
-   val encoded=settings.getString("thumbnail_$key",null) ?: return null
+   val encoded=settings.getString("thumbnail_v2_$key",null) ?: return null
    val bytes=Base64.decode(encoded,Base64.NO_WRAP)
    BitmapFactory.decodeByteArray(bytes,0,bytes.size)
   } catch(_:Exception){null}
@@ -70,9 +70,9 @@ class OverlayService : Service() {
    while(keys.size>100) {
     val oldest=keys.first()
     keys.remove(oldest)
-    settings.edit().remove("thumbnail_$oldest").apply()
+    settings.edit().remove("thumbnail_v2_$oldest").apply()
    }
-   settings.edit().putString("thumbnail_$key",encoded).putStringSet("thumbnail_cache_keys",keys).apply()
+   settings.edit().putString("thumbnail_v2_$key",encoded).putStringSet("thumbnail_cache_keys",keys).apply()
   } catch(_:Exception){}
  }
  private fun ignoreStream(name:String) {
@@ -525,17 +525,16 @@ class OverlayService : Service() {
     text=fmt(entry.millis)
     textSize=overlayTextSize+1f
     setTextColor(Color.WHITE)
-    gravity=Gravity.END
-   })
+    gravity=Gravity.END or Gravity.CENTER_VERTICAL
+   },LinearLayout.LayoutParams(dp(54),WindowManager.LayoutParams.WRAP_CONTENT))
    line.addView(TextView(this).apply {
     text="×"
     textSize=20f
     setTextColor(Color.WHITE)
     gravity=Gravity.CENTER
-    setPadding(dp(10),0,dp(4),0)
     contentDescription="Remove ${entry.name}"
     setOnClickListener { active.remove(entry); refresh() }
-   })
+   },LinearLayout.LayoutParams(dp(26),dp(34)))
    rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
  }
