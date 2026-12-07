@@ -137,12 +137,7 @@ class OverlayService : Service() {
   if(lastAlertAt!=0L && now-lastAlertAt<alertCooldownMs)return
   lastAlertAt=now
   if(soundEnabled) playMainAlertSound()
-  if(vibrationEnabled) {
-   try {
-    val vibrator=getSystemService(android.os.Vibrator::class.java)
-    vibrator?.vibrate(VibrationEffect.createOneShot(300L,VibrationEffect.DEFAULT_AMPLITUDE))
-   } catch(_:Exception){}
-  }
+  if(vibrationEnabled) vibrateMainAlert()
  }
  private fun maybeFireCriticalAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
   if(!settings.getBoolean("critical_timer_enabled",false) || entry.criticalAlertFired)return
