@@ -115,6 +115,8 @@ class OverlayService : Service() {
    }
   }
   startTicker()
+  // Launch directly into the giveaway panel; the floating app icon is only for minimizing later.
+  expand()
  }
  private fun rounded(color:Int,alpha:Int)=android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(alpha,Color.red(color),Color.green(color),Color.blue(color))); cornerRadius=18f }
  private fun dp(value:Int):Int = (value * resources.displayMetrics.density).toInt()
