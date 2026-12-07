@@ -2,9 +2,10 @@ package com.cgparanoia.giveawaytracker
 
 import android.app.*
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import android.provider.Settings
 import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.os.*
@@ -274,6 +275,10 @@ class OverlayService : Service() {
    text="Ignored Streams (${ignoredNames.size})"
    setOnClickListener { showIgnoredStreamsDialog() }
   })
+  content.addView(Button(this).apply {
+   text="TikTok Navigation"
+   setOnClickListener { openAccessibilitySettings() }
+  })
   val dialog=AlertDialog.Builder(this)
    .setTitle("Givvy Goblin v1.0 Options")
    .setView(content)
@@ -486,36 +491,35 @@ class OverlayService : Service() {
    rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
  }
+ private fun isTikTokNavigationEnabled():Boolean {
+  val enabled=Settings.Secure.getString(contentResolver,Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+  val component=ComponentName(this,TikTokNavigationService::class.java).flattenToString()
+  return enabled.split(':').any { it.equals(component,true) }
+ }
+ private fun openAccessibilitySettings() {
+  try {
+   startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  } catch(_:Exception) {
+   Toast.makeText(this,"Open Android Settings > Accessibility to enable Givvy Goblin navigation",Toast.LENGTH_LONG).show()
+  }
+ }
  private fun openStreamInTikTok(name:String) {
   val channel=name.trim().removePrefix("@").trim()
   if(channel.isBlank()) {
    Toast.makeText(this,"No channel name is available yet",Toast.LENGTH_SHORT).show()
    return
   }
-  // TikTok handles cannot contain spaces. When OCR reads a display name
-  // instead of a handle, open TikTok's user search rather than a broken profile URL.
-  val isHandle=!channel.any { it.isWhitespace() } &&
-   channel.matches(Regex("[A-Za-z0-9._]+"))
-  val target=if(isHandle) {
-   "https://www.tiktok.com/@$channel/live"
-  } else {
-   "https://www.tiktok.com/search/user?q=${Uri.encode(channel)}"
+  if(!isTikTokNavigationEnabled()) {
+   Toast.makeText(this,"Enable Givvy Goblin under Android Accessibility to use channel navigation",Toast.LENGTH_LONG).show()
+   openAccessibilitySettings()
+   return
   }
-  // App-only navigation: never send creator links to a browser.
-  val intent=Intent(Intent.ACTION_VIEW,Uri.parse(target)).apply {
-   setPackage("com.zhiliaoapp.musically")
-   addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-   addCategory(Intent.CATEGORY_BROWSABLE)
-  }
-  try {
-   if(intent.resolveActivity(packageManager)==null) {
-    Toast.makeText(this,"TikTok couldn't handle this profile link. Check that TikTok is installed and updated.",Toast.LENGTH_LONG).show()
-    return
-   }
-   startActivity(intent)
-  } catch(_:Exception) {
-   Toast.makeText(this,"Couldn't open that channel in TikTok.",Toast.LENGTH_LONG).show()
-  }
+  // Send the recognized stream name to the accessibility controller. It
+  // navigates TikTok's own Inbox LIVE list; no profile URL or browser is used.
+  val request=Intent(TikTokNavigationService.ACTION_NAVIGATE)
+   .setPackage(packageName)
+   .putExtra(TikTokNavigationService.EXTRA_NAME,channel)
+  sendBroadcast(request)
  }
  private fun fmt(ms:Long):String{val s=ms.coerceAtLeast(0)/1000;return "%02d:%02d".format(s/60,s%60)}
  private fun startTicker(){ticker=object:CountDownTimer(Long.MAX_VALUE,1000){
