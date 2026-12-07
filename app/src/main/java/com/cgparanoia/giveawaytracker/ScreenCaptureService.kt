@@ -275,12 +275,12 @@ class ScreenCaptureService : Service() {
             block.lines.mapNotNull { line ->
                 val b=line.boundingBox ?: return@mapNotNull null
                 if(b.top>height*0.23f || b.left>width*0.55f) return@mapNotNull null
-                if(b.width()>width*0.55f || b.height()>height*0.10f) return@mapNotNull null
+                if(b.width()>width*0.72f || b.height()>height*0.10f) return@mapNotNull null
 
                 val raw=line.text.trim().replace(Regex("""\s+""")," ")
                 val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
                 val compact=value.filter { it.isLetterOrDigit() }
-                if(value.length !in 4..32 || compact.length<4) return@mapNotNull null
+                if(value.length !in 4..64 || compact.length<4) return@mapNotNull null
                 if(value.contains(Regex("""\d{1,2}[:：]\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
                 if(value.count { it.isLetter() }<4) return@mapNotNull null
                 if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
