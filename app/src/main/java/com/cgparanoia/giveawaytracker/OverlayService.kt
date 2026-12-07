@@ -52,10 +52,7 @@ class OverlayService : Service() {
    // assigning one stream's countdown to another stream.
    if(seconds>0 && detectedName.isNotBlank()) {
     val label=detectedName
-    val key=label.lowercase().filter { it.isLetterOrDigit() }
-    val existing=active.firstOrNull {
-     it.name.lowercase().filter { ch -> ch.isLetterOrDigit() } == key
-    }
+    val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
     if(existing!=null) {
      existing.millis=seconds*1000L
     } else {
@@ -73,8 +70,23 @@ class OverlayService : Service() {
   val a=first.lowercase().filter { it.isLetterOrDigit() }
   val b=second.lowercase().filter { it.isLetterOrDigit() }
   if(a==b)return true
-  val shorter=minOf(a,b);val longer=maxOf(a,b)
-  return shorter.length>=8 && longer.startsWith(shorter) && (longer.length-shorter.length) in 1..2
+  // Merge only a one-character OCR slip on longer names. Avoid prefix-based
+  // matching, which can accidentally merge different creators.
+  if(a.length<7 || b.length<7 || kotlin.math.abs(a.length-b.length)>1)return false
+  var previous=IntArray(b.length+1){it}
+  for(i in a.indices) {
+   val current=IntArray(b.length+1)
+   current[0]=i+1
+   var rowMin=current[0]
+   for(j in b.indices) {
+    val cost=if(a[i]==b[j])0 else 1
+    current[j+1]=minOf(current[j]+1,previous[j+1]+1,previous[j]+cost)
+    rowMin=minOf(rowMin,current[j+1])
+   }
+   if(rowMin>1)return false
+   previous=current
+  }
+  return previous[b.length]<=1
  }
 
  override fun onCreate(){ super.onCreate(); loadSettings(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
