@@ -105,8 +105,8 @@ class TikTokNavigationService : AccessibilityService() {
         }.minByOrNull { node ->
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
-            bounds.top().toLong() * bounds.top().toLong() +
-                bounds.left().toLong() * bounds.left().toLong()
+            bounds.top.toLong() * bounds.top.toLong() +
+                bounds.left.toLong() * bounds.left.toLong()
         }
         if (search == null) {
             if (findNodes(root) { it.isEditable }.isEmpty()) {
