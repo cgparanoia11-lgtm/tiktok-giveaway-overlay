@@ -86,33 +86,53 @@ class ScreenCaptureService : Service() {
                 .addOnSuccessListener { result ->
                     val now=SystemClock.elapsedRealtime()
                     val detectedSeconds=findGiveawayTime(result,width,height)
-                    if(detectedSeconds!=null){
+                    val candidate=findStreamerName(result,width,height)
+                    val name=stabilizeStreamerName(candidate)
+                    val candidateKey=normalizeChannelName(candidate)
+                    val stableKey=normalizeChannelName(name)
+
+                    // During a channel switch the name stabilizer intentionally holds
+                    // the previous name for a few scans. Never pair that old name with
+                    // a timer read from the newly opened Live.
+                    val candidateIsDifferentChannel=candidateKey.isNotBlank() &&
+                        stableKey.isNotBlank() &&
+                        !namesLikelySameChannel(candidateKey,stableKey)
+                    val nameConfirmedForThisFrame=candidateKey.isNotBlank() &&
+                        stableKey.isNotBlank() &&
+                        namesLikelySameChannel(candidateKey,stableKey)
+
+                    // Only refresh the occlusion fallback when the visible name agrees
+                    // with the stabilized channel. This prevents another Live's timer
+                    // from becoming the fallback timer for the previous streamer.
+                    if(detectedSeconds!=null && nameConfirmedForThisFrame && !candidateIsDifferentChannel) {
                         lastClearTimerSeconds=detectedSeconds
                         lastClearTimerAt=now
                     }
-                    val candidate=findStreamerName(result,width,height)
-                    val name=stabilizeStreamerName(candidate)
-                    val isNewEntry=name.isNotBlank() && name!=lastSentName
 
-                    // A previous stream's countdown must never seed a new stream.
-                    // Keep the stable name pending and wait for OCR to read this
-                    // stream's actual timer (for example, after the Galaxy banner moves).
+                    val isNewEntry=name.isNotBlank() && name!=lastSentName
                     if(isNewEntry && detectedSeconds==null) {
                         if(pendingEntryName!=name) {
                             pendingEntryName=name
                             pendingEntrySince=now
                         }
-                    } else if(detectedSeconds!=null && name.isNotBlank()) {
+                    } else if(detectedSeconds!=null && nameConfirmedForThisFrame) {
                         pendingEntryName=""
                         pendingEntrySince=0L
                     }
 
-                    // Existing entries retain the short occlusion fallback. New
-                    // entries require a fresh, directly recognized countdown.
-                    val seconds=if(isNewEntry) detectedSeconds else detectedSeconds ?: estimateOccludedTimer(now)
-                    if(seconds!=null&&(seconds!=lastSentSeconds||name.isNotBlank()&&name!=lastSentName)){
+                    // A visible name change is a hard handoff boundary. Do not send
+                    // anything until OCR confirms the new name; never use the previous
+                    // channel's extrapolated timer during that transition.
+                    val seconds=when {
+                        candidateIsDifferentChannel -> null
+                        !nameConfirmedForThisFrame -> null
+                        isNewEntry -> detectedSeconds
+                        else -> detectedSeconds ?: estimateOccludedTimer(now)
+                    }
+                    if(seconds!=null && name.isNotBlank() &&
+                        (seconds!=lastSentSeconds || name!=lastSentName)) {
                         lastSentSeconds=seconds
-                        if(name.isNotBlank())lastSentName=name
+                        lastSentName=name
                         if(name==pendingEntryName) {
                             pendingEntryName=""
                             pendingEntrySince=0L
@@ -133,6 +153,31 @@ class ScreenCaptureService : Service() {
         buffer.rewind();padded.copyPixelsFromBuffer(buffer)
         val cropped=Bitmap.createBitmap(padded,0,0,image.width,image.height);padded.recycle();cropped
     }catch(_:Exception){null}
+
+    private fun normalizeChannelName(value:String):String =
+        value.lowercase().filter { it.isLetterOrDigit() }
+
+    // Permit only tiny OCR variations. Do not use broad prefix matching:
+    // names such as poketok and pokewheel must remain distinct.
+    private fun namesLikelySameChannel(first:String,second:String):Boolean {
+        if(first==second)return true
+        if(first.length<7 || second.length<7)return false
+        if(kotlin.math.abs(first.length-second.length)>1)return false
+        var previous=IntArray(second.length+1){it}
+        for(i in first.indices) {
+            val current=IntArray(second.length+1)
+            current[0]=i+1
+            var rowMin=current[0]
+            for(j in second.indices) {
+                val cost=if(first[i]==second[j])0 else 1
+                current[j+1]=minOf(current[j]+1,previous[j+1]+1,previous[j]+cost)
+                rowMin=minOf(rowMin,current[j+1])
+            }
+            if(rowMin>1)return false
+            previous=current
+        }
+        return previous[second.length]<=1
+    }
 
     private fun stabilizeStreamerName(candidate:String):String {
         if(candidate.isBlank() || candidate.equals("INBOX", ignoreCase=true)) return stableName
