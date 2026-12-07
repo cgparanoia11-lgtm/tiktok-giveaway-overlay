@@ -159,7 +159,7 @@ class OverlayService : Service() {
   val duration=settings.getInt("main_sound_duration_ms",800).coerceIn(500,1500)
   val style=settings.getInt("main_sound_style",0).coerceIn(0,2)
   try {
-   val tone=ToneGenerator(AudioManager.STREAM_MUSIC,volume)
+   val tone=ToneGenerator(AudioManager.STREAM_ALARM,volume)
    when(style) {
     1 -> {
      val first=(duration/2).coerceAtLeast(200)
@@ -183,7 +183,7 @@ class OverlayService : Service() {
   if(volume==0)return
   val duration=settings.getInt("critical_sound_duration_ms",800).coerceIn(500,1500)
   try {
-   val tone=ToneGenerator(AudioManager.STREAM_NOTIFICATION,volume)
+   val tone=ToneGenerator(AudioManager.STREAM_ALARM,volume)
    tone.startTone(ToneGenerator.TONE_PROP_BEEP2,duration)
    Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
   } catch(_:Exception){}
@@ -281,10 +281,10 @@ class OverlayService : Service() {
   panel=box; wm.addView(box,params); bubble?.visibility=View.GONE; attachDrag(toolbar,params); refresh()
  }
  private fun showSettings(){
-  val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(4)) }
+  val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(4)); setBackgroundColor(0xFF202432.toInt()) }
   val tabs=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-  val body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(6),dp(10),dp(6),dp(6)) }
-  val scroll=ScrollView(this).apply { addView(body) }
+  val body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(6),dp(10),dp(6),dp(6)); setBackgroundColor(0xFF202432.toInt()) }
+  val scroll=ScrollView(this).apply { setBackgroundColor(0xFF202432.toInt()); addView(body) }
   root.addView(tabs)
   root.addView(scroll,LinearLayout.LayoutParams(-1,dp(430)))
   lateinit var renderTab:(String)->Unit
