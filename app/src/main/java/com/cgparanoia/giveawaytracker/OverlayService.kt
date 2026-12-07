@@ -53,7 +53,7 @@ class OverlayService : Service() {
  private var ticker:CountDownTimer?=null
  private var lastAlertAt=0L
  private val alertCooldownMs=30_000L
- data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var lastObservedMillis:Long=millis)
+ data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var lastObservedMillis:Long=millis)
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun loadThumbnail(key:String):Bitmap? {
   return try {
@@ -109,10 +109,12 @@ class OverlayService : Service() {
      existing.lastObservedMillis=newMillis
      if(thumbnail!=null)existing.thumbnail=thumbnail
      maybeFireAlert(existing,previousMillis,newMillis,false)
+     maybeFireCriticalAlert(existing,previousMillis,newMillis,false)
     } else {
      val newEntry=Entry(label,seconds*1000L,thumbnail=thumbnail ?: loadThumbnail(nameKey))
      active.add(newEntry)
      maybeFireAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
+     maybeFireCriticalAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
     }
     refresh()
    }
@@ -148,6 +150,32 @@ class OverlayService : Service() {
    } catch(_:Exception){}
   }
  }
+ private fun maybeFireCriticalAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
+  if(!settings.getBoolean("critical_timer_enabled",false) || entry.criticalAlertFired)return
+  val thresholdMs=settings.getInt("critical_timer_seconds",5).coerceIn(5,10)*1000L
+  val crossed=(isNewEntry && newMillis<=thresholdMs) || (previousMillis>thresholdMs && newMillis<=thresholdMs)
+  if(!crossed)return
+  entry.criticalAlertFired=true
+  if(settings.getBoolean("alerts_muted",false))return
+  playCriticalAlert()
+ }
+ private fun playCriticalAlert() {
+  val soundEnabled=settings.getBoolean("critical_sound_enabled",true)
+  val vibrationEnabled=settings.getBoolean("critical_vibration_enabled",true)
+  if(soundEnabled) {
+   try {
+    val tone=ToneGenerator(AudioManager.STREAM_NOTIFICATION,90)
+    tone.startTone(ToneGenerator.TONE_PROP_BEEP2,350)
+    Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },500L)
+   } catch(_:Exception){}
+  }
+  if(vibrationEnabled) {
+   try {
+    val vibrator=getSystemService(android.os.Vibrator::class.java)
+    vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0,180,100,180),-1))
+   } catch(_:Exception){}
+  }
+ }
  private fun namesReferToSameChannel(first:String,second:String):Boolean {
   val a=first.lowercase().filter { it.isLetterOrDigit() }
   val b=second.lowercase().filter { it.isLetterOrDigit() }
@@ -174,7 +202,7 @@ class OverlayService : Service() {
  override fun onCreate(){ super.onCreate(); loadSettings(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
-  if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Givvy Goblin v1.0 running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
+  if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Givvy Goblin v1.1 running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
   val b=TextView(this).apply {
    val appIcon=packageManager.getApplicationIcon(packageName)
    appIcon.setBounds(0,0,dp(30),dp(30))
@@ -259,8 +287,8 @@ class OverlayService : Service() {
   })
   content.addView(TextView(this).apply { text="Goblin Alerts"; textSize=18f; setPadding(0,dp(14),0,dp(2)) })
   val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
-  val selectedThreshold=settings.getInt("alert_threshold_seconds",20).coerceIn(10,30)
-  listOf(30,20,10).forEach { seconds ->
+  val selectedThreshold=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
+  listOf(45,30,20,10).forEach { seconds ->
    val option=RadioButton(this).apply { text="${seconds}s"; id=View.generateViewId(); isChecked=seconds==selectedThreshold }
    thresholdGroup.addView(option)
    option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("alert_threshold_seconds",seconds).apply() }
@@ -276,6 +304,38 @@ class OverlayService : Service() {
    text="Vibration"
    isChecked=settings.getBoolean("alert_vibration_enabled",true)
    setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alert_vibration_enabled",checked).apply() }
+  })
+  content.addView(TextView(this).apply { text="Critical Timer"; textSize=18f; setPadding(0,dp(14),0,dp(2)) })
+  content.addView(Switch(this).apply {
+   text="Enable critical timer alert"
+   isChecked=settings.getBoolean("critical_timer_enabled",false)
+   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("critical_timer_enabled",checked).apply() }
+  })
+  val criticalGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
+  val criticalSeconds=settings.getInt("critical_timer_seconds",5).coerceIn(5,10)
+  listOf(5,10).forEach { seconds ->
+   val option=RadioButton(this).apply { text="${seconds}s"; id=View.generateViewId(); isChecked=seconds==criticalSeconds }
+   criticalGroup.addView(option)
+   option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("critical_timer_seconds",seconds).apply() }
+  }
+  content.addView(TextView(this).apply { text="Alert before giveaway ends"; setPadding(0,dp(4),0,0) })
+  content.addView(criticalGroup)
+  content.addView(Switch(this).apply {
+   text="Critical beep"
+   isChecked=settings.getBoolean("critical_sound_enabled",true)
+   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("critical_sound_enabled",checked).apply() }
+  })
+  content.addView(Switch(this).apply {
+   text="Critical vibration"
+   isChecked=settings.getBoolean("critical_vibration_enabled",true)
+   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("critical_vibration_enabled",checked).apply() }
+  })
+  content.addView(Button(this).apply {
+   text="Test Critical Timer"
+   setOnClickListener {
+    if(settings.getBoolean("critical_sound_enabled",true) || settings.getBoolean("critical_vibration_enabled",true)) playCriticalAlert()
+    else Toast.makeText(this@OverlayService,"Turn on critical beep or vibration first",Toast.LENGTH_SHORT).show()
+   }
   })
   content.addView(Switch(this).apply {
    text="Mute all alerts"
@@ -296,7 +356,7 @@ class OverlayService : Service() {
    })
   })
   val settingsScroll=ScrollView(this).apply { addView(content) }
-  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin v1.0 Settings").setView(settingsScroll).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
+  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin v1.1 Settings").setView(settingsScroll).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
@@ -395,6 +455,7 @@ class OverlayService : Service() {
     val nextMillis=(previousMillis-1000L).coerceAtLeast(0L)
     entry.millis=nextMillis
     maybeFireAlert(entry,previousMillis,nextMillis,false)
+    maybeFireCriticalAlert(entry,previousMillis,nextMillis,false)
    }
    // Remove completed channels immediately; no expired rows are retained.
    active.removeAll{it.millis<=0}
