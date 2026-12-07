@@ -138,7 +138,7 @@ class ScreenCaptureService : Service() {
         // TikTok can place the giveaway countdown directly below the floating
         // gift/Galaxy bar. Keep the scan focused on the upper-left half, but
         // allow more room for devices and layouts where that row sits lower.
-        val pattern=Regex("""(?<!\d)([0-5]?\d)\\s*[:：]\\s*([0-5]\d)(?!\d)""")
+        val pattern=Regex("""(?<!\d)([0-5]?\d)\s*[:：]\s*([0-5]\d)(?!\d)""")
         val candidates=result.textBlocks.flatMap{block->block.lines.mapNotNull{line->
             val bounds=line.boundingBox?:return@mapNotNull null
             if(bounds.left>width*0.80f||bounds.top>height*0.60f)return@mapNotNull null
