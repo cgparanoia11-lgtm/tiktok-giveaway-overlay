@@ -312,11 +312,16 @@ class ScreenCaptureService : Service() {
             kotlin.math.abs(normalizeChannelName(item.text).length - wanted.length)
         } ?: return null
         val bounds = line.boundingBox ?: return null
-        val side = ((bounds.height() * 1.65f) + (7f * resources.displayMetrics.density)).toInt().coerceIn(48, 112)
-        val margin = (side * 0.12f).toInt()
-        val left = (bounds.left - side - margin - (side * 0.32f).toInt() - (6f * resources.displayMetrics.density).toInt() + (1f * resources.displayMetrics.density).toInt() + (2f * resources.displayMetrics.density).toInt() + (2f * resources.displayMetrics.density).toInt()).coerceAtLeast(0)
-        val top = (bounds.centerY() - side / 2 + (side * 0.32f).toInt() + (1.5f * resources.displayMetrics.density).toInt()).coerceAtLeast(0)
-        if (bounds.left < side / 2 || left + side > screen.width || top + side > screen.height) return null
+        // TikTok's profile image sits immediately to the left of the creator
+        // name. Anchor the crop to the OCR text bounds instead of accumulating
+        // device-specific offsets, and size it from the actual name-line height.
+        val density = resources.displayMetrics.density
+        val side = maxOf(bounds.height().toFloat() * 1.8f, 40f * density)
+            .toInt().coerceIn((36f * density).toInt(), (72f * density).toInt())
+        val gap = (6f * density).toInt()
+        val left = bounds.left - side - gap
+        val top = bounds.centerY() - side / 2
+        if (left < 0 || top < 0 || left + side > screen.width || top + side > screen.height) return null
         val crop = Bitmap.createBitmap(screen, left, top, side, side)
         val output = java.io.ByteArrayOutputStream()
         crop.compress(Bitmap.CompressFormat.JPEG, 78, output)
