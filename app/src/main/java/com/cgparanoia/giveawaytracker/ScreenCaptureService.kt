@@ -37,10 +37,11 @@ class ScreenCaptureService : Service() {
     private var lastScanAt = 0L
     private var lastSentSeconds = -1
     private var lastSentName = ""
-    // Smooth out partial or inconsistent OCR readings of the streamer name.
-    private val recentNames = ArrayDeque<String>()
+    // Lock onto one channel name. A sustained different header reading is
+    // required before switching the lock when the viewer changes LIVE channels.
     private var stableName = ""
     private var pendingNameKey = ""
+    private var pendingNameCandidate = ""
     private var pendingNameCount = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -103,40 +104,38 @@ class ScreenCaptureService : Service() {
 
     private fun stabilizeStreamerName(candidate:String):String {
         if(candidate.isBlank()) return stableName
-        recentNames.addLast(candidate.trim())
-        while(recentNames.size>8) recentNames.removeFirst()
+        fun key(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
+        val candidateKey=key(candidate)
+        val currentKey=key(stableName)
 
-        fun key(value:String):String = value.lowercase().filter { it.isLetterOrDigit() }.take(3)
-        val groups=recentNames.groupBy { key(it) }.filterKeys { it.length==3 }
-        val winner=groups.entries.sortedWith(
-            compareByDescending<Map.Entry<String,List<String>>> { it.value.size }
-                .thenByDescending { entry -> entry.value.maxOfOrNull { it.length } ?: 0 }
-        ).firstOrNull() ?: return stableName
-        val proposed=winner.value.maxByOrNull { it.length }.orEmpty()
-
-        if(stableName.isBlank()) {
-            if(winner.value.size>=2 || recentNames.size>=4) {
-                stableName=proposed
+        if(stableName.isNotBlank()) {
+            val shorter=minOf(candidateKey,currentKey)
+            val longer=maxOf(candidateKey,currentKey)
+            val sameChannel=candidateKey==currentKey ||
+                (shorter.length>=8 && longer.startsWith(shorter) && longer.length-shorter.length<=2)
+            if(sameChannel) {
                 pendingNameKey=""
+                pendingNameCandidate=""
                 pendingNameCount=0
+                return stableName
             }
+        }
+
+        if(candidateKey==pendingNameKey) {
+            pendingNameCount++
+            if(candidate.length>pendingNameCandidate.length) pendingNameCandidate=candidate
         } else {
-            val currentKey=key(stableName)
-            if(winner.key==currentKey) {
-                if(proposed.length>stableName.length) stableName=proposed
-                pendingNameKey=""
-                pendingNameCount=0
-            } else {
-                if(winner.key==pendingNameKey) pendingNameCount++ else {
-                    pendingNameKey=winner.key
-                    pendingNameCount=1
-                }
-                if(pendingNameCount>=3) {
-                    stableName=proposed
-                    pendingNameKey=""
-                    pendingNameCount=0
-                }
-            }
+            pendingNameKey=candidateKey
+            pendingNameCandidate=candidate
+            pendingNameCount=1
+        }
+
+        val requiredScans=if(stableName.isBlank()) 3 else 4
+        if(pendingNameCount>=requiredScans) {
+            stableName=pendingNameCandidate
+            pendingNameKey=""
+            pendingNameCandidate=""
+            pendingNameCount=0
         }
         return stableName
     }
@@ -158,27 +157,25 @@ class ScreenCaptureService : Service() {
         val excluded=setOf(
             "LIVE","FOLLOWING","FOR YOU","TIKTOK","SHARE","GIFT","SHOP",
             "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK",
-            "JOIN","JOIN NOW","JOIN LIVE","SEND","WATCH"
+            "RANKING","RANKINGS","JOIN","JOIN NOW","JOIN LIVE","SEND","WATCH",
+            "POPULAR","BATTLE","BATTLES","RECOMMENDED","TRENDING"
         )
-        // The channel name sits in TikTok's upper-left LIVE header.
-        // Keep the OCR search inside that header and strip UI controls that
-        // OCR may combine with the name on the same line (especially Join).
-        val controlWords=Regex("""\\b(JOIN(?:\\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\\b.*$""",RegexOption.IGNORE_CASE)
+        // Restrict OCR to the compact account-name area in the upper-left LIVE header.
+        val controlWords=Regex("""\b(JOIN(?:\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\b.*$""",RegexOption.IGNORE_CASE)
         val candidates=result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val b=line.boundingBox ?: return@mapNotNull null
-                if(b.top>height*0.20f || b.left>width*0.48f) return@mapNotNull null
-                if(b.width()>width*0.46f || b.height()>height*0.09f) return@mapNotNull null
+                if(b.top>height*0.14f || b.left>width*0.38f) return@mapNotNull null
+                if(b.width()>width*0.34f || b.height()>height*0.065f) return@mapNotNull null
 
-                val raw=line.text.trim().replace(Regex("""\\s+""")," ")
-                // If the name and a button are detected as one OCR line,
-                // retain only the text before the button.
+                val raw=line.text.trim().replace(Regex("""\s+""")," ")
                 val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
                 val compact=value.filter { it.isLetterOrDigit() }
                 if(value.length !in 5..24 || compact.length<5) return@mapNotNull null
-                if(value.contains(Regex("""\\d{1,2}:\\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
+                if(value.contains(Regex("""\d{1,2}:\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
                 if(value.count { it.isLetter() }<4) return@mapNotNull null
                 if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
+                if(value.split(" ").size>3) return@mapNotNull null
                 Triple(b.top,b.left,value)
             }
         }
