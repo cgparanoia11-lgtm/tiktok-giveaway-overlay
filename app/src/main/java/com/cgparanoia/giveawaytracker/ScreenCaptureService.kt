@@ -157,30 +157,58 @@ class ScreenCaptureService : Service() {
         val excluded=setOf(
             "LIVE","FOLLOWING","FOR YOU","TIKTOK","SHARE","GIFT","SHOP",
             "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK",
-            "JOIN","JOIN NOW","JOIN LIVE","SEND","WATCH"
+            "RANKING","LEADERBOARD","LIKES","LIKE","SALES","SOLD","SALE",
+            "WATCHING","WATCH","JOIN","JOIN NOW","JOIN LIVE","SEND","BATTLE",
+            "POPULAR","TRENDING","GUEST","INVITE","MORE"
         )
-        // Restrict OCR to the compact account-name area in the upper-left LIVE header.
-        val controlWords=Regex("""\b(JOIN(?:\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\b.*$""",RegexOption.IGNORE_CASE)
-        val candidates=result.textBlocks.flatMap { block ->
-            block.lines.mapNotNull { line ->
-                val b=line.boundingBox ?: return@mapNotNull null
-                // Use the broader LIVE-header area again so names are not missed
-                // across different screen sizes and TikTok layouts.
-                if(b.top>height*0.20f || b.left>width*0.48f) return@mapNotNull null
-                if(b.width()>width*0.46f || b.height()>height*0.09f) return@mapNotNull null
-
-                val raw=line.text.trim().replace(Regex("""\s+""")," ")
-                val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
-                val compact=value.filter { it.isLetterOrDigit() }
-                if(value.length !in 5..24 || compact.length<5) return@mapNotNull null
-                if(value.contains(Regex("""\d{1,2}:\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
-                if(value.count { it.isLetter() }<4) return@mapNotNull null
-                if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
-                Triple(b.top,b.left,value)
-            }
+        val controlWords=Regex("""\\b(JOIN(?:\\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\\b.*$""",RegexOption.IGNORE_CASE)
+        // Compare text height within the header: the account name is normally
+        // one of the most prominent text lines, unlike viewer/like/sales labels.
+        val headerLines=result.textBlocks.flatMap { it.lines }.mapNotNull { line ->
+            val b=line.boundingBox ?: return@mapNotNull null
+            if(b.top>height*0.19f || b.left>width*0.68f || b.width()>width*0.68f) return@mapNotNull null
+            line to b
         }
-        return candidates.sortedWith(compareBy<Triple<Int,Int,String>> { it.first }.thenBy { it.second })
-            .firstOrNull()?.third.orEmpty()
+        val prominentHeight=headerLines.maxOfOrNull { it.second.height() } ?: return ""
+        val candidates=headerLines.mapNotNull { (line,b) ->
+            if(b.top>height*0.19f || b.left>width*0.62f) return@mapNotNull null
+            // Ignore small secondary text and unusually wide UI labels.
+            if(b.height()<maxOf(height*0.010f,prominentHeight*0.72f)) return@mapNotNull null
+            if(b.height()>height*0.085f || b.width()>width*0.48f) return@mapNotNull null
+
+            val raw=line.text.trim().replace(Regex("""\\s+""")," ")
+            val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
+            val compact=value.filter { it.isLetterOrDigit() }
+            if(value.length !in 5..24 || compact.length<5) return@mapNotNull null
+            if(value.contains(Regex("""\\d{1,2}[:：]\\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
+            val letters=value.count { it.isLetter() }
+            if(letters<5 || letters.toFloat()/compact.length<0.72f) return@mapNotNull null
+            if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
+            // Numbers, currency and ranking-style strings are not account names.
+            if(value.any { it.isDigit() } || value.contains('
+
+    private fun createNotificationChannel(){if(Build.VERSION.SDK_INT>=26){
+        val manager=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID,"Giveaway auto-detection",NotificationManager.IMPORTANCE_LOW))
+    }}
+    override fun onDestroy(){virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
+    override fun onBind(intent:Intent?):IBinder?=null
+    companion object{
+        const val ACTION_TIMER_DETECTED="com.cgparanoia.giveawaytracker.TIMER_DETECTED"
+        const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
+        const val EXTRA_RESULT_CODE="capture_result_code"
+        const val EXTRA_DATA="capture_data"
+        const val EXTRA_SECONDS="timer_seconds"
+        const val EXTRA_STREAMER="streamer_name"
+        private const val CHANNEL_ID="giveaway_capture"
+        private const val NOTIFICATION_ID=2
+    }
+}
+) || value.contains('%')) return@mapNotNull null
+            val score=(b.height().toFloat()/prominentHeight)*100f - (b.top.toFloat()/height)*18f - (b.left.toFloat()/width)*8f
+            Triple(score,b.left,value)
+        }
+        return candidates.maxWithOrNull(compareBy<Triple<Float,Int,String>> { it.first }.thenBy { -it.second })?.third.orEmpty()
     }
 
     private fun createNotificationChannel(){if(Build.VERSION.SDK_INT>=26){
