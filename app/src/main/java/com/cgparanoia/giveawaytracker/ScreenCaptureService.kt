@@ -37,10 +37,10 @@ class ScreenCaptureService : Service() {
     private var lastScanAt = 0L
     private var lastSentSeconds = -1
     private var lastSentName = ""
-    // Confirm names quickly while grouping partial OCR variations.
+    // Smooth out partial or inconsistent OCR readings of the streamer name.
+    private val recentNames = ArrayDeque<String>()
     private var stableName = ""
     private var pendingNameKey = ""
-    private var pendingNameCandidate = ""
     private var pendingNameCount = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -103,33 +103,40 @@ class ScreenCaptureService : Service() {
 
     private fun stabilizeStreamerName(candidate:String):String {
         if(candidate.isBlank()) return stableName
-        fun key(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
-        val candidateKey=key(candidate).take(5)
-        val currentKey=key(stableName).take(5)
+        recentNames.addLast(candidate.trim())
+        while(recentNames.size>8) recentNames.removeFirst()
 
-        if(stableName.isNotBlank() && candidateKey==currentKey) {
-            if(candidate.length>stableName.length) stableName=candidate
-            pendingNameKey=""
-            pendingNameCandidate=""
-            pendingNameCount=0
-            return stableName
-        }
+        fun key(value:String):String = value.lowercase().filter { it.isLetterOrDigit() }.take(3)
+        val groups=recentNames.groupBy { key(it) }.filterKeys { it.length==3 }
+        val winner=groups.entries.sortedWith(
+            compareByDescending<Map.Entry<String,List<String>>> { it.value.size }
+                .thenByDescending { entry -> entry.value.maxOfOrNull { it.length } ?: 0 }
+        ).firstOrNull() ?: return stableName
+        val proposed=winner.value.maxByOrNull { it.length }.orEmpty()
 
-        if(candidateKey==pendingNameKey) {
-            pendingNameCount++
-            if(candidate.length>pendingNameCandidate.length) pendingNameCandidate=candidate
+        if(stableName.isBlank()) {
+            if(winner.value.size>=2 || recentNames.size>=4) {
+                stableName=proposed
+                pendingNameKey=""
+                pendingNameCount=0
+            }
         } else {
-            pendingNameKey=candidateKey
-            pendingNameCandidate=candidate
-            pendingNameCount=1
-        }
-
-        // Two matching reads are enough to accept a name or recognize a channel change.
-        if(pendingNameCount>=2) {
-            stableName=pendingNameCandidate
-            pendingNameKey=""
-            pendingNameCandidate=""
-            pendingNameCount=0
+            val currentKey=key(stableName)
+            if(winner.key==currentKey) {
+                if(proposed.length>stableName.length) stableName=proposed
+                pendingNameKey=""
+                pendingNameCount=0
+            } else {
+                if(winner.key==pendingNameKey) pendingNameCount++ else {
+                    pendingNameKey=winner.key
+                    pendingNameCount=1
+                }
+                if(pendingNameCount>=3) {
+                    stableName=proposed
+                    pendingNameKey=""
+                    pendingNameCount=0
+                }
+            }
         }
         return stableName
     }
