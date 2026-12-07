@@ -501,17 +501,20 @@ class OverlayService : Service() {
   } else {
    "https://www.tiktok.com/search/user?q=${Uri.encode(channel)}"
   }
-  val intent=Intent(Intent.ACTION_VIEW,Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  // App-only navigation: never send creator links to a browser.
+  val intent=Intent(Intent.ACTION_VIEW,Uri.parse(target)).apply {
+   setPackage("com.zhiliaoapp.musically")
+   addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+   addCategory(Intent.CATEGORY_BROWSABLE)
+  }
   try {
-   intent.setPackage("com.zhiliaoapp.musically")
+   if(intent.resolveActivity(packageManager)==null) {
+    Toast.makeText(this,"TikTok couldn't handle this profile link. Check that TikTok is installed and updated.",Toast.LENGTH_LONG).show()
+    return
+   }
    startActivity(intent)
   } catch(_:Exception) {
-   try {
-    intent.setPackage(null)
-    startActivity(intent)
-   } catch(_:Exception) {
-    Toast.makeText(this,"Couldn't open TikTok. Is it installed?",Toast.LENGTH_LONG).show()
-   }
+   Toast.makeText(this,"Couldn't open that channel in TikTok.",Toast.LENGTH_LONG).show()
   }
  }
  private fun fmt(ms:Long):String{val s=ms.coerceAtLeast(0)/1000;return "%02d:%02d".format(s/60,s%60)}
