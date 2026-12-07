@@ -301,14 +301,15 @@ class OverlayService : Service() {
    body.addView(Switch(this).apply { text=label; isChecked=settings.getBoolean(key,initial); setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply() } })
   }
   fun slider(label:String,key:String,minValue:Int,maxValue:Int,initial:Int,suffix:String) {
-   val value=TextView(this).apply { text=label+": "+settings.getInt(key,initial).coerceIn(minValue,maxValue)+suffix; setTextColor(Color.WHITE) }
+   fun shown(number:Int):String = if(key.endsWith("_duration_ms")) String.format("%.1fs",number/1000f) else number.toString()+suffix
+   val value=TextView(this).apply { text=label+": "+shown(settings.getInt(key,initial).coerceIn(minValue,maxValue)); setTextColor(Color.WHITE) }
    body.addView(value)
    body.addView(SeekBar(this).apply {
     max=maxValue-minValue
     progress=settings.getInt(key,initial).coerceIn(minValue,maxValue)-minValue
     setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
      override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean) {
-      if(user) { val selected=minValue+v; settings.edit().putInt(key,selected).apply(); value.text=label+": "+selected+suffix }
+      if(user) { val selected=minValue+v; settings.edit().putInt(key,selected).apply(); value.text=label+": "+shown(selected) }
      }
      override fun onStartTrackingTouch(seek:SeekBar?){}
      override fun onStopTrackingTouch(seek:SeekBar?){}
