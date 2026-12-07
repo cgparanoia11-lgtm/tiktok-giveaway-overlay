@@ -93,7 +93,16 @@ class OverlayService : Service() {
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
   if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Giveaway Tracker running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
-  val b=TextView(this).apply { text="🎁"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(12),dp(8),dp(12),dp(8)); contentDescription="Open Giveaway Tracker"; background=rounded(0xFF4055AA.toInt(),opacity) }
+  val b=TextView(this).apply {
+   val appIcon=packageManager.getApplicationIcon(packageName)
+   appIcon.setBounds(0,0,dp(30),dp(30))
+   text=""
+   gravity=Gravity.CENTER
+   setPadding(dp(12),dp(8),dp(12),dp(8))
+   setCompoundDrawables(appIcon,null,null,null)
+   contentDescription="Open Giveaway Tracker"
+   background=rounded(0xFF4055AA.toInt(),opacity)
+  }
   bubble=b; bubbleParams=lp(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT).apply{x=bubbleX;y=bubbleY}; wm.addView(b,bubbleParams)
   var downX=0f; var downY=0f; var startX=0; var startY=0; var moved=false; var downAt=0L
   b.setOnTouchListener { _,event ->
