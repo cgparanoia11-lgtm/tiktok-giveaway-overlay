@@ -92,7 +92,7 @@ class ScreenCaptureService : Service() {
                     val thumbnailKey = normalizeChannelName(name)
                     val thumbnailAlreadyCached = thumbnailKey.isNotBlank() &&
                         getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
-                            .contains("thumbnail_v3_$thumbnailKey")
+                            .contains("thumbnail_v4_$thumbnailKey")
                     val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank() &&
                         thumbnailKey != lastThumbnailName && !thumbnailAlreadyCached)
                         createStreamerThumbnail(bitmap, result, candidate, width, height) else null
@@ -312,18 +312,18 @@ class ScreenCaptureService : Service() {
             kotlin.math.abs(normalizeChannelName(item.text).length - wanted.length)
         } ?: return null
         val bounds = line.boundingBox ?: return null
-        // TikTok's profile image sits immediately to the left of the creator
-        // name. Anchor the crop to the OCR text bounds instead of accumulating
-        // device-specific offsets, and size it from the actual name-line height.
+        // TikTok's header avatar is left of the creator name, but its center
+        // sits noticeably LOWER than the OCR text-line center. Use the text
+        // height to estimate the avatar diameter and apply that measured
+        // vertical relationship instead of centering the crop on the text.
         val density = resources.displayMetrics.density
-        val side = maxOf(bounds.height().toFloat() * 1.8f, 40f * density)
-            .toInt().coerceIn((36f * density).toInt(), (72f * density).toInt())
+        val lineHeight = bounds.height().toFloat()
+        val side = maxOf(lineHeight * 2.4f, 40f * density)
+            .toInt().coerceIn((40f * density).toInt(), (72f * density).toInt())
         val gap = (6f * density).toInt()
-        // The avatar is immediately left of the name. Center the square
-        // exactly one avatar-width left of the text edge and on the text line's
-        // vertical midpoint; do not bias the crop toward the name.
         val left = bounds.left - side - gap
-        val top = bounds.centerY() - side / 2
+        val avatarCenterY = bounds.centerY() + lineHeight * 0.45f
+        val top = (avatarCenterY - side / 2f).toInt()
         if (left < 0 || top < 0 || left + side > screen.width || top + side > screen.height) return null
         val crop = Bitmap.createBitmap(screen, left, top, side, side)
         val output = java.io.ByteArrayOutputStream()
