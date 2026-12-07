@@ -156,7 +156,7 @@ class OverlayService : Service() {
  private fun playMainAlertSound() {
   val volume=settings.getInt("main_sound_volume",80).coerceIn(0,100)
   if(volume==0)return
-  val duration=settings.getInt("main_sound_duration_ms",800).coerceIn(500,1500)
+  val duration=800
   val style=settings.getInt("main_sound_style",0).coerceIn(0,2)
   try {
    val tone=ToneGenerator(AudioManager.STREAM_ALARM,volume)
@@ -181,23 +181,47 @@ class OverlayService : Service() {
  private fun playCriticalAlertSound() {
   val volume=settings.getInt("critical_sound_volume",90).coerceIn(0,100)
   if(volume==0)return
-  val duration=settings.getInt("critical_sound_duration_ms",800).coerceIn(500,1500)
+  val duration=800
+  val style=settings.getInt("critical_sound_style",0).coerceIn(0,2)
   try {
    val tone=ToneGenerator(AudioManager.STREAM_ALARM,volume)
-   tone.startTone(ToneGenerator.TONE_PROP_BEEP2,duration)
-   Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
+   when(style) {
+    1 -> {
+     val first=(duration/2).coerceAtLeast(200)
+     tone.startTone(ToneGenerator.TONE_PROP_BEEP,first)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.startTone(ToneGenerator.TONE_PROP_BEEP,(duration-first).coerceAtLeast(200))}catch(_:Exception){} },(first+100).toLong())
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+700).toLong())
+    }
+    2 -> {
+     tone.startTone(ToneGenerator.TONE_PROP_PROMPT,duration)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
+    }
+    else -> {
+     tone.startTone(ToneGenerator.TONE_PROP_BEEP2,duration)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
+    }
+   }
+  } catch(_:Exception){}
+ }
+ private fun vibrateMainAlert() {
+  val duration=settings.getInt("main_vibration_duration_ms",300).coerceIn(100,1500).toLong()
+  try {
+   val vibrator=getSystemService(android.os.Vibrator::class.java)
+   vibrator?.vibrate(VibrationEffect.createOneShot(duration,VibrationEffect.DEFAULT_AMPLITUDE))
+  } catch(_:Exception){}
+ }
+ private fun vibrateCriticalAlert() {
+  val duration=settings.getInt("critical_vibration_duration_ms",500).coerceIn(100,1500).toLong()
+  try {
+   val vibrator=getSystemService(android.os.Vibrator::class.java)
+   vibrator?.vibrate(VibrationEffect.createOneShot(duration,VibrationEffect.DEFAULT_AMPLITUDE))
   } catch(_:Exception){}
  }
  private fun playCriticalAlert() {
   val soundEnabled=settings.getBoolean("critical_sound_enabled",true)
   val vibrationEnabled=settings.getBoolean("critical_vibration_enabled",true)
   if(soundEnabled) playCriticalAlertSound()
-  if(vibrationEnabled) {
-   try {
-    val vibrator=getSystemService(android.os.Vibrator::class.java)
-    vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0,180,100,180),-1))
-   } catch(_:Exception){}
-  }
+  if(vibrationEnabled) vibrateCriticalAlert()
  }
  private fun namesReferToSameChannel(first:String,second:String):Boolean {
   val a=first.lowercase().filter { it.isLetterOrDigit() }
@@ -302,7 +326,7 @@ class OverlayService : Service() {
   }
   fun slider(label:String,key:String,minValue:Int,maxValue:Int,initial:Int,suffix:String) {
    fun shown(number:Int):String = when(key) {
-    "main_sound_duration_ms","critical_sound_duration_ms" -> String.format("%.1f s",number/1000f)
+    "main_vibration_duration_ms","critical_vibration_duration_ms" -> String.format("%.1f s",number/1000f)
     "opacity" -> (number*100/255).toString()+"%"
     else -> number.toString()+suffix
    }
@@ -362,9 +386,9 @@ class OverlayService : Service() {
       option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("main_sound_style",index).apply() }
      }
      body.addView(styleGroup)
-     slider("Main alert sound duration","main_sound_duration_ms",500,1500,800,"")
+     slider("Main alert vibration length","main_vibration_duration_ms",100,1500,300,"")
      slider("Main alert sound volume","main_sound_volume",0,100,80,"%")
-     body.addView(Button(this).apply { text="Test Main"; setOnClickListener { playMainAlertSound(); Toast.makeText(this@OverlayService,"Testing main alert sound",Toast.LENGTH_SHORT).show() } })
+     body.addView(Button(this).apply { text="Test Main"; setOnClickListener { playMainAlertSound(); if(settings.getBoolean("alert_vibration_enabled",true)) vibrateMainAlert(); Toast.makeText(this@OverlayService,"Testing main alert",Toast.LENGTH_SHORT).show() } })
      heading("Critical Alert")
      toggle("Enable critical timer alert","critical_timer_enabled",false)
      val criticalGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
@@ -378,9 +402,18 @@ class OverlayService : Service() {
      body.addView(criticalGroup)
      toggle("Critical alert sound","critical_sound_enabled",true)
      toggle("Critical alert vibration","critical_vibration_enabled",true)
-     slider("Critical alert sound duration","critical_sound_duration_ms",500,1500,800,"")
+     body.addView(TextView(this).apply { text="Critical alert sound style"; setTextColor(Color.WHITE); setPadding(0,dp(6),0,0) })
+     val criticalStyleGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
+     val criticalStyle=settings.getInt("critical_sound_style",0).coerceIn(0,2)
+     listOf("Beep","Double Beep","High Beep").forEachIndexed { index,label ->
+      val option=RadioButton(this).apply { text=label; id=View.generateViewId(); isChecked=index==criticalStyle }
+      criticalStyleGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("critical_sound_style",index).apply() }
+     }
+     body.addView(criticalStyleGroup)
+     slider("Critical alert vibration length","critical_vibration_duration_ms",100,1500,500,"")
      slider("Critical alert sound volume","critical_sound_volume",0,100,90,"%")
-     body.addView(Button(this).apply { text="Test Critical"; setOnClickListener { playCriticalAlertSound(); Toast.makeText(this@OverlayService,"Testing critical alert sound",Toast.LENGTH_SHORT).show() } })
+     body.addView(Button(this).apply { text="Test Critical"; setOnClickListener { playCriticalAlertSound(); if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert(); Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show() } })
      toggle("Mute all alerts","alerts_muted",false)
      description("30-second cooldown · no delayed alerts")
     }
