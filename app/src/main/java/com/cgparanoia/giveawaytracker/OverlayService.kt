@@ -497,7 +497,7 @@ class OverlayService : Service() {
   val isHandle=!channel.any { it.isWhitespace() } &&
    channel.matches(Regex("[A-Za-z0-9._]+"))
   val target=if(isHandle) {
-   "https://www.tiktok.com/@$channel"
+   "https://www.tiktok.com/@$channel/live"
   } else {
    "https://www.tiktok.com/search/user?q=${Uri.encode(channel)}"
   }
