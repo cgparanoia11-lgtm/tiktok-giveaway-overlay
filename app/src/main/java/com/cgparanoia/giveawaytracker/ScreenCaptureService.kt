@@ -312,10 +312,10 @@ class ScreenCaptureService : Service() {
             kotlin.math.abs(normalizeChannelName(item.text).length - wanted.length)
         } ?: return null
         val bounds = line.boundingBox ?: return null
-        val side = ((bounds.height() * 1.65f) + (4f * resources.displayMetrics.density)).toInt().coerceIn(48, 112)
+        val side = ((bounds.height() * 1.65f) + (7f * resources.displayMetrics.density)).toInt().coerceIn(48, 112)
         val margin = (side * 0.12f).toInt()
-        val left = (bounds.left - side - margin - (side * 0.32f).toInt() - (6f * resources.displayMetrics.density).toInt() + (1f * resources.displayMetrics.density).toInt()).coerceAtLeast(0)
-        val top = (bounds.centerY() - side / 2 + (side * 0.32f).toInt() + (2.5f * resources.displayMetrics.density).toInt()).coerceAtLeast(0)
+        val left = (bounds.left - side - margin - (side * 0.32f).toInt() - (6f * resources.displayMetrics.density).toInt() + (1f * resources.displayMetrics.density).toInt() + (2f * resources.displayMetrics.density).toInt()).coerceAtLeast(0)
+        val top = (bounds.centerY() - side / 2 + (side * 0.32f).toInt() + (3.5f * resources.displayMetrics.density).toInt()).coerceAtLeast(0)
         if (bounds.left < side / 2 || left + side > screen.width || top + side > screen.height) return null
         val crop = Bitmap.createBitmap(screen, left, top, side, side)
         val output = java.io.ByteArrayOutputStream()
