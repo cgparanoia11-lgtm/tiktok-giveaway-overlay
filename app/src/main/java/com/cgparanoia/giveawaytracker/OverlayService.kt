@@ -4,6 +4,7 @@ import android.app.*
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.os.*
@@ -459,7 +460,12 @@ class OverlayService : Service() {
     maxLines=1
     ellipsize=android.text.TextUtils.TruncateAt.END
    }
+   nameView.contentDescription="Open TikTok channel ${entry.name}"
+   nameView.setOnClickListener { openStreamInTikTok(entry.name) }
    nameView.setOnLongClickListener { showIgnoreConfirmation(entry.name); true }
+   line.isClickable=true
+   line.isFocusable=true
+   line.setOnClickListener { openStreamInTikTok(entry.name) }
    line.setOnLongClickListener { showIgnoreConfirmation(entry.name); true }
    line.addView(nameView,LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
    line.addView(TextView(this).apply {
@@ -478,6 +484,34 @@ class OverlayService : Service() {
     setOnClickListener { active.remove(entry); refresh() }
    })
    rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+  }
+ }
+ private fun openStreamInTikTok(name:String) {
+  val channel=name.trim().removePrefix("@").trim()
+  if(channel.isBlank()) {
+   Toast.makeText(this,"No channel name is available yet",Toast.LENGTH_SHORT).show()
+   return
+  }
+  // TikTok handles cannot contain spaces. When OCR reads a display name
+  // instead of a handle, open TikTok's user search rather than a broken profile URL.
+  val isHandle=!channel.any { it.isWhitespace() } &&
+   channel.matches(Regex("[A-Za-z0-9._]+"))
+  val target=if(isHandle) {
+   "https://www.tiktok.com/@$channel"
+  } else {
+   "https://www.tiktok.com/search/user?q=${Uri.encode(channel)}"
+  }
+  val intent=Intent(Intent.ACTION_VIEW,Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  try {
+   intent.setPackage("com.zhiliaoapp.musically")
+   startActivity(intent)
+  } catch(_:Exception) {
+   try {
+    intent.setPackage(null)
+    startActivity(intent)
+   } catch(_:Exception) {
+    Toast.makeText(this,"Couldn't open TikTok. Is it installed?",Toast.LENGTH_LONG).show()
+   }
   }
  }
  private fun fmt(ms:Long):String{val s=ms.coerceAtLeast(0)/1000;return "%02d:%02d".format(s/60,s%60)}
