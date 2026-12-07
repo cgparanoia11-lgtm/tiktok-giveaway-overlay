@@ -82,7 +82,7 @@ class TikTokNavigationService : AccessibilityService() {
             handler.postDelayed({ openInboxSearch() }, 900L)
         } else if (inboxNodes.isNotEmpty()) {
             toast("Step 3/5: Inbox is already selected")
-            handler.postDelayed({ openLiveSearch() }, 650L)
+            handler.postDelayed({ openInboxSearch() }, 650L)
         } else {
             fail("Couldn't find TikTok's Inbox page")
         }
@@ -137,7 +137,7 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun enterSearchQuery() {
         val root = rootInActiveWindow ?: run {
-            fail("TikTok LIVE search didn't open")
+            fail("TikTok Inbox search didn't open")
             return
         }
         val field = findNodes(root) { node ->
@@ -147,17 +147,17 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Couldn't find the Inbox search field")
             return
         }
-        toast("Step 5/5: search field found; entering creator name")
+        toast("Inbox search field found; entering creator name")
         field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
-            // targetName is the full stored stream name; never shorten it here.
+            // Trailing ellipsis was removed before searching; use the visible letters only.
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetName)
         }
         if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
             fail("TikTok wouldn't accept the full channel name")
             return
         }
-        toast("Creator name entered; checking for an exact match")
+        toast("Creator name entered; checking matching results")
         step = Step.SELECT_RESULT
         handler.postDelayed({ selectExactResult() }, 1100L)
     }
