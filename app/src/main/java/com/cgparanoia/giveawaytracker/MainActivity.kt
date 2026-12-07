@@ -17,7 +17,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 24, 24, 24)
         }
-        root.addView(TextView(this).apply { text = "Giveaway Tracker"; textSize = 26f })
+        root.addView(TextView(this).apply { text = "Givvy Goblin"; textSize = 26f })
         root.addView(TextView(this).apply {
             text = "Floating giveaway countdowns with optional on-screen timer detection."
         })
