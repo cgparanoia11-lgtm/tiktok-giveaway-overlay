@@ -251,7 +251,7 @@ class ScreenCaptureService : Service() {
             "RANKING","RANKINGS","LEADERBOARD","LIKES","LIKE","SALES","SOLD","SALE",
             "WATCHING","WATCH","JOIN","JOIN NOW","JOIN LIVE","SEND","BATTLE",
             "POPULAR","TRENDING","GUEST","INVITE","MORE","HOLIDAY","INBOX",
-            "REIGNING HITS"
+            "INBOX"
         )
         // Remove action text only when it is actually separated from the name.
         val controlWords=Regex("""\b(JOIN(?:\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\b.*$""",RegexOption.IGNORE_CASE)
