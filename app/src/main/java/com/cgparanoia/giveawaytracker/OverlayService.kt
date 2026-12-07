@@ -51,11 +51,13 @@ class OverlayService : Service() {
  private var ticker:CountDownTimer?=null
  data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null)
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
- private fun loadThumbnail(key:String):Bitmap?=try {
-  val encoded=settings.getString("thumbnail_$key",null) ?: return null
-  val bytes=Base64.decode(encoded,Base64.NO_WRAP)
-  BitmapFactory.decodeByteArray(bytes,0,bytes.size)
- } catch(_:Exception){null}
+ private fun loadThumbnail(key:String):Bitmap? {
+  return try {
+   val encoded=settings.getString("thumbnail_$key",null) ?: return null
+   val bytes=Base64.decode(encoded,Base64.NO_WRAP)
+   BitmapFactory.decodeByteArray(bytes,0,bytes.size)
+  } catch(_:Exception){null}
+ }
  private fun saveThumbnail(key:String,bytes:ByteArray) {
   try {
    val encoded=Base64.encodeToString(bytes,Base64.NO_WRAP)
