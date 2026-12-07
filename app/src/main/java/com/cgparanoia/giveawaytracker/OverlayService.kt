@@ -57,7 +57,7 @@ class OverlayService : Service() {
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun loadThumbnail(key:String):Bitmap? {
   return try {
-   val encoded=settings.getString("thumbnail_v2_$key",null) ?: return null
+   val encoded=settings.getString("thumbnail_v3_$key",null) ?: return null
    val bytes=Base64.decode(encoded,Base64.NO_WRAP)
    BitmapFactory.decodeByteArray(bytes,0,bytes.size)
   } catch(_:Exception){null}
@@ -70,9 +70,9 @@ class OverlayService : Service() {
    while(keys.size>100) {
     val oldest=keys.first()
     keys.remove(oldest)
-    settings.edit().remove("thumbnail_v2_$oldest").apply()
+    settings.edit().remove("thumbnail_v3_$oldest").apply()
    }
-   settings.edit().putString("thumbnail_v2_$key",encoded).putStringSet("thumbnail_cache_keys",keys).apply()
+   settings.edit().putString("thumbnail_v3_$key",encoded).putStringSet("thumbnail_cache_keys",keys).apply()
   } catch(_:Exception){}
  }
  private fun ignoreStream(name:String) {
@@ -290,7 +290,7 @@ class OverlayService : Service() {
   } }
  }
  private fun expand(){ if(expanded)return; expanded=true
-  val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),dp(10),dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
+  val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),0,dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
   val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
   val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
@@ -500,7 +500,7 @@ class OverlayService : Service() {
     orientation=LinearLayout.HORIZONTAL
     gravity=Gravity.CENTER_VERTICAL
     val verticalPadding = if(overlayTextSize <= 10f) 0 else 2
-    setPadding(dp(4),dp(verticalPadding),dp(4),dp(verticalPadding))
+    setPadding(dp(4),dp(verticalPadding),0,dp(verticalPadding))
    }
    entry.thumbnail?.let { image ->
     line.addView(ImageView(this).apply {
@@ -534,7 +534,7 @@ class OverlayService : Service() {
     gravity=Gravity.CENTER
     contentDescription="Remove ${entry.name}"
     setOnClickListener { active.remove(entry); refresh() }
-   },LinearLayout.LayoutParams(dp(26),dp(34)))
+   },LinearLayout.LayoutParams(dp(32),dp(34)))
    rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
  }
