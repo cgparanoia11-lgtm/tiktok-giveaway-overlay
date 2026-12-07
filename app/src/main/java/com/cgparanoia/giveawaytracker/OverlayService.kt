@@ -101,7 +101,9 @@ class OverlayService : Service() {
     val label=detectedName
     val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
     if(existing!=null) {
-     val previousMillis=existing.lastObservedMillis
+     // OCR may refresh the overlay's countdown, but alerts are evaluated
+     // against the overlay value before and after this update.
+     val previousMillis=existing.millis
      val newMillis=seconds*1000L
      existing.millis=newMillis
      existing.lastObservedMillis=newMillis
@@ -172,7 +174,7 @@ class OverlayService : Service() {
  override fun onCreate(){ super.onCreate(); loadSettings(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
-  if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Givvy Goblin running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
+  if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Givvy Goblin v1.0 running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
   val b=TextView(this).apply {
    val appIcon=packageManager.getApplicationIcon(packageName)
    appIcon.setBounds(0,0,dp(30),dp(30))
@@ -180,7 +182,7 @@ class OverlayService : Service() {
    gravity=Gravity.CENTER
    setPadding(dp(12),dp(8),dp(12),dp(8))
    setCompoundDrawables(appIcon,null,null,null)
-   contentDescription="Open Givvy Goblin"
+   contentDescription="Open Givvy Goblin v1.0"
    background=rounded(0xFF4055AA.toInt(),opacity)
   }
   bubble=b; bubbleParams=lp(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT).apply{x=bubbleX;y=bubbleY}; wm.addView(b,bubbleParams)
@@ -294,7 +296,7 @@ class OverlayService : Service() {
    })
   })
   val settingsScroll=ScrollView(this).apply { addView(content) }
-  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin Settings").setView(settingsScroll).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
+  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin v1.0 Settings").setView(settingsScroll).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
@@ -386,7 +388,14 @@ class OverlayService : Service() {
  private fun fmt(ms:Long):String{val s=ms.coerceAtLeast(0)/1000;return "%02d:%02d".format(s/60,s%60)}
  private fun startTicker(){ticker=object:CountDownTimer(Long.MAX_VALUE,1000){
   override fun onTick(m:Long){
-   active.forEach{it.millis-=1000}
+   // This ticker owns the visible overlay countdown. Alert checks run here,
+   // so they continue even when the panel is collapsed/minimized.
+   active.forEach { entry ->
+    val previousMillis=entry.millis
+    val nextMillis=(previousMillis-1000L).coerceAtLeast(0L)
+    entry.millis=nextMillis
+    maybeFireAlert(entry,previousMillis,nextMillis,false)
+   }
    // Remove completed channels immediately; no expired rows are retained.
    active.removeAll{it.millis<=0}
    refresh()
