@@ -134,54 +134,13 @@ class ScreenCaptureService : Service() {
         val cropped=Bitmap.createBitmap(padded,0,0,image.width,image.height);padded.recycle();cropped
     }catch(_:Exception){null}
 
-    private fun normalizeName(value:String):String {
-        val words=value.lowercase().split(Regex("""[^a-z0-9]+""")).filter { it.isNotBlank() }
-        val deduped=words.fold(mutableListOf<String>()) { acc, word ->
-            if(acc.lastOrNull()!=word) acc.add(word)
-            acc
-        }
-        return deduped.joinToString("")
-    }
-
-    // Compare complete names, not short prefixes: "Poketok" and "Pokewheel"
-    // must remain separate even though both begin with "poke".
-    private fun namesAreNearMatch(first:String,second:String):Boolean {
-        val a=normalizeName(first)
-        val b=normalizeName(second)
-        if(a.isBlank() || b.isBlank()) return false
-        if(a==b) return true
-        if(kotlin.math.abs(a.length-b.length)>1) return false
-        val distance=editDistance(a,b)
-        val longest=maxOf(a.length,b.length)
-        return longest>=7 && distance<=1 && distance.toFloat()/longest<=0.12f
-    }
-
-    private fun editDistance(a:String,b:String):Int {
-        var previous=IntArray(b.length+1) { it }
-        for(i in a.indices) {
-            val current=IntArray(b.length+1)
-            current[0]=i+1
-            for(j in b.indices) {
-                current[j+1]=minOf(
-                    current[j]+1,
-                    previous[j+1]+1,
-                    previous[j]+if(a[i]==b[j]) 0 else 1
-                )
-            }
-            previous=current
-        }
-        return previous[b.length]
-    }
-
     private fun stabilizeStreamerName(candidate:String):String {
         if(candidate.isBlank() || candidate.equals("INBOX", ignoreCase=true)) return stableName
-        val cleaned=candidate.trim()
-        recentNames.addLast(cleaned)
+        recentNames.addLast(candidate.trim())
         while(recentNames.size>8) recentNames.removeFirst()
 
-        // Cluster only exact normalized names here. Near-matches are checked
-        // against the stable name below, never grouped by a shared prefix.
-        val groups=recentNames.groupBy { normalizeName(it) }.filterKeys { it.length>=5 }
+        fun key(value:String):String = value.lowercase().filter { it.isLetterOrDigit() }
+        val groups=recentNames.groupBy { key(it) }.filterKeys { it.length>=5 }
         val winner=groups.entries.sortedWith(
             compareByDescending<Map.Entry<String,List<String>>> { it.value.size }
                 .thenByDescending { entry -> entry.value.maxOfOrNull { it.length } ?: 0 }
@@ -194,23 +153,22 @@ class ScreenCaptureService : Service() {
                 pendingNameKey=""
                 pendingNameCount=0
             }
-        } else if(namesAreNearMatch(stableName,proposed)) {
-            // Keep the established spelling unless OCR has an exact match;
-            // do not append stray words from a neighboring UI label.
-            if(normalizeName(proposed)==normalizeName(stableName) && proposed.length>stableName.length) {
-                stableName=proposed
-            }
-            pendingNameKey=""
-            pendingNameCount=0
         } else {
-            if(winner.key==pendingNameKey) pendingNameCount++ else {
-                pendingNameKey=winner.key
-                pendingNameCount=1
-            }
-            if(pendingNameCount>=3) {
-                stableName=proposed
+            val currentKey=key(stableName)
+            if(winner.key==currentKey) {
+                if(proposed.length>stableName.length) stableName=proposed
                 pendingNameKey=""
                 pendingNameCount=0
+            } else {
+                if(winner.key==pendingNameKey) pendingNameCount++ else {
+                    pendingNameKey=winner.key
+                    pendingNameCount=1
+                }
+                if(pendingNameCount>=3) {
+                    stableName=proposed
+                    pendingNameKey=""
+                    pendingNameCount=0
+                }
             }
         }
         return stableName
@@ -250,61 +208,30 @@ class ScreenCaptureService : Service() {
             "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK",
             "RANKING","RANKINGS","LEADERBOARD","LIKES","LIKE","SALES","SOLD","SALE",
             "WATCHING","WATCH","JOIN","JOIN NOW","JOIN LIVE","SEND","BATTLE",
-            "POPULAR","TRENDING","GUEST","INVITE","MORE","HOLIDAY","INBOX",
-            "INBOX"
+            "POPULAR","TRENDING","GUEST","INVITE","MORE","HOLIDAY","INBOX"
         )
-        // Remove action text only when it is actually separated from the name.
-        val controlWords=Regex("""\b(JOIN(?:\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\b.*$""",RegexOption.IGNORE_CASE)
+        // Use the known broader header scan rather than comparing every line's
+        // font height against unrelated UI text. TikTok layouts vary by device.
+        val controlWords=Regex("""\\b(JOIN(?:\\s+NOW)?|FOLLOW|FOLLOWING|SUBSCRIBE|LIVE|SEND)\\b.*$""",RegexOption.IGNORE_CASE)
         val candidates=result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val b=line.boundingBox ?: return@mapNotNull null
                 if(b.top>height*0.20f || b.left>width*0.48f) return@mapNotNull null
                 if(b.width()>width*0.46f || b.height()>height*0.09f) return@mapNotNull null
 
-                val raw=line.text.trim().replace(Regex("""\s+""")," ")
+                val raw=line.text.trim().replace(Regex("""\\s+""")," ")
                 val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
                 val compact=value.filter { it.isLetterOrDigit() }
                 if(value.length !in 5..24 || compact.length<5) return@mapNotNull null
-                if(value.contains(Regex("""\d{1,2}[:：]\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
+                if(value.contains(Regex("""\\d{1,2}[:：]\\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
                 if(value.count { it.isLetter() }<4) return@mapNotNull null
                 if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
-                if(value.any { it=='
-
-    private fun createNotificationChannel(){if(Build.VERSION.SDK_INT>=26){
-        val manager=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID,"Giveaway auto-detection",NotificationManager.IMPORTANCE_LOW))
-    }}
-    override fun onDestroy(){virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
-    override fun onBind(intent:Intent?):IBinder?=null
-    companion object{
-        const val ACTION_TIMER_DETECTED="com.cgparanoia.giveawaytracker.TIMER_DETECTED"
-        const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
-        const val EXTRA_RESULT_CODE="capture_result_code"
-        const val EXTRA_DATA="capture_data"
-        const val EXTRA_SECONDS="timer_seconds"
-        const val EXTRA_STREAMER="streamer_name"
-        private const val CHANNEL_ID="giveaway_capture"
-        private const val NOTIFICATION_ID=2
-    }
-}
- || it=='%' }) return@mapNotNull null
-                // Collapse OCR echo such as "Reigning Reigning Hits".
-                val words=value.split(Regex("""\s+""")).filter { it.isNotBlank() }
-                val cleaned=words.fold(mutableListOf<String>()) { acc, word ->
-                    if(acc.lastOrNull()?.equals(word,ignoreCase=true)!=true) acc.add(word)
-                    acc
-                }.joinToString(" ")
-                if(normalizeName(cleaned).length<5) return@mapNotNull null
-                // Larger header text is a stronger streamer-name signal than
-                // smaller nearby labels, ranks, counts, or giveaway prompts.
-                Triple(b.height(),b.top,b.left to cleaned)
+                if(value.any { it=='$' || it=='%' }) return@mapNotNull null
+                Triple(b.top,b.left,value)
             }
         }
-        return candidates.sortedWith(
-            compareByDescending<Triple<Int,Int,Pair<Int,String>>> { it.first }
-                .thenBy { it.second }
-                .thenBy { it.third.first }
-        ).firstOrNull()?.third?.second.orEmpty()
+        return candidates.sortedWith(compareBy<Triple<Int,Int,String>> { it.first }.thenBy { it.second })
+            .firstOrNull()?.third.orEmpty()
     }
 
     private fun createNotificationChannel(){if(Build.VERSION.SDK_INT>=26){
