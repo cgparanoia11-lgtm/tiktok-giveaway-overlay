@@ -73,7 +73,8 @@ class OverlayService : Service() {
   val key=normalizedName(name)
   if(key.isBlank())return
   ignoredNames.add(key)
-  settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).apply()
+  settings.edit().putStringSet("ignored_streams",ignoredNames.toSet())
+   .putString("ignored_display_$key",name).apply()
   active.removeAll { normalizedName(it.name)==key }
   refresh()
  }
@@ -245,25 +246,28 @@ class OverlayService : Service() {
  private fun showIgnoredStreamsDialog() {
   val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(8),dp(16),dp(8)) }
   val names=ignoredNames.toList().sorted()
+  var ignoredDialog:AlertDialog?=null
   if(names.isEmpty()) {
    content.addView(TextView(this).apply { text="No ignored streams"; setPadding(0,dp(12),0,dp(12)) })
   } else names.forEach { key ->
    val line=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
-   line.addView(TextView(this).apply { text=key; setTextColor(Color.BLACK) },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+   val displayName=settings.getString("ignored_display_$key",key) ?: key
+   line.addView(TextView(this).apply { text=displayName; setTextColor(Color.BLACK) },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
    line.addView(Button(this).apply {
     text="Remove"
     setOnClickListener {
      ignoredNames.remove(key)
-     settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).apply()
+     settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).remove("ignored_display_$key").apply()
+     ignoredDialog?.dismiss()
      showIgnoredStreamsDialog()
     }
    })
    content.addView(line)
   }
   val scroll=ScrollView(this).apply { addView(content) }
-  val dialog=AlertDialog.Builder(this).setTitle("Ignored Streams").setView(scroll).setPositiveButton("Done",null).create()
-  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
-  dialog.show()
+  ignoredDialog=AlertDialog.Builder(this).setTitle("Ignored Streams").setView(scroll).setPositiveButton("Done",null).create()
+  ignoredDialog?.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+  ignoredDialog?.show()
  }
  private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false; bubble?.let { b -> val appIcon=packageManager.getApplicationIcon(packageName); appIcon.setBounds(0,0,dp(30),dp(30)); b.text=""; b.setCompoundDrawables(appIcon,null,null,null); b.contentDescription="Open Giveaway Tracker"; b.visibility=View.VISIBLE } }
  private fun refresh(){
