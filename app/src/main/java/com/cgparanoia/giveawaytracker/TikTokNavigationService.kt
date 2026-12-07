@@ -5,10 +5,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 
@@ -17,7 +17,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var targetName = ""
     private var step = Step.IDLE
 
-    private enum class Step { IDLE, OPEN_INBOX, OPEN_SEARCH, ENTER_QUERY, SELECT_RESULT }
+    private enum class Step { IDLE, OPEN_INBOX, OPEN_LIVE_SEARCH, ENTER_QUERY, SELECT_RESULT }
 
     private val requestReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -48,15 +48,13 @@ class TikTokNavigationService : AccessibilityService() {
         step = Step.OPEN_INBOX
         toast("Finding $targetName in TikTok LIVE list…")
         // The user opened this Live from the Inbox LIVE creators row.
-        // Back returns to that list; if it does not, we select Inbox below.
         performGlobalAction(GLOBAL_ACTION_BACK)
         handler.postDelayed({ openInbox() }, 850L)
     }
 
     private fun openInbox() {
         if (!isTikTokForeground()) {
-            toast("TikTok isn't in the foreground. Open TikTok and try again.")
-            step = Step.IDLE
+            fail("TikTok isn't in the foreground. Open TikTok and try again.")
             return
         }
         val root = rootInActiveWindow ?: run {
@@ -71,13 +69,16 @@ class TikTokNavigationService : AccessibilityService() {
             clickNodeOrParent(inboxButton)
             handler.postDelayed({ openLiveSearch() }, 900L)
         } else if (inboxNodes.isNotEmpty()) {
-            // A visible Inbox heading means Back already returned to the Inbox page.
             handler.postDelayed({ openLiveSearch() }, 650L)
         } else {
             fail("Couldn't find TikTok's Inbox page")
         }
     }
 
+    /**
+     * Only use a Search control that belongs to the LIVE section's own
+     * accessibility subtree. Do not fall back to TikTok's general Inbox search.
+     */
     private fun openLiveSearch() {
         if (!isTikTokForeground()) {
             fail("TikTok left the foreground")
@@ -87,27 +88,62 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Couldn't read the Inbox")
             return
         }
-        val searchNodes = findNodes(root) { node ->
-            node.isClickable && nodeText(node).contains("search", ignoreCase = true)
+        val liveMarkers = findNodes(root) { node ->
+            val label = nodeText(node)
+            label.equals("LIVE", ignoreCase = true) ||
+                label.contains("LIVE creators", ignoreCase = true) ||
+                label.contains("LIVE accounts", ignoreCase = true)
         }
-        // Prefer a control explicitly associated with LIVE creators. If TikTok
-        // exposes only an unlabeled magnifier, use the first Search control.
-        val search = searchNodes.firstOrNull {
-            nodeText(it).contains("live", ignoreCase = true) ||
-                nodeText(it).contains("creator", ignoreCase = true) ||
-                nodeText(it).contains("following", ignoreCase = true)
-        } ?: searchNodes.firstOrNull()
+        val search = findSearchControlInsideLiveSection(liveMarkers)
         if (search == null || !clickNodeOrParent(search)) {
-            fail("Couldn't find the LIVE-list search control")
+            fail("Couldn't identify the LIVE creators list search button. No general Inbox search was used.")
             return
         }
         step = Step.ENTER_QUERY
         handler.postDelayed({ enterSearchQuery() }, 700L)
     }
 
+    private fun findSearchControlInsideLiveSection(
+        liveMarkers: List<AccessibilityNodeInfo>
+    ): AccessibilityNodeInfo? {
+        for (marker in liveMarkers) {
+            var ancestor: AccessibilityNodeInfo? = marker
+            // Keep the search lookup local to the LIVE label and its nearby row.
+            repeat(4) {
+                val section = ancestor ?: return@repeat
+                val candidates = findNodes(section) { node ->
+                    node.isClickable && isSearchLabel(node)
+                }
+                if (candidates.isNotEmpty()) return candidates.minByOrNull { distance(marker, it) }
+                ancestor = section.parent
+            }
+        }
+        return null
+    }
+
+    private fun isSearchLabel(node: AccessibilityNodeInfo): Boolean {
+        val labels = listOfNotNull(
+            node.text?.toString(),
+            node.contentDescription?.toString(),
+            node.hintText?.toString()
+        ).joinToString(" ").lowercase()
+        return labels == "search" || labels.contains("search live") ||
+            labels.contains("search creators") || labels.contains("search following")
+    }
+
+    private fun distance(first: AccessibilityNodeInfo, second: AccessibilityNodeInfo): Long {
+        val a = Rect()
+        val b = Rect()
+        first.getBoundsInScreen(a)
+        second.getBoundsInScreen(b)
+        val dx = (a.centerX() - b.centerX()).toLong()
+        val dy = (a.centerY() - b.centerY()).toLong()
+        return dx * dx + dy * dy
+    }
+
     private fun enterSearchQuery() {
         val root = rootInActiveWindow ?: run {
-            fail("TikTok search didn't open")
+            fail("TikTok LIVE search didn't open")
             return
         }
         val field = findNodes(root) { node ->
@@ -119,10 +155,11 @@ class TikTokNavigationService : AccessibilityService() {
         }
         field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
+            // targetName is the full stored stream name; never shorten it here.
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetName)
         }
         if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-            fail("TikTok wouldn't accept the channel name")
+            fail("TikTok wouldn't accept the full channel name")
             return
         }
         step = Step.SELECT_RESULT
@@ -144,7 +181,7 @@ class TikTokNavigationService : AccessibilityService() {
             fail("No exact match for $targetName in your LIVE list")
             return
         }
-        // Tap the exact matching result only. Never choose a partial/fuzzy name.
+        // Exact match only: never open a partial or similarly named creator.
         val selected = matches.firstOrNull { clickNodeOrParent(it) }
         if (selected == null) {
             fail("Found $targetName, but couldn't open it")
@@ -154,9 +191,8 @@ class TikTokNavigationService : AccessibilityService() {
         toast("Opening $targetName")
     }
 
-    private fun isTikTokForeground(): Boolean {
-        return rootInActiveWindow?.packageName?.toString() == TIKTOK_PACKAGE
-    }
+    private fun isTikTokForeground(): Boolean =
+        rootInActiveWindow?.packageName?.toString() == TIKTOK_PACKAGE
 
     private fun findNodes(
         root: AccessibilityNodeInfo,
@@ -166,23 +202,20 @@ class TikTokNavigationService : AccessibilityService() {
         fun visit(node: AccessibilityNodeInfo) {
             if (predicate(node)) found.add(node)
             for (index in 0 until node.childCount) {
-                node.getChild(index)?.let { child ->
-                    visit(child)
-                }
+                node.getChild(index)?.let(::visit)
             }
         }
         visit(root)
         return found
     }
 
-    private fun nodeText(node: AccessibilityNodeInfo): String {
-        return sequenceOf(node.text, node.contentDescription, node.hintText)
+    private fun nodeText(node: AccessibilityNodeInfo): String =
+        sequenceOf(node.text, node.contentDescription, node.hintText)
             .filterNotNull()
             .firstOrNull { it.isNotBlank() }
             ?.toString()
             .orEmpty()
             .trim()
-    }
 
     private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
         var current: AccessibilityNodeInfo? = node
