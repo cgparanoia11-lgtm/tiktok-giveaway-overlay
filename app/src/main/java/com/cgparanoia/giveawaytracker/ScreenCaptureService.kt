@@ -90,8 +90,11 @@ class ScreenCaptureService : Service() {
                     val candidate=findStreamerName(result,width,height)
                     val name=stabilizeStreamerName(candidate)
                     val thumbnailKey = normalizeChannelName(name)
+                    val thumbnailAlreadyCached = thumbnailKey.isNotBlank() &&
+                        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+                            .contains("thumbnail_$thumbnailKey")
                     val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank() &&
-                        thumbnailKey != lastThumbnailName)
+                        thumbnailKey != lastThumbnailName && !thumbnailAlreadyCached)
                         createStreamerThumbnail(bitmap, result, candidate, width, height) else null
                     val candidateKey=normalizeChannelName(candidate)
                     val stableKey=normalizeChannelName(name)
