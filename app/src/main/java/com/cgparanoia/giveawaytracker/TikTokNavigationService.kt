@@ -27,6 +27,7 @@ class TikTokNavigationService : AccessibilityService() {
                 toast("No stream name is available")
                 return
             }
+            toast("Navigation request received: $name")
             beginNavigation(name)
         }
     }
@@ -48,7 +49,12 @@ class TikTokNavigationService : AccessibilityService() {
         step = Step.OPEN_INBOX
         toast("Finding $targetName in TikTok LIVE list…")
         // The user opened this Live from the Inbox LIVE creators row.
-        performGlobalAction(GLOBAL_ACTION_BACK)
+        toast("Step 1/5: backing out of the current Live")
+        val backed = performGlobalAction(GLOBAL_ACTION_BACK)
+        if (!backed) {
+            fail("Step 1 failed: Android wouldn't perform Back")
+            return
+        }
         handler.postDelayed({ openInbox() }, 850L)
     }
 
@@ -61,14 +67,20 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Couldn't read TikTok's screen")
             return
         }
+        toast("Step 2/5: TikTok is open; checking for Inbox")
         val inboxNodes = findNodes(root) { node ->
             nodeText(node).equals("Inbox", ignoreCase = true)
         }
         val inboxButton = inboxNodes.firstOrNull { it.isClickable }
         if (inboxButton != null) {
-            clickNodeOrParent(inboxButton)
+            toast("Step 3/5: Inbox control found; opening it")
+            if (!clickNodeOrParent(inboxButton)) {
+                fail("Step 3 failed: found Inbox but couldn't tap it")
+                return
+            }
             handler.postDelayed({ openLiveSearch() }, 900L)
         } else if (inboxNodes.isNotEmpty()) {
+            toast("Step 3/5: Inbox is already selected")
             handler.postDelayed({ openLiveSearch() }, 650L)
         } else {
             fail("Couldn't find TikTok's Inbox page")
@@ -94,11 +106,17 @@ class TikTokNavigationService : AccessibilityService() {
                 label.contains("LIVE creators", ignoreCase = true) ||
                 label.contains("LIVE accounts", ignoreCase = true)
         }
+        toast("Step 4/5: found ${liveMarkers.size} LIVE section label(s)")
         val search = findSearchControlInsideLiveSection(liveMarkers)
-        if (search == null || !clickNodeOrParent(search)) {
-            fail("Couldn't identify the LIVE creators list search button. No general Inbox search was used.")
+        if (search == null) {
+            fail("Step 4 failed: LIVE labels found (${liveMarkers.size}), but no search control was exposed inside that section.")
             return
         }
+        if (!clickNodeOrParent(search)) {
+            fail("Step 4 failed: found the LIVE search control, but couldn't tap it.")
+            return
+        }
+        toast("Step 4/5: LIVE search opened")
         step = Step.ENTER_QUERY
         handler.postDelayed({ enterSearchQuery() }, 700L)
     }
@@ -153,6 +171,7 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Couldn't find the LIVE-list search field")
             return
         }
+        toast("Step 5/5: search field found; entering creator name")
         field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             // targetName is the full stored stream name; never shorten it here.
@@ -162,6 +181,7 @@ class TikTokNavigationService : AccessibilityService() {
             fail("TikTok wouldn't accept the full channel name")
             return
         }
+        toast("Creator name entered; checking for an exact match")
         step = Step.SELECT_RESULT
         handler.postDelayed({ selectExactResult() }, 1100L)
     }
