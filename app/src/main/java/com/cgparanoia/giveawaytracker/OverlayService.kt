@@ -47,11 +47,15 @@ class OverlayService : Service() {
   override fun onReceive(context:Context?, intent:Intent?) {
    val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
    val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
-   if(seconds>0) {
-    val label=detectedName.ifBlank { "TikTok Live" }.trim()
-    // Keep one live countdown per channel. Returning to a channel updates its
-    // existing row instead of creating another copy or overwriting another channel.
-    val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
+   // Never route a timer to a different channel through fuzzy name matching.
+   // If OCR has not identified a channel, skip this update rather than risk
+   // assigning one stream's countdown to another stream.
+   if(seconds>0 && detectedName.isNotBlank()) {
+    val label=detectedName
+    val key=label.lowercase().filter { it.isLetterOrDigit() }
+    val existing=active.firstOrNull {
+     it.name.lowercase().filter { ch -> ch.isLetterOrDigit() } == key
+    }
     if(existing!=null) {
      existing.millis=seconds*1000L
     } else {
