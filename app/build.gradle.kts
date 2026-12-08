@@ -15,8 +15,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 37: update the About dialog tagline.
-        versionCode = 37
+        // Build 38: move stream thumbnails and names 4dp left.
+        versionCode = 38
         versionName = "1.1"
     }
 
