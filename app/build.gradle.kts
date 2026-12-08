@@ -11,8 +11,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 27: fix alert sound toggles and refine settings navigation buttons.
-        versionCode = 27
+        // Build 28: add optional Smart Conflict Resolution and suggestion colors.
+        versionCode = 28
         versionName = "1.1"
     }
 
