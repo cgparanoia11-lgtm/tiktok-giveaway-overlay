@@ -523,15 +523,24 @@ class OverlayService : Service() {
       .setTitle("Close Givvy Goblin?")
       .setMessage("This will close the tracker and stop its countdowns. You can start it again from the app.")
       .setNegativeButton("Cancel",null)
-      .setPositiveButton("Close tracker") { _,_ -> stopSelf() }
+      .setPositiveButton("Close tracker",null)
       .create()
      confirmDialog.window?.setType(
       if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
       else WindowManager.LayoutParams.TYPE_PHONE
      )
      confirmDialog.setOnShowListener {
-      confirmDialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.WHITE)
-      confirmDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(0xFFFF5252.toInt())
+      confirmDialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.apply {
+       setTextColor(Color.WHITE)
+       setOnClickListener { confirmDialog.dismiss() }
+      }
+      confirmDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+       setTextColor(0xFFFF5252.toInt())
+       setOnClickListener {
+        confirmDialog.dismiss()
+        stopSelf()
+       }
+      }
      }
      confirmDialog.show()
     }
