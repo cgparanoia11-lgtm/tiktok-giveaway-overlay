@@ -258,7 +258,13 @@ class ScreenCaptureService : Service() {
         val proposed=winner.first { key(it)==winnerKey }
 
         if(stableName.isBlank()) {
-            if(winner.size>=2 || recentNames.size>=4) {
+            // Do not promote a one-off screen-text fragment just because several
+            // scans have occurred. Require the exact normalized candidate to be
+            // independently read in at least three frames before accepting a
+            // first channel name. Near-match clustering remains useful after a
+            // channel has already been established.
+            val exactReadCount=spellingCounts[winnerKey] ?: 0
+            if(exactReadCount>=3) {
                 stableName=proposed
                 pendingNameKey=""
                 pendingNameCount=0
