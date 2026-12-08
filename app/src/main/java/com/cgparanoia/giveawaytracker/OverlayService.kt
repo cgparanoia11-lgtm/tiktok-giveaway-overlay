@@ -230,7 +230,7 @@ class OverlayService : Service() {
      Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
     }
     else -> {
-     tone.startTone(ToneGenerator.TONE_PROP_BEEP2,duration)
+     tone.startTone(ToneGenerator.TONE_PROP_BEEP,duration)
      Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
     }
    }
@@ -337,11 +337,28 @@ class OverlayService : Service() {
   root.addView(tabs)
   root.addView(scroll,LinearLayout.LayoutParams(-1,dp(430)))
   lateinit var renderTab:(String)->Unit
-  val tabButtons=mutableMapOf<String,Button>()
+  fun solidButton(label:String, selected:Boolean=false, onClick:()->Unit):TextView {
+   return TextView(this).apply {
+    text=label
+    textSize=12f
+    setTextColor(Color.WHITE)
+    gravity=Gravity.CENTER
+    setPadding(dp(5),dp(8),dp(5),dp(8))
+    background=rounded(if(selected)0xFF596579.toInt() else 0xFF343A43.toInt(),255)
+    isClickable=true
+    isFocusable=true
+    setOnClickListener { onClick() }
+   }
+  }
+  val tabButtons=mutableMapOf<String,TextView>()
+  tabs.setPadding(dp(3),dp(5),dp(3),dp(5))
   listOf("Goblin Alerts","Ignore List","Timer Options","Adjustments").forEach { label ->
-   val button=Button(this).apply { text=label; textSize=10f; isAllCaps=false }
-   button.setOnClickListener { renderTab(label) }
-   tabs.addView(button,LinearLayout.LayoutParams(0,dp(48),1f))
+   val button=solidButton(label) { renderTab(label) }
+   val params=LinearLayout.LayoutParams(0,dp(44),1f).apply {
+    leftMargin=dp(3)
+    rightMargin=dp(3)
+   }
+   tabs.addView(button,params)
    tabButtons[label]=button
   }
   fun heading(value:String) { body.addView(TextView(this).apply { text=value; textSize=17f; setTextColor(Color.WHITE); setPadding(0,dp(10),0,dp(4)) }) }
@@ -386,7 +403,11 @@ class OverlayService : Service() {
   }
   renderTab = { selected ->
    body.removeAllViews()
-   tabButtons.forEach { (name,button) -> button.alpha=if(name==selected)1f else 0.65f }
+   tabButtons.forEach { (name,button) ->
+    val isSelected=name==selected
+    button.background=rounded(if(isSelected)0xFF596579.toInt() else 0xFF343A43.toInt(),255)
+    button.alpha=if(isSelected)1f else 0.82f
+   }
    when(selected) {
     "Goblin Alerts" -> {
      heading("Main Alert")
@@ -413,7 +434,11 @@ class OverlayService : Service() {
      body.addView(styleGroup)
      slider("Main alert vibration length","main_vibration_duration_ms",100,1500,300,"")
      slider("Main alert sound volume","main_sound_volume",0,100,80,"%")
-     body.addView(Button(this).apply { text="Test Main"; tag="testButtonBlackText"; setTextColor(Color.BLACK); setOnClickListener { playMainAlertSound(); if(settings.getBoolean("alert_vibration_enabled",true)) vibrateMainAlert(); Toast.makeText(this@OverlayService,"Testing main alert",Toast.LENGTH_SHORT).show() } })
+     body.addView(solidButton("Test Main") {
+      if(settings.getBoolean("alert_sound_enabled",true)) playMainAlertSound()
+      if(settings.getBoolean("alert_vibration_enabled",true)) vibrateMainAlert()
+      Toast.makeText(this@OverlayService,"Testing main alert",Toast.LENGTH_SHORT).show()
+     },LinearLayout.LayoutParams(-1,dp(44)).apply { topMargin=dp(6) })
      heading("Critical Alert")
      toggle("Enable critical timer alert","critical_timer_enabled",false)
      val criticalGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
@@ -438,7 +463,11 @@ class OverlayService : Service() {
      body.addView(criticalStyleGroup)
      slider("Critical alert vibration length","critical_vibration_duration_ms",100,1500,500,"")
      slider("Critical alert sound volume","critical_sound_volume",0,100,90,"%")
-     body.addView(Button(this).apply { text="Test Critical"; tag="testButtonBlackText"; setTextColor(Color.BLACK); setOnClickListener { playCriticalAlertSound(); if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert(); Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show() } })
+     body.addView(solidButton("Test Critical") {
+      if(settings.getBoolean("critical_sound_enabled",true)) playCriticalAlertSound()
+      if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert()
+      Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show()
+     },LinearLayout.LayoutParams(-1,dp(44)).apply { topMargin=dp(6) })
      toggle("Mute all alerts","alerts_muted",false)
      description("45-second cooldown · no delayed alerts")
     }
