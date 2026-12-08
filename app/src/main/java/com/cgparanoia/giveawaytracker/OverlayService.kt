@@ -26,6 +26,7 @@ class OverlayService : Service() {
  private var panelParams:WindowManager.LayoutParams?=null
  private var bubbleParams:WindowManager.LayoutParams?=null
  private var expanded=false
+ private var settingsDialog:AlertDialog?=null
  private var opacity=210
  private var panelWidth=300
  private var panelHeight=420
@@ -490,6 +491,8 @@ class OverlayService : Service() {
   }
   applyOptionTextColor(root)
   val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin").setView(root).setNegativeButton("Done",null).setPositiveButton("Close tracker",null).create()
+  settingsDialog=dialog
+  dialog.setOnDismissListener { if(settingsDialog===dialog) settingsDialog=null }
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.setOnShowListener {
    val window=dialog.window
@@ -538,6 +541,8 @@ class OverlayService : Service() {
        setTextColor(0xFFFF5252.toInt())
        setOnClickListener {
         confirmDialog.dismiss()
+        // Close the parent Settings window as well as the confirmation dialog.
+        settingsDialog?.dismiss()
         stopSelf()
        }
       }
@@ -660,6 +665,6 @@ class OverlayService : Service() {
   }
   override fun onFinish(){}
  }.start()}
- override fun onDestroy(){ticker?.cancel();try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
