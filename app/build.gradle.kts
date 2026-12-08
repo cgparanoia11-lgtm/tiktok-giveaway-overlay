@@ -11,8 +11,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 30: fix settings tab clipping, compact test buttons, and center settings header.
-        versionCode = 30
+        // Build 31: live auto-saved adjustments, defaults reset, and dynamic app info tab.
+        versionCode = 31
         versionName = "1.1"
     }
 
