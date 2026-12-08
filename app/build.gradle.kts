@@ -11,8 +11,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 22: stabilize countdowns and refine tracker controls.
-        versionCode = 22
+        // Build 23: fix close confirmation dialog window type.
+        versionCode = 23
         versionName = "1.1"
     }
 
