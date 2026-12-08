@@ -506,7 +506,10 @@ class OverlayService : Service() {
       if(settings.getBoolean("critical_sound_enabled",true)) playCriticalAlertSound()
       if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert()
       Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show()
-     },LinearLayout.LayoutParams(-1,dp(44)).apply { topMargin=dp(6) })
+     },LinearLayout.LayoutParams(dp(150),dp(44)).apply {
+      gravity=Gravity.CENTER_HORIZONTAL
+      topMargin=dp(6)
+     })
      toggle("Mute all alerts","alerts_muted",false)
      description("45-second cooldown · no delayed alerts")
     }
