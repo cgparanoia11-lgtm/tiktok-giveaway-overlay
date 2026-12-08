@@ -15,8 +15,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 38: move stream thumbnails and names 4dp left.
-        versionCode = 38
+        // Build 39: swap highlight colors and bold timer status colors.
+        versionCode = 39
         versionName = "1.1"
     }
 
