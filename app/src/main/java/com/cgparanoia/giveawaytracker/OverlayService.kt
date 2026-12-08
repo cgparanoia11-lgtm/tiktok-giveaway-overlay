@@ -496,6 +496,30 @@ class OverlayService : Service() {
      }
      body.addView(colorGroup)
      description("Every timer with at least one other timer inside this threshold is highlighted. When that is no longer true, its countdown returns to white.")
+     heading("Smart Conflict Resolution")
+     description("When more than 2 timer-pair conflicts exist, recommend the smallest group of streams to remove. Other conflicting timers keep their normal threshold color.")
+     toggle("Enable Smart Conflict Resolution","smart_conflict_resolution_enabled",true)
+     heading("Suggested removal color")
+     val suggestionColorGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
+     val selectedSuggestionColor=settings.getInt("smart_conflict_suggestion_color",0).coerceIn(0,2)
+     listOf("● Yellow","● Orange","● Blue").forEachIndexed { index,label ->
+      val option=RadioButton(this).apply {
+       text=label
+       tag="alertWhiteText"
+       setTextColor(Color.WHITE)
+       id=View.generateViewId()
+       isChecked=index==selectedSuggestionColor
+      }
+      suggestionColorGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked ->
+       if(checked) {
+        settings.edit().putInt("smart_conflict_suggestion_color",index).apply()
+        refresh()
+       }
+      }
+     }
+     body.addView(suggestionColorGroup)
+     description("Suggested streams appear in your selected color and bold text. All remaining conflicts retain the regular highlight color until resolved.")
     }
     "Ignore List" -> {
      heading("Ignored Streams")
@@ -662,6 +686,29 @@ class OverlayService : Service() {
    2 -> 0xFF00C853.toInt()
    else -> 0xFFFF5252.toInt()
   }
+  val suggestionColor=when(settings.getInt("smart_conflict_suggestion_color",0).coerceIn(0,2)) {
+   1 -> 0xFFFF9800.toInt()
+   2 -> 0xFF40C4FF.toInt()
+   else -> 0xFFFFD740.toInt()
+  }
+  // Count pairwise conflicts, then activate suggestions only above two conflicts.
+  // For equal-width time windows, greedily keeping the earliest non-conflicting
+  // timers gives a maximum independent set; its complement is a minimum removal set.
+  var conflictCount=0
+  for(i in active.indices) {
+   for(j in (i+1) until active.size) {
+    if(kotlin.math.abs(active[i].millis-active[j].millis)<=competingThresholdMs) conflictCount++
+   }
+  }
+  val keptForResolution=mutableListOf<Entry>()
+  active.sortedWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() }).forEach { candidate ->
+   if(keptForResolution.none { kept -> kotlin.math.abs(candidate.millis-kept.millis)<=competingThresholdMs }) {
+    keptForResolution.add(candidate)
+   }
+  }
+  val suggestedRemovals=if(settings.getBoolean("smart_conflict_resolution_enabled",true) && conflictCount>2) {
+   active.filter { candidate -> keptForResolution.none { kept -> kept===candidate } }
+  } else emptyList()
   // Soonest giveaway first; each channel gets its own fixed row.
   active.sortedBy { it.millis }.forEach { entry ->
    val line=LinearLayout(this).apply {
@@ -693,7 +740,13 @@ class OverlayService : Service() {
     text=fmt(entry.millis)
     textSize=overlayTextSize+1f
     val hasCompetitor=active.any { other -> other !== entry && kotlin.math.abs(entry.millis-other.millis)<=competingThresholdMs }
-    setTextColor(if(hasCompetitor)competingColor else Color.WHITE)
+    val suggestedForRemoval=suggestedRemovals.any { it===entry }
+    setTextColor(when {
+     suggestedForRemoval -> suggestionColor
+     hasCompetitor -> competingColor
+     else -> Color.WHITE
+    })
+    setTypeface(null,if(suggestedForRemoval)android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
     gravity=Gravity.END or Gravity.CENTER_VERTICAL
    },LinearLayout.LayoutParams(dp(54),WindowManager.LayoutParams.WRAP_CONTENT))
    line.addView(TextView(this).apply {
