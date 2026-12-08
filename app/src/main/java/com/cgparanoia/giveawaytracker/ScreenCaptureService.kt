@@ -174,7 +174,9 @@ class ScreenCaptureService : Service() {
     // names such as poketok and pokewheel must remain distinct.
     private fun namesLikelySameChannel(first:String,second:String):Boolean {
         if(first==second)return true
-        if(first.length<7 || second.length<7)return false
+        // Short creator names still need OCR tolerance; the one-edit limit below
+        // keeps unrelated names such as PokeTower and PokeTok separate.
+        if(first.length<5 || second.length<5)return false
         if(kotlin.math.abs(first.length-second.length)>1)return false
         var previous=IntArray(second.length+1){it}
         for(i in first.indices) {
@@ -214,10 +216,18 @@ class ScreenCaptureService : Service() {
         }
         val winner=clusters.sortedWith(
             compareByDescending<MutableList<String>> { it.size }
-                .thenByDescending { cluster -> cluster.maxOfOrNull { key(it).length } ?: 0 }
+                .thenByDescending { cluster ->
+                    cluster.groupingBy { key(it) }.eachCount().values.maxOrNull() ?: 0
+                }
         ).firstOrNull() ?: return stableName
-        val proposed=winner.maxByOrNull { key(it).length }.orEmpty()
-        val winnerKey=key(proposed)
+        // Choose the most frequently read spelling. On a tie, prefer the
+        // shorter spelling so a one-character OCR prefix cannot become canonical.
+        val spellingCounts=winner.groupingBy { key(it) }.eachCount()
+        val winnerKey=spellingCounts.entries.sortedWith(
+            compareByDescending<Map.Entry<String,Int>> { it.value }
+                .thenBy { it.key.length }
+        ).first().key
+        val proposed=winner.first { key(it)==winnerKey }
 
         if(stableName.isBlank()) {
             if(winner.size>=2 || recentNames.size>=4) {
@@ -228,7 +238,7 @@ class ScreenCaptureService : Service() {
         } else {
             val currentKey=key(stableName)
             if(namesLikelySameChannel(winnerKey,currentKey)) {
-                if(proposed.length>stableName.length) stableName=proposed
+                stableName=proposed
                 pendingNameKey=""
                 pendingNameCount=0
             } else {
@@ -292,7 +302,11 @@ class ScreenCaptureService : Service() {
                 if(b.width()>width*0.55f || b.height()>height*0.10f) return@mapNotNull null
 
                 val raw=line.text.trim().replace(Regex("""\s+""")," ")
+                // TikTok/OCR can pick up a separate stray initial just before
+                // the actual handle (for example "R goated"). Drop only an
+                // isolated one-letter leading token; preserve normal usernames.
                 val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
+                    .replace(Regex("""^[A-Za-z]\s+(?=[A-Za-z0-9]{4,})"""),"").trim()
                 val compact=value.filter { it.isLetterOrDigit() }
                 if(value.length !in 4..32 || compact.length<4) return@mapNotNull null
                 if(value.contains(Regex("""\d{1,2}[:：]\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
@@ -335,9 +349,10 @@ class ScreenCaptureService : Service() {
         val side = maxOf(lineHeight * 2.4f, 40f * density)
             .toInt().coerceIn((40f * density).toInt(), (72f * density).toInt())
         val gap = (6f * density).toInt()
-        val left = bounds.left - side - gap
+        val offset = (2f * density).toInt()
+        val left = bounds.left - side - gap + offset
         val avatarCenterY = bounds.centerY() + lineHeight * 0.45f
-        val top = (avatarCenterY - side / 2f).toInt()
+        val top = (avatarCenterY - side / 2f).toInt() + offset
         if (left < 0 || top < 0 || left + side > screen.width || top + side > screen.height) return null
         val crop = Bitmap.createBitmap(screen, left, top, side, side)
         val output = java.io.ByteArrayOutputStream()
