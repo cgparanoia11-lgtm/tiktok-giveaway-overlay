@@ -546,7 +546,7 @@ class OverlayService : Service() {
       val line=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
       val displayName=settings.getString("ignored_display_"+key,key) ?: key
       line.addView(TextView(this).apply { text=displayName; setTextColor(Color.WHITE) },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
-      line.addView(Button(this).apply { text="Remove"; setOnClickListener { ignoredNames.remove(key); settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).remove("ignored_display_"+key).apply(); renderTab("Ignore List") } })
+      line.addView(solidButton("Remove") { ignoredNames.remove(key); settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).remove("ignored_display_"+key).apply(); renderTab("Ignore List") })
       body.addView(line)
      }
     }
@@ -557,9 +557,8 @@ class OverlayService : Service() {
      slider("Overlay window height","panel_height",180,660,panelHeight," dp")
      heading("Appearance")
      slider("Panel opacity","opacity",70,255,opacity,"")
-     body.addView(Button(this).apply {
-      text="Apply adjustments"
-      setOnClickListener {
+     body.addView(solidButton("Apply adjustments") {
+
        overlayTextSize=settings.getInt("text_size",overlayTextSize.toInt()).coerceIn(10,24).toFloat()
        panelWidth=settings.getInt("panel_width",panelWidth).coerceIn(160,440)
        panelHeight=settings.getInt("panel_height",panelHeight).coerceIn(180,660)
@@ -569,7 +568,6 @@ class OverlayService : Service() {
        panelParams?.let { params -> params.width=dp(panelWidth); params.height=dp(panelHeight); try{panel?.let{wm.updateViewLayout(it,params)}}catch(_:Exception){} }
        refresh()
        Toast.makeText(this@OverlayService,"Adjustments applied",Toast.LENGTH_SHORT).show()
-      }
      })
     }
    }
