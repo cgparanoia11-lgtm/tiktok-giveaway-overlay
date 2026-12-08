@@ -15,8 +15,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 33: reject unconfirmed first-read OCR names; retains Build 32 features.
-        versionCode = 33
+        // Build 34: require 3-way conflict blocks for suggestions; retains Build 33 OCR validation.
+        versionCode = 34
         versionName = "1.1"
     }
 
