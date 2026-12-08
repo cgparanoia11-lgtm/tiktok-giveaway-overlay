@@ -52,7 +52,13 @@ class OverlayService : Service() {
  }
  private var ticker:CountDownTimer?=null
  private var lastAlertAt=0L
- private val alertCooldownMs=30_000L
+ private val alertCooldownMs=45_000L
+ private fun canFireAlertNow():Boolean {
+  val now=SystemClock.elapsedRealtime()
+  if(lastAlertAt!=0L && now-lastAlertAt<alertCooldownMs)return false
+  lastAlertAt=now
+  return true
+ }
  data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var lastObservedMillis:Long=millis)
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun loadThumbnail(key:String):Bitmap? {
@@ -133,9 +139,7 @@ class OverlayService : Service() {
   val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
   if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled))return
-  val now=SystemClock.elapsedRealtime()
-  if(lastAlertAt!=0L && now-lastAlertAt<alertCooldownMs)return
-  lastAlertAt=now
+  if(!canFireAlertNow())return
   if(soundEnabled) playMainAlertSound()
   if(vibrationEnabled) vibrateMainAlert()
  }
@@ -146,6 +150,9 @@ class OverlayService : Service() {
   if(!crossed)return
   entry.criticalAlertFired=true
   if(settings.getBoolean("alerts_muted",false))return
+  if(!settings.getBoolean("critical_sound_enabled",true) &&
+     !settings.getBoolean("critical_vibration_enabled",true))return
+  if(!canFireAlertNow())return
   playCriticalAlert()
  }
  private fun playMainAlertSound() {
@@ -219,26 +226,9 @@ class OverlayService : Service() {
   if(vibrationEnabled) vibrateCriticalAlert()
  }
  private fun namesReferToSameChannel(first:String,second:String):Boolean {
-  val a=first.lowercase().filter { it.isLetterOrDigit() }
-  val b=second.lowercase().filter { it.isLetterOrDigit() }
-  if(a==b)return true
-  // Merge only a one-character OCR slip on longer names. Avoid prefix-based
-  // matching, which can accidentally merge different creators.
-  if(a.length<7 || b.length<7 || kotlin.math.abs(a.length-b.length)>1)return false
-  var previous=IntArray(b.length+1){it}
-  for(i in a.indices) {
-   val current=IntArray(b.length+1)
-   current[0]=i+1
-   var rowMin=current[0]
-   for(j in b.indices) {
-    val cost=if(a[i]==b[j])0 else 1
-    current[j+1]=minOf(current[j]+1,previous[j+1]+1,previous[j]+cost)
-    rowMin=minOf(rowMin,current[j+1])
-   }
-   if(rowMin>1)return false
-   previous=current
-  }
-  return previous[b.length]<=1
+  // Distinct creator names must always have independent rows. OCR name
+  // stabilization happens upstream; the overlay never fuzzy-merges channels.
+  return normalizedName(first)==normalizedName(second)
  }
 
  override fun onCreate(){ super.onCreate(); loadSettings(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
@@ -301,7 +291,10 @@ class OverlayService : Service() {
  }
  private fun showSettings(){
   val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(4)); setBackgroundColor(0xFF202432.toInt()) }
-  val tabs=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
+  val tabs=LinearLayout(this).apply {
+   orientation=LinearLayout.HORIZONTAL
+   setBackgroundColor(0xFF151923.toInt())
+  }
   val body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(6),dp(10),dp(6),dp(6)); setBackgroundColor(0xFF202432.toInt()) }
   val scroll=ScrollView(this).apply { setBackgroundColor(0xFF202432.toInt()); addView(body) }
   root.addView(tabs)
@@ -410,7 +403,7 @@ class OverlayService : Service() {
      slider("Critical alert sound volume","critical_sound_volume",0,100,90,"%")
      body.addView(Button(this).apply { text="Test Critical"; setOnClickListener { playCriticalAlertSound(); if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert(); Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show() } })
      toggle("Mute all alerts","alerts_muted",false)
-     description("30-second cooldown · no delayed alerts")
+     description("45-second cooldown · no delayed alerts")
     }
     "Ignore List" -> {
      heading("Ignored Streams")
@@ -450,8 +443,19 @@ class OverlayService : Service() {
    }
   }
   renderTab("Goblin Alerts")
+  fun applyOptionTextColor(view:View) {
+   if(view is TextView)view.setTextColor(Color.WHITE)
+   if(view is ViewGroup) for(index in 0 until view.childCount) applyOptionTextColor(view.getChildAt(index))
+  }
+  applyOptionTextColor(root)
   val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin v1.1 Settings").setView(root).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+  dialog.setOnShowListener {
+   val decor=dialog.window?.decorView
+   val buttonPanelId=resources.getIdentifier("buttonPanel","id","android")
+   decor?.findViewById<View>(buttonPanelId)?.setBackgroundColor(0xFF151923.toInt())
+   decor?.let { applyOptionTextColor(it) }
+  }
   dialog.show()
  }
  private fun showIgnoreConfirmation(name:String) {
