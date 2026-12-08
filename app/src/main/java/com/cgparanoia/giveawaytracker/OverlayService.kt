@@ -62,7 +62,7 @@ class OverlayService : Service() {
   lastAlertAt=now
   return true
  }
- data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var lastObservedMillis:Long=millis)
+ data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var deadlineElapsedRealtime:Long=SystemClock.elapsedRealtime()+millis)
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun loadThumbnail(key:String):Bitmap? {
   return try {
@@ -104,8 +104,8 @@ class OverlayService : Service() {
    }
    val existing=active.firstOrNull { namesReferToSameChannel(it.name,name) }
    if(existing!=null) {
-    existing.millis=seconds*1000L
-    existing.lastObservedMillis=existing.millis
+    // Keep the first accepted countdown as the source of truth. Repeated OCR
+    // frames must not reset or jump the timer.
    } else {
     val key=normalizedName(name)
     if(key in ignoredNames) {
@@ -143,15 +143,9 @@ class OverlayService : Service() {
     val label=detectedName
     val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
     if(existing!=null) {
-     // OCR may refresh the overlay's countdown, but alerts are evaluated
-     // against the overlay value before and after this update.
-     val previousMillis=existing.millis
-     val newMillis=seconds*1000L
-     existing.millis=newMillis
-     existing.lastObservedMillis=newMillis
+     // The first accepted scan owns this giveaway's countdown. Ignore later OCR
+     // timer readings so recognition jitter cannot reset or change it.
      if(thumbnail!=null)existing.thumbnail=thumbnail
-     maybeFireAlert(existing,previousMillis,newMillis,false)
-     maybeFireCriticalAlert(existing,previousMillis,newMillis,false)
     } else {
      val newEntry=Entry(label,seconds*1000L,thumbnail=thumbnail ?: loadThumbnail(nameKey))
      active.add(newEntry)
@@ -418,7 +412,7 @@ class OverlayService : Service() {
      body.addView(styleGroup)
      slider("Main alert vibration length","main_vibration_duration_ms",100,1500,300,"")
      slider("Main alert sound volume","main_sound_volume",0,100,80,"%")
-     body.addView(Button(this).apply { text="Test Main"; tag="alertWhiteText"; setTextColor(Color.WHITE); setOnClickListener { playMainAlertSound(); if(settings.getBoolean("alert_vibration_enabled",true)) vibrateMainAlert(); Toast.makeText(this@OverlayService,"Testing main alert",Toast.LENGTH_SHORT).show() } })
+     body.addView(Button(this).apply { text="Test Main"; tag="testButtonBlackText"; setTextColor(Color.BLACK); setOnClickListener { playMainAlertSound(); if(settings.getBoolean("alert_vibration_enabled",true)) vibrateMainAlert(); Toast.makeText(this@OverlayService,"Testing main alert",Toast.LENGTH_SHORT).show() } })
      heading("Critical Alert")
      toggle("Enable critical timer alert","critical_timer_enabled",false)
      val criticalGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
@@ -443,7 +437,7 @@ class OverlayService : Service() {
      body.addView(criticalStyleGroup)
      slider("Critical alert vibration length","critical_vibration_duration_ms",100,1500,500,"")
      slider("Critical alert sound volume","critical_sound_volume",0,100,90,"%")
-     body.addView(Button(this).apply { text="Test Critical"; tag="alertWhiteText"; setTextColor(Color.WHITE); setOnClickListener { playCriticalAlertSound(); if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert(); Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show() } })
+     body.addView(Button(this).apply { text="Test Critical"; tag="testButtonBlackText"; setTextColor(Color.BLACK); setOnClickListener { playCriticalAlertSound(); if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert(); Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show() } })
      toggle("Mute all alerts","alerts_muted",false)
      description("45-second cooldown · no delayed alerts")
     }
@@ -489,13 +483,13 @@ class OverlayService : Service() {
    // Preserve black text on ordinary buttons and choices; alert controls are white.
    if(view is TextView) {
     if(view.tag=="alertWhiteText") view.setTextColor(Color.WHITE)
-    else if(view is Button || view is CompoundButton) view.setTextColor(Color.BLACK)
+    else if(view.tag=="testButtonBlackText" || view is Button || view is CompoundButton) view.setTextColor(Color.BLACK)
     else view.setTextColor(Color.WHITE)
    }
    if(view is ViewGroup) for(index in 0 until view.childCount) applyOptionTextColor(view.getChildAt(index))
   }
   applyOptionTextColor(root)
-  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin").setView(root).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
+  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin").setView(root).setNegativeButton("Done",null).setPositiveButton("Close tracker",null).create()
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.setOnShowListener {
    val window=dialog.window
@@ -520,7 +514,17 @@ class OverlayService : Service() {
    // The settings title is the green Givvy Goblin brand heading.
    decor?.findViewById<TextView>(titleId)?.setTextColor(0xFF4CAF50.toInt())
    dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.WHITE)
-   dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.WHITE)
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+    setTextColor(0xFFFF5252.toInt())
+    setOnClickListener {
+     AlertDialog.Builder(this@OverlayService)
+      .setTitle("Close Givvy Goblin?")
+      .setMessage("This will close the tracker and stop its countdowns. You can start it again from the app.")
+      .setNegativeButton("Cancel",null)
+      .setPositiveButton("Close tracker") { _,_ -> stopSelf() }
+      .show()
+    }
+   }
   }
   dialog.show()
  }
@@ -562,6 +566,10 @@ class OverlayService : Service() {
  }
  private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false; bubble?.let { b -> val appIcon=packageManager.getApplicationIcon(packageName); appIcon.setBounds(0,0,dp(30),dp(30)); b.text=""; b.setCompoundDrawables(appIcon,null,null,null); b.contentDescription="Open Givvy Goblin"; b.visibility=View.VISIBLE } }
  private fun refresh(){
+  // Derive remaining time from a monotonic deadline so the display stays
+  // accurate through minimization, UI pauses, and delayed ticker callbacks.
+  val now=SystemClock.elapsedRealtime()
+  active.forEach { it.millis=(it.deadlineElapsedRealtime-now).coerceAtLeast(0L) }
   val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return
   rows.removeAllViews()
   // Soonest giveaway first; each channel gets its own fixed row.
@@ -618,9 +626,10 @@ class OverlayService : Service() {
   override fun onTick(m:Long){
    // This ticker owns the visible overlay countdown. Alert checks run here,
    // so they continue even when the panel is collapsed/minimized.
+   val now=SystemClock.elapsedRealtime()
    active.forEach { entry ->
     val previousMillis=entry.millis
-    val nextMillis=(previousMillis-1000L).coerceAtLeast(0L)
+    val nextMillis=(entry.deadlineElapsedRealtime-now).coerceAtLeast(0L)
     entry.millis=nextMillis
     maybeFireAlert(entry,previousMillis,nextMillis,false)
     maybeFireCriticalAlert(entry,previousMillis,nextMillis,false)
