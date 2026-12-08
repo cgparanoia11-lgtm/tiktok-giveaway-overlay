@@ -55,6 +55,14 @@ class OverlayService : Service() {
   settings.getStringSet("ignored_streams", emptySet())?.toMutableSet() ?: mutableSetOf()
  }
  private var ticker:CountDownTimer?=null
+ private val manualAddHandler=Handler(Looper.getMainLooper())
+ private var manualAddPending=false
+ private val manualAddTimeout=Runnable {
+  if(manualAddPending) {
+   manualAddPending=false
+   Toast.makeText(this,"Manual add timed out. Make sure automatic timer detection is running.",Toast.LENGTH_LONG).show()
+  }
+ }
  private var lastAlertAt=0L
  private val alertCooldownMs=45_000L
  private fun canFireAlertNow():Boolean {
@@ -97,10 +105,12 @@ class OverlayService : Service() {
 
  private val manualAddReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
+   manualAddPending=false
+   manualAddHandler.removeCallbacks(manualAddTimeout)
    val name=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
    val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
    if(name.isBlank() || seconds<=0) {
-    Toast.makeText(this@OverlayService,"Couldn't read the current channel and giveaway timer. Try again in a moment.",Toast.LENGTH_SHORT).show()
+    Toast.makeText(this@OverlayService,"Couldn't confirm this channel and giveaway timer. Keep the Live visible and try again.",Toast.LENGTH_LONG).show()
     return
    }
    val existing=active.firstOrNull { namesReferToSameChannel(it.name,name) }
@@ -316,7 +326,11 @@ class OverlayService : Service() {
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),0,dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(0,0,0,dp(3)) }
   val addCurrent=TextView(this).apply { text="+"; textSize=25f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(9),0,dp(9),0); contentDescription="Manually add current channel"; setOnClickListener {
+   if(manualAddPending)return@setOnClickListener
+   manualAddPending=true
    Toast.makeText(this@OverlayService,"Checking current channel…",Toast.LENGTH_SHORT).show()
+   manualAddHandler.removeCallbacks(manualAddTimeout)
+   manualAddHandler.postDelayed(manualAddTimeout,3500L)
    sendBroadcast(Intent(ScreenCaptureService.ACTION_MANUAL_ADD_REQUEST).setPackage(packageName))
   } }
   val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
@@ -344,6 +358,8 @@ class OverlayService : Service() {
     setTextColor(Color.WHITE)
     gravity=Gravity.CENTER
     setPadding(dp(5),dp(8),dp(5),dp(8))
+    minHeight=dp(54)
+    includeFontPadding=true
     background=rounded(if(selected)0xFF596579.toInt() else 0xFF343A43.toInt(),255)
     isClickable=true
     isFocusable=true
