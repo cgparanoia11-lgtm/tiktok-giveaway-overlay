@@ -11,7 +11,7 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
+        versionCode = 17
         versionName = "1.1"
     }
 
