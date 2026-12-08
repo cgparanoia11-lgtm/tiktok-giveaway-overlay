@@ -517,12 +517,23 @@ class OverlayService : Service() {
    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
     setTextColor(0xFFFF5252.toInt())
     setOnClickListener {
-     AlertDialog.Builder(this@OverlayService)
+     // Overlay-service dialogs must use the application-overlay window type.
+     // Build and configure the window before show() adds it to WindowManager.
+     val confirmDialog=AlertDialog.Builder(this@OverlayService)
       .setTitle("Close Givvy Goblin?")
       .setMessage("This will close the tracker and stop its countdowns. You can start it again from the app.")
       .setNegativeButton("Cancel",null)
       .setPositiveButton("Close tracker") { _,_ -> stopSelf() }
-      .show()
+      .create()
+     confirmDialog.window?.setType(
+      if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+      else WindowManager.LayoutParams.TYPE_PHONE
+     )
+     confirmDialog.setOnShowListener {
+      confirmDialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.WHITE)
+      confirmDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(0xFFFF5252.toInt())
+     }
+     confirmDialog.show()
     }
    }
   }
