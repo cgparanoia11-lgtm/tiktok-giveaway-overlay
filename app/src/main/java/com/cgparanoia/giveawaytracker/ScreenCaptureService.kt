@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -49,6 +51,24 @@ class ScreenCaptureService : Service() {
     // Hold a newly detected streamer until its own countdown is readable.
     private var pendingEntryName = ""
     private var pendingEntrySince = 0L
+    private val manualAddReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val now = SystemClock.elapsedRealtime()
+            val seconds = if (lastClearTimerAt != 0L && now - lastClearTimerAt in 0L..10000L)
+                estimateOccludedTimer(now) ?: -1 else -1
+            val response = Intent(ACTION_MANUAL_ADD_RESULT).setPackage(packageName)
+                .putExtra(EXTRA_STREAMER, stableName)
+                .putExtra(EXTRA_SECONDS, seconds)
+            sendBroadcast(response)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter(ACTION_MANUAL_ADD_REQUEST)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(manualAddReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(manualAddReceiver, filter)
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
@@ -368,10 +388,12 @@ class ScreenCaptureService : Service() {
         val manager=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(NotificationChannel(CHANNEL_ID,"Giveaway auto-detection",NotificationManager.IMPORTANCE_LOW))
     }}
-    override fun onDestroy(){virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
+    override fun onDestroy(){try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
     override fun onBind(intent:Intent?):IBinder?=null
     companion object{
         const val ACTION_TIMER_DETECTED="com.cgparanoia.giveawaytracker.TIMER_DETECTED"
+        const val ACTION_MANUAL_ADD_REQUEST="com.cgparanoia.giveawaytracker.MANUAL_ADD_REQUEST"
+        const val ACTION_MANUAL_ADD_RESULT="com.cgparanoia.giveawaytracker.MANUAL_ADD_RESULT"
         const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
         const val EXTRA_RESULT_CODE="capture_result_code"
         const val EXTRA_DATA="capture_data"
