@@ -352,7 +352,7 @@ class OverlayService : Service() {
   fun heading(value:String) { body.addView(TextView(this).apply { text=value; textSize=17f; setTextColor(Color.WHITE); setPadding(0,dp(10),0,dp(4)) }) }
   fun description(value:String) { body.addView(TextView(this).apply { text=value; textSize=12f; setTextColor(0xFFBBBBBB.toInt()); setPadding(0,dp(2),0,dp(4)) }) }
   fun toggle(label:String,key:String,initial:Boolean) {
-   body.addView(Switch(this).apply { text=label; tag="alertWhiteText"; isChecked=settings.getBoolean(key,initial); setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply() } })
+   body.addView(Switch(this).apply { text=label; tag="alertWhiteText"; setTextColor(Color.WHITE); isChecked=settings.getBoolean(key,initial); setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply() } })
   }
   fun slider(label:String,key:String,minValue:Int,maxValue:Int,initial:Int,suffix:String) {
    fun shown(number:Int):String = when(key) {
@@ -399,7 +399,7 @@ class OverlayService : Service() {
      val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
      val threshold=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
      listOf(45,30,20,10).forEach { seconds ->
-      val option=RadioButton(this).apply { text=seconds.toString()+"s"; tag="alertWhiteText"; id=View.generateViewId(); isChecked=seconds==threshold }
+      val option=RadioButton(this).apply { text=seconds.toString()+"s"; tag="alertWhiteText"; setTextColor(Color.WHITE); id=View.generateViewId(); isChecked=seconds==threshold }
       thresholdGroup.addView(option)
       option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("alert_threshold_seconds",seconds).apply() }
      }
@@ -411,14 +411,14 @@ class OverlayService : Service() {
      val styleGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
      val style=settings.getInt("main_sound_style",0).coerceIn(0,2)
      listOf("Beep","Double Beep","High Beep").forEachIndexed { index,label ->
-      val option=RadioButton(this).apply { text=label; tag="alertWhiteText"; id=View.generateViewId(); isChecked=index==style }
+      val option=RadioButton(this).apply { text=label; tag="alertWhiteText"; setTextColor(Color.WHITE); id=View.generateViewId(); isChecked=index==style }
       styleGroup.addView(option)
       option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("main_sound_style",index).apply() }
      }
      body.addView(styleGroup)
      slider("Main alert vibration length","main_vibration_duration_ms",100,1500,300,"")
      slider("Main alert sound volume","main_sound_volume",0,100,80,"%")
-     body.addView(Button(this).apply { text="Test Main"; tag="alertWhiteText"; setOnClickListener { playMainAlertSound(); if(settings.getBoolean("alert_vibration_enabled",true)) vibrateMainAlert(); Toast.makeText(this@OverlayService,"Testing main alert",Toast.LENGTH_SHORT).show() } })
+     body.addView(Button(this).apply { text="Test Main"; tag="alertWhiteText"; setTextColor(Color.WHITE); setOnClickListener { playMainAlertSound(); if(settings.getBoolean("alert_vibration_enabled",true)) vibrateMainAlert(); Toast.makeText(this@OverlayService,"Testing main alert",Toast.LENGTH_SHORT).show() } })
      heading("Critical Alert")
      toggle("Enable critical timer alert","critical_timer_enabled",false)
      val criticalGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
@@ -443,7 +443,7 @@ class OverlayService : Service() {
      body.addView(criticalStyleGroup)
      slider("Critical alert vibration length","critical_vibration_duration_ms",100,1500,500,"")
      slider("Critical alert sound volume","critical_sound_volume",0,100,90,"%")
-     body.addView(Button(this).apply { text="Test Critical"; tag="alertWhiteText"; setOnClickListener { playCriticalAlertSound(); if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert(); Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show() } })
+     body.addView(Button(this).apply { text="Test Critical"; tag="alertWhiteText"; setTextColor(Color.WHITE); setOnClickListener { playCriticalAlertSound(); if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert(); Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show() } })
      toggle("Mute all alerts","alerts_muted",false)
      description("45-second cooldown · no delayed alerts")
     }
@@ -517,6 +517,8 @@ class OverlayService : Service() {
    val buttonPanelId=resources.getIdentifier("buttonPanel","id","android")
    decor?.findViewById<View>(buttonPanelId)?.setBackgroundColor(headerColor)
    decor?.let { applyOptionTextColor(it) }
+   // The settings title is the green Givvy Goblin brand heading.
+   decor?.findViewById<TextView>(titleId)?.setTextColor(0xFF4CAF50.toInt())
    dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.WHITE)
    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.WHITE)
   }
