@@ -51,15 +51,11 @@ class ScreenCaptureService : Service() {
     // Hold a newly detected streamer until its own countdown is readable.
     private var pendingEntryName = ""
     private var pendingEntrySince = 0L
+    // Timestamp the request so only a screen frame captured after the tap can answer it.
+    @Volatile private var manualAddRequestedAt = 0L
     private val manualAddReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val now = SystemClock.elapsedRealtime()
-            val seconds = if (lastClearTimerAt != 0L && now - lastClearTimerAt in 0L..10000L)
-                estimateOccludedTimer(now) ?: -1 else -1
-            val response = Intent(ACTION_MANUAL_ADD_RESULT).setPackage(packageName)
-                .putExtra(EXTRA_STREAMER, stableName)
-                .putExtra(EXTRA_SECONDS, seconds)
-            sendBroadcast(response)
+            manualAddRequestedAt = SystemClock.elapsedRealtime()
         }
     }
 
@@ -100,6 +96,7 @@ class ScreenCaptureService : Service() {
             val now=SystemClock.elapsedRealtime()
             if(processing||now-lastScanAt<900L){reader.acquireLatestImage()?.close();return@setOnImageAvailableListener}
             val image=reader.acquireLatestImage()?:return@setOnImageAvailableListener
+            val capturedAt=SystemClock.elapsedRealtime()
             processing=true;lastScanAt=now
             val bitmap=imageToBitmap(image);image.close()
             if(bitmap==null){processing=false;return@setOnImageAvailableListener}
@@ -156,6 +153,17 @@ class ScreenCaptureService : Service() {
                         !nameConfirmedForThisFrame -> null
                         isNewEntry -> detectedSeconds
                         else -> detectedSeconds ?: estimateOccludedTimer(now)
+                    }
+                    // Manual add is answered from a newly captured frame and the same
+                    // stabilized-name / channel-confirmation checks used by auto detection.
+                    val requestedAt=manualAddRequestedAt
+                    if(requestedAt!=0L && requestedAt<=capturedAt) {
+                        manualAddRequestedAt=0L
+                        val manualSeconds=if(nameConfirmedForThisFrame && !candidateIsDifferentChannel) seconds ?: -1 else -1
+                        val response=Intent(ACTION_MANUAL_ADD_RESULT).setPackage(packageName)
+                            .putExtra(EXTRA_STREAMER,if(manualSeconds>0) name else "")
+                            .putExtra(EXTRA_SECONDS,manualSeconds)
+                        sendBroadcast(response)
                     }
                     if(seconds!=null && name.isNotBlank() &&
                         (seconds!=lastSentSeconds || name!=lastSentName)) {
