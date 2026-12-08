@@ -11,8 +11,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 21: restore Givvy Goblin branding and alert text colors.
-        versionCode = 21
+        // Build 22: stabilize countdowns and refine tracker controls.
+        versionCode = 22
         versionName = "1.1"
     }
 
