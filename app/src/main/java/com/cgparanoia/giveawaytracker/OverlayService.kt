@@ -486,21 +486,36 @@ class OverlayService : Service() {
   }
   renderTab("Goblin Alerts")
   fun applyOptionTextColor(view:View) {
-   if(view is Button)view.setTextColor(Color.BLACK)
-   else if(view is TextView)view.setTextColor(Color.WHITE)
+   // Buttons and choice controls use black labels; all informational text stays white.
+   if(view is Button || view is CompoundButton) {
+    (view as TextView).setTextColor(Color.BLACK)
+   } else if(view is TextView) {
+    view.setTextColor(Color.WHITE)
+   }
    if(view is ViewGroup) for(index in 0 until view.childCount) applyOptionTextColor(view.getChildAt(index))
   }
   applyOptionTextColor(root)
   val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin v1.1 Settings").setView(root).setNegativeButton("Done",null).setPositiveButton("Close tracker"){_,_->stopSelf()}.create()
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.setOnShowListener {
-   val decor=dialog.window?.decorView
+   val window=dialog.window
+   val decor=window?.decorView
+   val headerColor=0xFF151923.toInt()
+   // Android's AlertDialog has a separate title-template strip above the title.
+   // Color every header layer (and the status-bar strip) so no white sliver remains.
+   window?.statusBarColor=headerColor
+   window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xFF202432.toInt()))
+   decor?.setBackgroundColor(0xFF202432.toInt())
    val topPanelId=resources.getIdentifier("topPanel","id","android")
-   decor?.findViewById<View>(topPanelId)?.setBackgroundColor(0xFF151923.toInt())
+   decor?.findViewById<View>(topPanelId)?.setBackgroundColor(headerColor)
+   val titleTemplateId=resources.getIdentifier("title_template","id","android")
+   decor?.findViewById<View>(titleTemplateId)?.setBackgroundColor(headerColor)
+   val titleDividerId=resources.getIdentifier("titleDivider","id","android")
+   decor?.findViewById<View>(titleDividerId)?.setBackgroundColor(headerColor)
    val titleId=resources.getIdentifier("alertTitle","id","android")
    decor?.findViewById<TextView>(titleId)?.setTextColor(Color.WHITE)
    val buttonPanelId=resources.getIdentifier("buttonPanel","id","android")
-   decor?.findViewById<View>(buttonPanelId)?.setBackgroundColor(0xFF151923.toInt())
+   decor?.findViewById<View>(buttonPanelId)?.setBackgroundColor(headerColor)
    decor?.let { applyOptionTextColor(it) }
   }
   dialog.show()
