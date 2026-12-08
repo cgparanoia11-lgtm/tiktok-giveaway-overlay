@@ -91,6 +91,33 @@ class OverlayService : Service() {
   refresh()
  }
 
+ private val manualAddReceiver = object : BroadcastReceiver() {
+  override fun onReceive(context:Context?, intent:Intent?) {
+   val name=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
+   val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
+   if(name.isBlank() || seconds<=0) {
+    Toast.makeText(this@OverlayService,"Couldn't read the current channel and giveaway timer. Try again in a moment.",Toast.LENGTH_SHORT).show()
+    return
+   }
+   val existing=active.firstOrNull { namesReferToSameChannel(it.name,name) }
+   if(existing!=null) {
+    existing.millis=seconds*1000L
+    existing.lastObservedMillis=existing.millis
+   } else {
+    val key=normalizedName(name)
+    if(key in ignoredNames) {
+     Toast.makeText(this@OverlayService,"That channel is on your Ignore List.",Toast.LENGTH_SHORT).show()
+     return
+    }
+    val entry=Entry(name,seconds*1000L,thumbnail=loadThumbnail(key))
+    active.add(entry)
+    maybeFireAlert(entry,Long.MAX_VALUE,entry.millis,true)
+    maybeFireCriticalAlert(entry,Long.MAX_VALUE,entry.millis,true)
+   }
+   Toast.makeText(this@OverlayService,"Added $name",Toast.LENGTH_SHORT).show()
+   refresh()
+  }
+ }
  private val timerReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
    val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
@@ -234,6 +261,8 @@ class OverlayService : Service() {
  override fun onCreate(){ super.onCreate(); loadSettings(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
+  val manualFilter=IntentFilter(ScreenCaptureService.ACTION_MANUAL_ADD_RESULT)
+  if(Build.VERSION.SDK_INT>=33) registerReceiver(manualAddReceiver,manualFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(manualAddReceiver,manualFilter)
   if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Givvy Goblin v1.1 running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
   val b=TextView(this).apply {
    val appIcon=packageManager.getApplicationIcon(packageName)
@@ -282,8 +311,12 @@ class OverlayService : Service() {
  private fun expand(){ if(expanded)return; expanded=true
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),0,dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
+  val addCurrent=TextView(this).apply { text="+"; textSize=25f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(9),0,dp(9),0); contentDescription="Manually add current channel"; setOnClickListener {
+   Toast.makeText(this@OverlayService,"Checking current channel…",Toast.LENGTH_SHORT).show()
+   sendBroadcast(Intent(ScreenCaptureService.ACTION_MANUAL_ADD_REQUEST).setPackage(packageName))
+  } }
   val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
-  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
+  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(addCurrent); toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
@@ -560,6 +593,6 @@ class OverlayService : Service() {
   }
   override fun onFinish(){}
  }.start()}
- override fun onDestroy(){ticker?.cancel();try{unregisterReceiver(timerReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onDestroy(){ticker?.cancel();try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
