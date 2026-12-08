@@ -15,8 +15,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 32: enable generated BuildConfig for dynamic app info; retains Build 31 features.
-        versionCode = 32
+        // Build 33: reject unconfirmed first-read OCR names; retains Build 32 features.
+        versionCode = 33
         versionName = "1.1"
     }
 
