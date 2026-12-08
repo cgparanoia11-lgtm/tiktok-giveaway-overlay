@@ -15,8 +15,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 36: move the master alert mute control to the top of Goblin Alerts.
-        versionCode = 36
+        // Build 37: update the About dialog tagline.
+        versionCode = 37
         versionName = "1.1"
     }
 
