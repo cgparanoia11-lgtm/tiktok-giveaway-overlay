@@ -493,7 +493,7 @@ class OverlayService : Service() {
      listOf(45,30,20,10).forEach { seconds ->
       val option=RadioButton(this).apply { text=seconds.toString()+"s"; tag="alertWhiteText"; setTextColor(Color.WHITE); id=View.generateViewId(); isChecked=seconds==threshold }
       thresholdGroup.addView(option)
-      option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("alert_threshold_seconds",seconds).apply() }
+      option.setOnCheckedChangeListener { _,checked -> if(checked) { settings.edit().putInt("alert_threshold_seconds",seconds).apply(); refresh() } }
      }
      body.addView(TextView(this).apply { text="Alert when a giveaway reaches"; setTextColor(Color.WHITE) })
      body.addView(thresholdGroup)
@@ -558,7 +558,7 @@ class OverlayService : Service() {
      heading("Highlight color")
      val colorGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
      val selectedColor=settings.getInt("competing_timer_color",0).coerceIn(0,2)
-     listOf("● Red","● Yellow","● Green").forEachIndexed { index,label ->
+     listOf("● Yellow","● Purple","● Green").forEachIndexed { index,label ->
       val option=RadioButton(this).apply {
        text=label
        tag="alertWhiteText"
@@ -582,7 +582,7 @@ class OverlayService : Service() {
      heading("Suggested removal color")
      val suggestionColorGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
      val selectedSuggestionColor=settings.getInt("smart_conflict_suggestion_color",0).coerceIn(0,2)
-     listOf("● Yellow","● Orange","● Blue").forEachIndexed { index,label ->
+     listOf("● Red","● Orange","● Blue").forEachIndexed { index,label ->
       val option=RadioButton(this).apply {
        text=label
        tag="alertWhiteText"
@@ -812,15 +812,16 @@ class OverlayService : Service() {
   // A timer competes when any other active timer is within the saved threshold.
   // Recomputed on every refresh so removals and countdown ticks update immediately.
   val competingThresholdMs=settings.getInt("competing_timer_threshold_seconds",30).coerceIn(10,50)*1000L
+  val alertThresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
   val competingColor=when(settings.getInt("competing_timer_color",0).coerceIn(0,2)) {
-   1 -> 0xFFFFFF00.toInt()
+   1 -> 0xFFB388FF.toInt()
    2 -> 0xFF00C853.toInt()
-   else -> 0xFFFF5252.toInt()
+   else -> 0xFFFFFF00.toInt()
   }
   val suggestionColor=when(settings.getInt("smart_conflict_suggestion_color",0).coerceIn(0,2)) {
    1 -> 0xFFFF9800.toInt()
    2 -> 0xFF40C4FF.toInt()
-   else -> 0xFFFFD740.toInt()
+   else -> 0xFFFF5252.toInt()
   }
   // Build conflict blocks as connected components: timers belong to the same
   // block when they are linked by one or more within-threshold conflicts.
@@ -898,12 +899,15 @@ class OverlayService : Service() {
     textSize=overlayTextSize+1f
     val hasCompetitor=active.any { other -> other !== entry && kotlin.math.abs(entry.millis-other.millis)<=competingThresholdMs }
     val suggestedForRemoval=suggestedRemovals.any { it===entry }
+    val atOrBelowAlertThreshold=entry.millis<=alertThresholdMs
     setTextColor(when {
+     atOrBelowAlertThreshold -> 0xFF00C853.toInt()
      suggestedForRemoval -> suggestionColor
      hasCompetitor -> competingColor
      else -> Color.WHITE
     })
-    setTypeface(null,if(suggestedForRemoval)android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+    val isHighlighted=atOrBelowAlertThreshold || suggestedForRemoval || hasCompetitor
+    setTypeface(null,if(isHighlighted)android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
     gravity=Gravity.END or Gravity.CENTER_VERTICAL
    },LinearLayout.LayoutParams(dp(54),WindowManager.LayoutParams.WRAP_CONTENT))
    line.addView(TextView(this).apply {
