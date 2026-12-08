@@ -752,7 +752,7 @@ class OverlayService : Service() {
   infoLine("Version",BuildConfig.VERSION_NAME)
   infoLine("Build",BuildConfig.VERSION_CODE.toString())
   content.addView(TextView(this).apply {
-   text="More information coming soon."
+   text="Taking over the world, one givvy at a time"
    textSize=12f
    setTextColor(0xFFBBBBBB.toInt())
    setPadding(0,dp(14),0,0)
