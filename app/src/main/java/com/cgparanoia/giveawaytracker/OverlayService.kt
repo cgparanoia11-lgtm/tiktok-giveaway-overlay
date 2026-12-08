@@ -485,6 +485,7 @@ class OverlayService : Service() {
    }
    when(selected) {
     "Goblin Alerts" -> {
+     toggle("Mute all alerts","alerts_muted",false)
      heading("Main Alert")
      description("Choose when the main alert triggers and how it sounds.")
      val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
@@ -549,8 +550,6 @@ class OverlayService : Service() {
       gravity=Gravity.CENTER_HORIZONTAL
       topMargin=dp(6)
      })
-     toggle("Mute all alerts","alerts_muted",false)
-     description("45-second cooldown · no delayed alerts")
     }
     "Timer Options" -> {
      heading("Competing Timer Highlight")
