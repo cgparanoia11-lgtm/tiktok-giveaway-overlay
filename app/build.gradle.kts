@@ -11,8 +11,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 29: standardize button sizing and make manual add use a fresh confirmed frame.
-        versionCode = 29
+        // Build 30: fix settings tab clipping, compact test buttons, and center settings header.
+        versionCode = 30
         versionName = "1.1"
     }
 
