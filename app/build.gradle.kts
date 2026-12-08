@@ -11,8 +11,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 25: dismiss the Settings window and clean up overlays when closing the tracker.
-        versionCode = 25
+        // Build 26: add configurable competing-timer highlights and stop screen capture when closing the tracker.
+        versionCode = 26
         versionName = "1.1"
     }
 

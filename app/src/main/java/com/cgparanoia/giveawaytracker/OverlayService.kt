@@ -338,7 +338,7 @@ class OverlayService : Service() {
   root.addView(scroll,LinearLayout.LayoutParams(-1,dp(430)))
   lateinit var renderTab:(String)->Unit
   val tabButtons=mutableMapOf<String,Button>()
-  listOf("Goblin Alerts","Ignore List","Adjustments").forEach { label ->
+  listOf("Goblin Alerts","Ignore List","Timer Options","Adjustments").forEach { label ->
    val button=Button(this).apply { text=label; textSize=10f; isAllCaps=false }
    button.setOnClickListener { renderTab(label) }
    tabs.addView(button,LinearLayout.LayoutParams(0,dp(48),1f))
@@ -376,7 +376,7 @@ class OverlayService : Service() {
     contentDescription=label
     setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
      override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean) {
-      if(user) { val selected=minValue+v; settings.edit().putInt(key,selected).apply(); value.text=shown(selected) }
+      if(user) { val selected=minValue+v; settings.edit().putInt(key,selected).apply(); value.text=shown(selected); if(key=="competing_timer_threshold_seconds") refresh() }
      }
      override fun onStartTrackingTouch(seek:SeekBar?){}
      override fun onStopTrackingTouch(seek:SeekBar?){}
@@ -442,6 +442,32 @@ class OverlayService : Service() {
      toggle("Mute all alerts","alerts_muted",false)
      description("45-second cooldown · no delayed alerts")
     }
+    "Timer Options" -> {
+     heading("Competing Timer Highlight")
+     description("Highlight countdowns when another active giveaway is within your selected time window.")
+     slider("Competing timer threshold","competing_timer_threshold_seconds",10,50,30,"s")
+     heading("Highlight color")
+     val colorGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
+     val selectedColor=settings.getInt("competing_timer_color",0).coerceIn(0,2)
+     listOf("● Red","● Yellow","● Green").forEachIndexed { index,label ->
+      val option=RadioButton(this).apply {
+       text=label
+       tag="alertWhiteText"
+       setTextColor(Color.WHITE)
+       id=View.generateViewId()
+       isChecked=index==selectedColor
+      }
+      colorGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked ->
+       if(checked) {
+        settings.edit().putInt("competing_timer_color",index).apply()
+        refresh()
+       }
+      }
+     }
+     body.addView(colorGroup)
+     description("Every timer with at least one other timer inside this threshold is highlighted. When that is no longer true, its countdown returns to white.")
+    }
     "Ignore List" -> {
      heading("Ignored Streams")
      description("Streams listed here are hidden from the giveaway overlay.")
@@ -455,7 +481,7 @@ class OverlayService : Service() {
       body.addView(line)
      }
     }
-    else -> {
+    "Adjustments" -> {
      heading("Overlay Adjustments")
      slider("Overlay text size","text_size",10,24,overlayTextSize.toInt()," sp")
      slider("Overlay window width","panel_width",160,440,panelWidth," dp")
@@ -541,6 +567,8 @@ class OverlayService : Service() {
        setTextColor(0xFFFF5252.toInt())
        setOnClickListener {
         confirmDialog.dismiss()
+        // Stop screen capture first so MediaProjection, VirtualDisplay, and its foreground service are released.
+        stopService(Intent(this@OverlayService, ScreenCaptureService::class.java))
         // Close the parent Settings window as well as the confirmation dialog.
         settingsDialog?.dismiss()
         stopSelf()
@@ -597,6 +625,14 @@ class OverlayService : Service() {
   active.forEach { it.millis=(it.deadlineElapsedRealtime-now).coerceAtLeast(0L) }
   val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return
   rows.removeAllViews()
+  // A timer competes when any other active timer is within the saved threshold.
+  // Recomputed on every refresh so removals and countdown ticks update immediately.
+  val competingThresholdMs=settings.getInt("competing_timer_threshold_seconds",30).coerceIn(10,50)*1000L
+  val competingColor=when(settings.getInt("competing_timer_color",0).coerceIn(0,2)) {
+   1 -> 0xFFFFFF00.toInt()
+   2 -> 0xFF00C853.toInt()
+   else -> 0xFFFF5252.toInt()
+  }
   // Soonest giveaway first; each channel gets its own fixed row.
   active.sortedBy { it.millis }.forEach { entry ->
    val line=LinearLayout(this).apply {
@@ -627,7 +663,8 @@ class OverlayService : Service() {
    line.addView(TextView(this).apply {
     text=fmt(entry.millis)
     textSize=overlayTextSize+1f
-    setTextColor(Color.WHITE)
+    val hasCompetitor=active.any { other -> other !== entry && kotlin.math.abs(entry.millis-other.millis)<=competingThresholdMs }
+    setTextColor(if(hasCompetitor)competingColor else Color.WHITE)
     gravity=Gravity.END or Gravity.CENTER_VERTICAL
    },LinearLayout.LayoutParams(dp(54),WindowManager.LayoutParams.WRAP_CONTENT))
    line.addView(TextView(this).apply {
