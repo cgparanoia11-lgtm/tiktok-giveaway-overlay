@@ -347,6 +347,7 @@ class OverlayService : Service() {
    val title=TextView(this@OverlayService).apply {
     text="Givvy Goblin Settings"
     textSize=20f
+    tag="settingsHeaderTitle"
     setTextColor(0xFF4CAF50.toInt())
     gravity=Gravity.CENTER
    }
@@ -577,7 +578,7 @@ class OverlayService : Service() {
      body.addView(colorGroup)
      description("Every timer with at least one other timer inside this threshold is highlighted. When that is no longer true, its countdown returns to white.")
      heading("Smart Conflict Resolution")
-     description("When more than 2 timer-pair conflicts exist, recommend the smallest group of streams to remove. Other conflicting timers keep their normal threshold color.")
+     description("Only suggest removals inside a connected conflict block of 3 or more timers. Separate pairs do not trigger suggestions.")
      toggle("Enable Smart Conflict Resolution","smart_conflict_resolution_enabled",true)
      heading("Suggested removal color")
      val suggestionColorGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
@@ -658,7 +659,8 @@ class OverlayService : Service() {
   fun applyOptionTextColor(view:View) {
    // Preserve black text on ordinary buttons and choices; alert controls are white.
    if(view is TextView) {
-    if(view.tag=="alertWhiteText") view.setTextColor(Color.WHITE)
+    if(view.tag=="settingsHeaderTitle") view.setTextColor(0xFF4CAF50.toInt())
+    else if(view.tag=="alertWhiteText") view.setTextColor(Color.WHITE)
     else if(view.tag=="testButtonBlackText" || view is Button || view is CompoundButton) view.setTextColor(Color.BLACK)
     else view.setTextColor(Color.WHITE)
    }
@@ -821,38 +823,49 @@ class OverlayService : Service() {
    2 -> 0xFF40C4FF.toInt()
    else -> 0xFFFFD740.toInt()
   }
-  // Suggestions require at least one fully connected conflict block of 3+ timers.
-  // A connected chain or several unrelated pairs do not qualify: every member
-  // of a qualifying triple must be within the threshold of both other members.
-  val qualifyingBlockMembers=mutableSetOf<Entry>()
-  for(i in active.indices) {
-   for(j in (i+1) until active.size) {
-    for(k in (j+1) until active.size) {
-     val first=active[i].millis
-     val second=active[j].millis
-     val third=active[k].millis
-     if(kotlin.math.abs(first-second)<=competingThresholdMs &&
-        kotlin.math.abs(first-third)<=competingThresholdMs &&
-        kotlin.math.abs(second-third)<=competingThresholdMs) {
-      qualifyingBlockMembers.add(active[i])
-      qualifyingBlockMembers.add(active[j])
-      qualifyingBlockMembers.add(active[k])
+  // Build conflict blocks as connected components: timers belong to the same
+  // block when they are linked by one or more within-threshold conflicts.
+  // This allows a 3-timer chain (A conflicts with B, B with C) to qualify,
+  // while three separate pairs remain three blocks of only two.
+  val unvisited=active.toMutableSet()
+  val qualifyingBlocks=mutableListOf<List<Entry>>()
+  while(unvisited.isNotEmpty()) {
+   val seed=unvisited.first()
+   unvisited.remove(seed)
+   val component=mutableListOf<Entry>()
+   val queue=ArrayDeque<Entry>()
+   queue.add(seed)
+   while(queue.isNotEmpty()) {
+    val current=queue.removeFirst()
+    component.add(current)
+    val neighbors=unvisited.filter { other ->
+     kotlin.math.abs(current.millis-other.millis)<=competingThresholdMs
+    }
+    neighbors.forEach { neighbor ->
+     unvisited.remove(neighbor)
+     queue.add(neighbor)
+    }
+   }
+   if(component.size>=3) qualifyingBlocks.add(component)
+  }
+  // Keep the same greedy removal-selection behavior as the original resolver:
+  // retain the soonest non-conflicting timers and suggest the rest for removal.
+  // Apply it independently inside each qualifying block only.
+  val suggestedRemovals=mutableSetOf<Entry>()
+  if(settings.getBoolean("smart_conflict_resolution_enabled",true)) {
+   qualifyingBlocks.forEach { block ->
+    val keptForResolution=mutableListOf<Entry>()
+    block.sortedWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() }).forEach { candidate ->
+     if(keptForResolution.none { kept ->
+       kotlin.math.abs(candidate.millis-kept.millis)<=competingThresholdMs
+      }) {
+      keptForResolution.add(candidate)
+     } else {
+      suggestedRemovals.add(candidate)
      }
     }
    }
   }
-  // Resolve only timers belonging to a qualifying 3+ block. Independent pairs
-  // elsewhere on the screen keep their ordinary threshold highlighting.
-  val qualifyingEntries=active.filter { it in qualifyingBlockMembers }
-  val keptForResolution=mutableListOf<Entry>()
-  qualifyingEntries.sortedWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() }).forEach { candidate ->
-   if(keptForResolution.none { kept -> kotlin.math.abs(candidate.millis-kept.millis)<=competingThresholdMs }) {
-    keptForResolution.add(candidate)
-   }
-  }
-  val suggestedRemovals=if(settings.getBoolean("smart_conflict_resolution_enabled",true) && qualifyingEntries.size>=3) {
-   qualifyingEntries.filter { candidate -> keptForResolution.none { kept -> kept===candidate } }
-  } else emptyList()
   // Soonest giveaway first; each channel gets its own fixed row.
   active.sortedBy { it.millis }.forEach { entry ->
    val line=LinearLayout(this).apply {
