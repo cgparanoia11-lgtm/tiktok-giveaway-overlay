@@ -418,7 +418,7 @@ class OverlayService : Service() {
   fun heading(value:String) { body.addView(TextView(this).apply { text=value; textSize=17f; setTextColor(Color.WHITE); setPadding(0,dp(10),0,dp(4)) }) }
   fun description(value:String) { body.addView(TextView(this).apply { text=value; textSize=12f; setTextColor(0xFFBBBBBB.toInt()); setPadding(0,dp(2),0,dp(4)) }) }
   fun toggle(label:String,key:String,initial:Boolean) {
-   body.addView(Switch(this).apply { text=label; tag="alertWhiteText"; setTextColor(Color.WHITE); isChecked=settings.getBoolean(key,initial); setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply() } })
+   body.addView(Switch(this).apply { text=label; tag="alertWhiteText"; setTextColor(Color.WHITE); isChecked=settings.getBoolean(key,initial); setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply(); if(key=="colored_threshold_enabled") refresh() } })
   }
   fun slider(label:String,key:String,minValue:Int,maxValue:Int,initial:Int,suffix:String) {
    fun shown(number:Int):String = when(key) {
@@ -497,6 +497,7 @@ class OverlayService : Service() {
      }
      body.addView(TextView(this).apply { text="Alert when a giveaway reaches"; setTextColor(Color.WHITE) })
      body.addView(thresholdGroup)
+     toggle("Colored threshold","colored_threshold_enabled",true)
      toggle("Main alert sound","alert_sound_enabled",true)
      toggle("Main alert vibration","alert_vibration_enabled",true)
      body.addView(TextView(this).apply { text="Main alert sound style"; setTextColor(Color.WHITE); setPadding(0,dp(6),0,0) })
@@ -899,7 +900,7 @@ class OverlayService : Service() {
     textSize=overlayTextSize+1f
     val hasCompetitor=active.any { other -> other !== entry && kotlin.math.abs(entry.millis-other.millis)<=competingThresholdMs }
     val suggestedForRemoval=suggestedRemovals.any { it===entry }
-    val atOrBelowAlertThreshold=entry.millis<=alertThresholdMs
+    val atOrBelowAlertThreshold=settings.getBoolean("colored_threshold_enabled",true) && entry.millis<=alertThresholdMs
     setTextColor(when {
      atOrBelowAlertThreshold -> 0xFF00C853.toInt()
      suggestedForRemoval -> suggestionColor

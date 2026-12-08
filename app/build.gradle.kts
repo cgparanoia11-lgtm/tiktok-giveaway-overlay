@@ -15,8 +15,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 39: swap highlight colors and bold timer status colors.
-        versionCode = 39
+        // Build 40: add an on/off toggle for colored alert-threshold highlighting.
+        versionCode = 40
         versionName = "1.1"
     }
 
