@@ -11,8 +11,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 24: explicitly dismiss close confirmation on either action.
-        versionCode = 24
+        // Build 25: dismiss the Settings window and clean up overlays when closing the tracker.
+        versionCode = 25
         versionName = "1.1"
     }
 
