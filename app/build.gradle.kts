@@ -11,8 +11,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 23: fix close confirmation dialog window type.
-        versionCode = 23
+        // Build 24: explicitly dismiss close confirmation on either action.
+        versionCode = 24
         versionName = "1.1"
     }
 
