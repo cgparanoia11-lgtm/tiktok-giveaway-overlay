@@ -342,12 +342,22 @@ class OverlayService : Service() {
  }
  private fun showSettings(){
   val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(4)); setBackgroundColor(0xFF202432.toInt()) }
-  val tabs=LinearLayout(this).apply {
-   orientation=LinearLayout.HORIZONTAL
+  val settingsHeader=TextView(this).apply {
+   text="Givvy Goblin Settings"
+   textSize=20f
+   setTextColor(0xFF4CAF50.toInt())
+   gravity=Gravity.CENTER
+   setPadding(dp(8),dp(10),dp(8),dp(12))
    setBackgroundColor(0xFF151923.toInt())
+  }
+  val tabs=LinearLayout(this).apply {
+   orientation=LinearLayout.VERTICAL
+   setBackgroundColor(0xFF151923.toInt())
+   setPadding(dp(3),dp(5),dp(3),dp(5))
   }
   val body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(6),dp(10),dp(6),dp(6)); setBackgroundColor(0xFF202432.toInt()) }
   val scroll=ScrollView(this).apply { setBackgroundColor(0xFF202432.toInt()); addView(body) }
+  root.addView(settingsHeader,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   root.addView(tabs)
   root.addView(scroll,LinearLayout.LayoutParams(-1,dp(430)))
   lateinit var renderTab:(String)->Unit
@@ -357,8 +367,9 @@ class OverlayService : Service() {
     textSize=12f
     setTextColor(Color.WHITE)
     gravity=Gravity.CENTER
-    setPadding(dp(5),dp(8),dp(5),dp(8))
-    minHeight=dp(54)
+    setPadding(dp(5),dp(6),dp(5),dp(6))
+    minHeight=dp(50)
+    maxLines=2
     includeFontPadding=true
     background=rounded(if(selected)0xFF596579.toInt() else 0xFF343A43.toInt(),255)
     isClickable=true
@@ -367,15 +378,24 @@ class OverlayService : Service() {
    }
   }
   val tabButtons=mutableMapOf<String,TextView>()
-  tabs.setPadding(dp(3),dp(5),dp(3),dp(5))
-  listOf("Goblin Alerts","Ignore List","Timer Options","Adjustments").forEach { label ->
-   val button=solidButton(label) { renderTab(label) }
-   val params=LinearLayout.LayoutParams(0,dp(44),1f).apply {
-    leftMargin=dp(3)
-    rightMargin=dp(3)
+  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Adjustments")
+  tabNames.chunked(2).forEach { pair ->
+   val tabRow=LinearLayout(this).apply {
+    orientation=LinearLayout.HORIZONTAL
+    gravity=Gravity.CENTER
    }
-   tabs.addView(button,params)
-   tabButtons[label]=button
+   pair.forEach { label ->
+    val button=solidButton(label) { renderTab(label) }
+    val params=LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f).apply {
+     leftMargin=dp(3)
+     rightMargin=dp(3)
+     topMargin=dp(2)
+     bottomMargin=dp(2)
+    }
+    tabRow.addView(button,params)
+    tabButtons[label]=button
+   }
+   tabs.addView(tabRow,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
   fun heading(value:String) { body.addView(TextView(this).apply { text=value; textSize=17f; setTextColor(Color.WHITE); setPadding(0,dp(10),0,dp(4)) }) }
   fun description(value:String) { body.addView(TextView(this).apply { text=value; textSize=12f; setTextColor(0xFFBBBBBB.toInt()); setPadding(0,dp(2),0,dp(4)) }) }
@@ -454,7 +474,10 @@ class OverlayService : Service() {
       if(settings.getBoolean("alert_sound_enabled",true)) playMainAlertSound()
       if(settings.getBoolean("alert_vibration_enabled",true)) vibrateMainAlert()
       Toast.makeText(this@OverlayService,"Testing main alert",Toast.LENGTH_SHORT).show()
-     },LinearLayout.LayoutParams(-1,dp(44)).apply { topMargin=dp(6) })
+     },LinearLayout.LayoutParams(dp(150),dp(44)).apply {
+      gravity=Gravity.CENTER_HORIZONTAL
+      topMargin=dp(6)
+     })
      heading("Critical Alert")
      toggle("Enable critical timer alert","critical_timer_enabled",false)
      val criticalGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
@@ -583,7 +606,7 @@ class OverlayService : Service() {
    if(view is ViewGroup) for(index in 0 until view.childCount) applyOptionTextColor(view.getChildAt(index))
   }
   applyOptionTextColor(root)
-  val dialog=AlertDialog.Builder(this).setTitle("Givvy Goblin").setView(root).setNegativeButton("Done",null).setPositiveButton("Close tracker",null).create()
+  val dialog=AlertDialog.Builder(this).setView(root).setNegativeButton("Done",null).setPositiveButton("Close tracker",null).create()
   settingsDialog=dialog
   dialog.setOnDismissListener { if(settingsDialog===dialog) settingsDialog=null }
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
@@ -603,12 +626,10 @@ class OverlayService : Service() {
    val titleDividerId=resources.getIdentifier("titleDivider","id","android")
    decor?.findViewById<View>(titleDividerId)?.setBackgroundColor(headerColor)
    val titleId=resources.getIdentifier("alertTitle","id","android")
-   decor?.findViewById<TextView>(titleId)?.setTextColor(0xFF4CAF50.toInt())
+   decor?.findViewById<TextView>(titleId)?.visibility=View.GONE
    val buttonPanelId=resources.getIdentifier("buttonPanel","id","android")
    decor?.findViewById<View>(buttonPanelId)?.setBackgroundColor(headerColor)
    decor?.let { applyOptionTextColor(it) }
-   // The settings title is the green Givvy Goblin brand heading.
-   decor?.findViewById<TextView>(titleId)?.setTextColor(0xFF4CAF50.toInt())
    dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.WHITE)
    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
     setTextColor(0xFFFF5252.toInt())
