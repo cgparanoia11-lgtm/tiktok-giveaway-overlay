@@ -47,6 +47,9 @@ class OverlayService : Service() {
   panelY=settings.getInt("panel_y",panelY).coerceAtLeast(0)
  }
  private val active=mutableListOf<Entry>()
+ // A manually removed stream is suppressed from automatic re-adds briefly.
+ private val removedStreamCooldowns=mutableMapOf<String,Long>()
+ private val removedStreamCooldownMs=10_000L
  private val ignoredNames by lazy {
   settings.getStringSet("ignored_streams", emptySet())?.toMutableSet() ?: mutableSetOf()
  }
@@ -124,6 +127,12 @@ class OverlayService : Service() {
    val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
    val nameKey=normalizedName(detectedName)
    if(nameKey.isNotBlank() && nameKey in ignoredNames)return
+   if(nameKey.isNotBlank()) {
+    val blockedUntil=removedStreamCooldowns[nameKey] ?: 0L
+    val now=SystemClock.elapsedRealtime()
+    if(now<blockedUntil)return
+    if(blockedUntil!=0L)removedStreamCooldowns.remove(nameKey)
+   }
    val thumbnailBytes=intent?.getByteArrayExtra(ScreenCaptureService.EXTRA_THUMBNAIL)
    if(thumbnailBytes!=null && nameKey.isNotBlank())saveThumbnail(nameKey,thumbnailBytes)
    val thumbnail=thumbnailBytes?.let { BitmapFactory.decodeByteArray(it,0,it.size) }
@@ -310,13 +319,13 @@ class OverlayService : Service() {
  }
  private fun expand(){ if(expanded)return; expanded=true
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),0,dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
-  val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
+  val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(0,0,0,dp(3)) }
   val addCurrent=TextView(this).apply { text="+"; textSize=25f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(9),0,dp(9),0); contentDescription="Manually add current channel"; setOnClickListener {
    Toast.makeText(this@OverlayService,"Checking current channel…",Toast.LENGTH_SHORT).show()
    sendBroadcast(Intent(ScreenCaptureService.ACTION_MANUAL_ADD_REQUEST).setPackage(packageName))
   } }
   val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
-  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(addCurrent); toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
+  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(addCurrent); toolbar.addView(View(this),LinearLayout.LayoutParams(0,1,1f)); toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
@@ -477,7 +486,8 @@ class OverlayService : Service() {
   }
   renderTab("Goblin Alerts")
   fun applyOptionTextColor(view:View) {
-   if(view is TextView)view.setTextColor(Color.WHITE)
+   if(view is Button)view.setTextColor(Color.BLACK)
+   else if(view is TextView)view.setTextColor(Color.WHITE)
    if(view is ViewGroup) for(index in 0 until view.childCount) applyOptionTextColor(view.getChildAt(index))
   }
   applyOptionTextColor(root)
@@ -485,6 +495,10 @@ class OverlayService : Service() {
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.setOnShowListener {
    val decor=dialog.window?.decorView
+   val topPanelId=resources.getIdentifier("topPanel","id","android")
+   decor?.findViewById<View>(topPanelId)?.setBackgroundColor(0xFF151923.toInt())
+   val titleId=resources.getIdentifier("alertTitle","id","android")
+   decor?.findViewById<TextView>(titleId)?.setTextColor(Color.WHITE)
    val buttonPanelId=resources.getIdentifier("buttonPanel","id","android")
    decor?.findViewById<View>(buttonPanelId)?.setBackgroundColor(0xFF151923.toInt())
    decor?.let { applyOptionTextColor(it) }
@@ -570,7 +584,12 @@ class OverlayService : Service() {
     setTextColor(Color.WHITE)
     gravity=Gravity.CENTER
     contentDescription="Remove ${entry.name}"
-    setOnClickListener { active.remove(entry); refresh() }
+    setOnClickListener {
+     val key=normalizedName(entry.name)
+     if(key.isNotBlank())removedStreamCooldowns[key]=SystemClock.elapsedRealtime()+removedStreamCooldownMs
+     active.remove(entry)
+     refresh()
+    }
    },LinearLayout.LayoutParams(dp(32),dp(34)))
    rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
