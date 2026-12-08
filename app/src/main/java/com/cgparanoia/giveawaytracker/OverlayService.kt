@@ -821,23 +821,37 @@ class OverlayService : Service() {
    2 -> 0xFF40C4FF.toInt()
    else -> 0xFFFFD740.toInt()
   }
-  // Count pairwise conflicts, then activate suggestions only above two conflicts.
-  // For equal-width time windows, greedily keeping the earliest non-conflicting
-  // timers gives a maximum independent set; its complement is a minimum removal set.
-  var conflictCount=0
+  // Suggestions require at least one fully connected conflict block of 3+ timers.
+  // A connected chain or several unrelated pairs do not qualify: every member
+  // of a qualifying triple must be within the threshold of both other members.
+  val qualifyingBlockMembers=mutableSetOf<Entry>()
   for(i in active.indices) {
    for(j in (i+1) until active.size) {
-    if(kotlin.math.abs(active[i].millis-active[j].millis)<=competingThresholdMs) conflictCount++
+    for(k in (j+1) until active.size) {
+     val first=active[i].millis
+     val second=active[j].millis
+     val third=active[k].millis
+     if(kotlin.math.abs(first-second)<=competingThresholdMs &&
+        kotlin.math.abs(first-third)<=competingThresholdMs &&
+        kotlin.math.abs(second-third)<=competingThresholdMs) {
+      qualifyingBlockMembers.add(active[i])
+      qualifyingBlockMembers.add(active[j])
+      qualifyingBlockMembers.add(active[k])
+     }
+    }
    }
   }
+  // Resolve only timers belonging to a qualifying 3+ block. Independent pairs
+  // elsewhere on the screen keep their ordinary threshold highlighting.
+  val qualifyingEntries=active.filter { it in qualifyingBlockMembers }
   val keptForResolution=mutableListOf<Entry>()
-  active.sortedWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() }).forEach { candidate ->
+  qualifyingEntries.sortedWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() }).forEach { candidate ->
    if(keptForResolution.none { kept -> kotlin.math.abs(candidate.millis-kept.millis)<=competingThresholdMs }) {
     keptForResolution.add(candidate)
    }
   }
-  val suggestedRemovals=if(settings.getBoolean("smart_conflict_resolution_enabled",true) && conflictCount>2) {
-   active.filter { candidate -> keptForResolution.none { kept -> kept===candidate } }
+  val suggestedRemovals=if(settings.getBoolean("smart_conflict_resolution_enabled",true) && qualifyingEntries.size>=3) {
+   qualifyingEntries.filter { candidate -> keptForResolution.none { kept -> kept===candidate } }
   } else emptyList()
   // Soonest giveaway first; each channel gets its own fixed row.
   active.sortedBy { it.millis }.forEach { entry ->
