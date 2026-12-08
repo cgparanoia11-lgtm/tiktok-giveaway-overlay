@@ -198,28 +198,42 @@ class ScreenCaptureService : Service() {
         while(recentNames.size>8) recentNames.removeFirst()
 
         fun key(value:String):String = value.lowercase().filter { it.isLetterOrDigit() }
-        val groups=recentNames.groupBy { key(it) }.filterKeys { it.length>=5 }
-        val winner=groups.entries.sortedWith(
-            compareByDescending<Map.Entry<String,List<String>>> { it.value.size }
-                .thenByDescending { entry -> entry.value.maxOfOrNull { it.length } ?: 0 }
+        // Cluster near-identical OCR readings (one edit apart) so a creator name
+        // that ML Kit alternates between, e.g. a clean read and one mistyped
+        // character can still stabilize. This is deliberately NOT prefix
+        // matching: materially different names such as PokeTower/PokeTok stay
+        // in separate clusters.
+        val clusters=mutableListOf<MutableList<String>>()
+        recentNames.filter { key(it).length>=5 }.forEach { reading ->
+            val readingKey=key(reading)
+            val cluster=clusters.firstOrNull { existing ->
+                existing.any { namesLikelySameChannel(key(it),readingKey) }
+            }
+            if(cluster==null) clusters.add(mutableListOf(reading))
+            else cluster.add(reading)
+        }
+        val winner=clusters.sortedWith(
+            compareByDescending<MutableList<String>> { it.size }
+                .thenByDescending { cluster -> cluster.maxOfOrNull { key(it).length } ?: 0 }
         ).firstOrNull() ?: return stableName
-        val proposed=winner.value.maxByOrNull { it.length }.orEmpty()
+        val proposed=winner.maxByOrNull { key(it).length }.orEmpty()
+        val winnerKey=key(proposed)
 
         if(stableName.isBlank()) {
-            if(winner.value.size>=2 || recentNames.size>=4) {
+            if(winner.size>=2 || recentNames.size>=4) {
                 stableName=proposed
                 pendingNameKey=""
                 pendingNameCount=0
             }
         } else {
             val currentKey=key(stableName)
-            if(winner.key==currentKey) {
+            if(namesLikelySameChannel(winnerKey,currentKey)) {
                 if(proposed.length>stableName.length) stableName=proposed
                 pendingNameKey=""
                 pendingNameCount=0
             } else {
-                if(winner.key==pendingNameKey) pendingNameCount++ else {
-                    pendingNameKey=winner.key
+                if(winnerKey==pendingNameKey) pendingNameCount++ else {
+                    pendingNameKey=winnerKey
                     pendingNameCount=1
                 }
                 if(pendingNameCount>=3) {
