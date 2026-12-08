@@ -15,8 +15,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 34: require 3-way conflict blocks for suggestions; retains Build 33 OCR validation.
-        versionCode = 34
+        // Build 35: connected conflict blocks trigger Smart Resolution; restore original removal selection.
+        versionCode = 35
         versionName = "1.1"
     }
 
