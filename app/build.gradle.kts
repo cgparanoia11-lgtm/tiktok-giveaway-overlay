@@ -11,8 +11,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 28: add optional Smart Conflict Resolution and suggestion colors.
-        versionCode = 28
+        // Build 29: standardize button sizing and make manual add use a fresh confirmed frame.
+        versionCode = 29
         versionName = "1.1"
     }
 
