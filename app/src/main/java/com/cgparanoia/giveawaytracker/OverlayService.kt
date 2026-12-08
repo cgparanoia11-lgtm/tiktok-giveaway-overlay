@@ -342,13 +342,30 @@ class OverlayService : Service() {
  }
  private fun showSettings(){
   val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(4)); setBackgroundColor(0xFF202432.toInt()) }
-  val settingsHeader=TextView(this).apply {
-   text="Givvy Goblin Settings"
-   textSize=20f
-   setTextColor(0xFF4CAF50.toInt())
-   gravity=Gravity.CENTER
-   setPadding(dp(8),dp(10),dp(8),dp(12))
+  val settingsHeader=FrameLayout(this).apply {
    setBackgroundColor(0xFF151923.toInt())
+   val title=TextView(this@OverlayService).apply {
+    text="Givvy Goblin Settings"
+    textSize=20f
+    setTextColor(0xFF4CAF50.toInt())
+    gravity=Gravity.CENTER
+   }
+   addView(title,FrameLayout.LayoutParams(-1,dp(48)))
+   val info=TextView(this@OverlayService).apply {
+    text="i"
+    textSize=16f
+    setTextColor(Color.WHITE)
+    gravity=Gravity.CENTER
+    typeface=android.graphics.Typeface.DEFAULT_BOLD
+    background=GradientDrawable().apply {
+     shape=GradientDrawable.OVAL
+     setColor(0xFF343A43.toInt())
+     setStroke(dp(1),0xFF4CAF50.toInt())
+    }
+    contentDescription="Givvy Goblin information"
+    setOnClickListener { showInfoDialog() }
+   }
+   addView(info,FrameLayout.LayoutParams(dp(30),dp(30),Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin=dp(8) })
   }
   val tabs=LinearLayout(this).apply {
    orientation=LinearLayout.VERTICAL
@@ -429,7 +446,28 @@ class OverlayService : Service() {
     contentDescription=label
     setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
      override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean) {
-      if(user) { val selected=minValue+v; settings.edit().putInt(key,selected).apply(); value.text=shown(selected); if(key=="competing_timer_threshold_seconds") refresh() }
+      if(user) {
+       val selected=minValue+v
+       settings.edit().putInt(key,selected).apply()
+       value.text=shown(selected)
+       when(key) {
+        "text_size" -> { overlayTextSize=selected.toFloat(); refresh() }
+        "panel_width" -> {
+         panelWidth=selected
+         panelParams?.let { params -> params.width=dp(panelWidth); try{panel?.let{wm.updateViewLayout(it,params)}}catch(_:Exception){} }
+        }
+        "panel_height" -> {
+         panelHeight=selected
+         panelParams?.let { params -> params.height=dp(panelHeight); try{panel?.let{wm.updateViewLayout(it,params)}}catch(_:Exception){} }
+        }
+        "opacity" -> {
+         opacity=selected
+         panel?.background=rounded(0xFF202432.toInt(),opacity)
+         bubble?.background=rounded(0xFF4055AA.toInt(),opacity)
+        }
+        "competing_timer_threshold_seconds" -> refresh()
+       }
+      }
      }
      override fun onStartTrackingTouch(seek:SeekBar?){}
      override fun onStopTrackingTouch(seek:SeekBar?){}
@@ -583,17 +621,35 @@ class OverlayService : Service() {
      slider("Overlay window height","panel_height",180,660,panelHeight," dp")
      heading("Appearance")
      slider("Panel opacity","opacity",70,255,opacity,"")
-     body.addView(solidButton("Apply adjustments") {
-
-       overlayTextSize=settings.getInt("text_size",overlayTextSize.toInt()).coerceIn(10,24).toFloat()
-       panelWidth=settings.getInt("panel_width",panelWidth).coerceIn(160,440)
-       panelHeight=settings.getInt("panel_height",panelHeight).coerceIn(180,660)
-       opacity=settings.getInt("opacity",opacity).coerceIn(70,255)
-       panel?.background=rounded(0xFF202432.toInt(),opacity)
-       bubble?.background=rounded(0xFF4055AA.toInt(),opacity)
-       panelParams?.let { params -> params.width=dp(panelWidth); params.height=dp(panelHeight); try{panel?.let{wm.updateViewLayout(it,params)}}catch(_:Exception){} }
-       refresh()
-       Toast.makeText(this@OverlayService,"Adjustments applied",Toast.LENGTH_SHORT).show()
+     body.addView(solidButton("Default Settings") {
+      val confirm=AlertDialog.Builder(this@OverlayService)
+       .setTitle("Restore default adjustments?")
+       .setMessage("This will reset only the Overlay Adjustments settings to their defaults.")
+       .setNegativeButton("Cancel",null)
+       .setPositiveButton("Restore") { _,_ ->
+        overlayTextSize=15f
+        panelWidth=300
+        panelHeight=420
+        opacity=210
+        settings.edit()
+         .putInt("text_size",15)
+         .putInt("panel_width",300)
+         .putInt("panel_height",420)
+         .putInt("opacity",210)
+         .apply()
+        panel?.background=rounded(0xFF202432.toInt(),opacity)
+        bubble?.background=rounded(0xFF4055AA.toInt(),opacity)
+        panelParams?.let { params ->
+         params.width=dp(panelWidth)
+         params.height=dp(panelHeight)
+         try{panel?.let{wm.updateViewLayout(it,params)}}catch(_:Exception){}
+        }
+        refresh()
+        renderTab("Adjustments")
+       }
+       .create()
+      confirm.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+      confirm.show()
      })
     }
    }
@@ -670,6 +726,42 @@ class OverlayService : Service() {
     }
    }
   }
+  dialog.show()
+ }
+ private fun showInfoDialog() {
+  val content=LinearLayout(this).apply {
+   orientation=LinearLayout.VERTICAL
+   setPadding(dp(18),dp(12),dp(18),dp(12))
+   setBackgroundColor(0xFF202432.toInt())
+  }
+  fun infoLine(label:String,value:String) {
+   content.addView(TextView(this).apply {
+    text=label
+    textSize=12f
+    setTextColor(0xFFBBBBBB.toInt())
+    setPadding(0,dp(6),0,0)
+   })
+   content.addView(TextView(this).apply {
+    text=value
+    textSize=16f
+    setTextColor(Color.WHITE)
+   })
+  }
+  infoLine("App","Givvy Goblin")
+  infoLine("Version",BuildConfig.VERSION_NAME)
+  infoLine("Build",BuildConfig.VERSION_CODE.toString())
+  content.addView(TextView(this).apply {
+   text="More information coming soon."
+   textSize=12f
+   setTextColor(0xFFBBBBBB.toInt())
+   setPadding(0,dp(14),0,0)
+  })
+  val dialog=AlertDialog.Builder(this)
+   .setTitle("About Givvy Goblin")
+   .setView(content)
+   .setPositiveButton("Done",null)
+   .create()
+  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
  private fun showIgnoreConfirmation(name:String) {
