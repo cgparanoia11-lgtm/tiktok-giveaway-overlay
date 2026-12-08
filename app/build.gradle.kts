@@ -11,6 +11,7 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
+        // Build 19: toolbar alignment, settings contrast, and removal cooldown.
         versionCode = 19
         versionName = "1.1"
     }
