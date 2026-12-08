@@ -15,8 +15,8 @@ android {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 35: connected conflict blocks trigger Smart Resolution; restore original removal selection.
-        versionCode = 35
+        // Build 36: move the master alert mute control to the top of Goblin Alerts.
+        versionCode = 36
         versionName = "1.1"
     }
 
