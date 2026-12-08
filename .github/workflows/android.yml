@@ -1,4 +1,5 @@
 name: Build Android APK
+# Build 26 source update: configurable timer highlights and full tracker shutdown.
 on:
   workflow_dispatch:
   push:
