@@ -7,12 +7,16 @@ android {
     namespace = "com.cgparanoia.giveawaytracker"
     compileSdk = 35
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        // Build 31: live auto-saved adjustments, defaults reset, and dynamic app info tab.
-        versionCode = 31
+        // Build 32: enable generated BuildConfig for dynamic app info; retains Build 31 features.
+        versionCode = 32
         versionName = "1.1"
     }
 
