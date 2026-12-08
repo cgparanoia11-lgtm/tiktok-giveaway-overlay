@@ -871,7 +871,8 @@ class OverlayService : Service() {
     orientation=LinearLayout.HORIZONTAL
     gravity=Gravity.CENTER_VERTICAL
     val verticalPadding = if(overlayTextSize <= 10f) 0 else 2
-    setPadding(dp(4),dp(verticalPadding),0,dp(verticalPadding))
+    // Use the full row width: move thumbnail and name 4dp closer to the left edge.
+    setPadding(0,dp(verticalPadding),0,dp(verticalPadding))
    }
    entry.thumbnail?.let { image ->
     line.addView(ImageView(this).apply {
