@@ -12,12 +12,12 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.cgparanoia.giveawaytracker"
+        // Separate package ID lets V2 Goblin install alongside the original app.
+        applicationId = "com.cgparanoia.givvygoblin.v2"
         minSdk = 26
         targetSdk = 35
-        // Build 40: add an on/off toggle for colored alert-threshold highlighting.
-        versionCode = 41
-        versionName = "2.0"
+        versionCode = 42
+        versionName = "2.1"
     }
 
     compileOptions {
