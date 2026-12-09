@@ -163,6 +163,7 @@ class ScreenCaptureService : Service() {
                         val response=Intent(ACTION_MANUAL_ADD_RESULT).setPackage(packageName)
                             .putExtra(EXTRA_STREAMER,if(manualSeconds>0) name else "")
                             .putExtra(EXTRA_SECONDS,manualSeconds)
+                            .putExtra(EXTRA_CAPTURED_AT,capturedAt)
                         sendBroadcast(response)
                     }
                     if(seconds!=null && name.isNotBlank() &&
@@ -175,6 +176,7 @@ class ScreenCaptureService : Service() {
                         }
                         val update = Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
                             .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name)
+                            .putExtra(EXTRA_CAPTURED_AT,capturedAt)
                         if (thumbnailBytes != null) {
                             update.putExtra(EXTRA_THUMBNAIL, thumbnailBytes)
                             lastThumbnailName = thumbnailKey
@@ -412,6 +414,7 @@ class ScreenCaptureService : Service() {
         const val EXTRA_RESULT_CODE="capture_result_code"
         const val EXTRA_DATA="capture_data"
         const val EXTRA_SECONDS="timer_seconds"
+        const val EXTRA_CAPTURED_AT="timer_captured_at_elapsed_realtime"
         const val EXTRA_STREAMER="streamer_name"
         const val EXTRA_THUMBNAIL="streamer_thumbnail"
         private const val CHANNEL_ID="giveaway_capture"
