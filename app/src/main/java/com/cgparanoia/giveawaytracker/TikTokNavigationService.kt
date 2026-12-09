@@ -114,12 +114,11 @@ class TikTokNavigationService : AccessibilityService() {
             launchTikTokForNavigation()
             return
         }
-        toast("Returning to TikTok Inbox to find $targetName…")
-        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-            fail("Android wouldn't perform Back before opening TikTok Inbox")
-            return
-        }
-        handler.postDelayed({ openInbox() }, 850L)
+
+        // Do not blindly press Back when TikTok is already open. First inspect
+        // the visible screen: the requested creator may already be the active LIVE.
+        toast("TikTok is already open; checking the current channel for $targetName…")
+        handler.postDelayed({ routeForegroundTikTokAfterHandoff() }, 300L)
     }
 
     private fun launchTikTokForNavigation() {
@@ -183,30 +182,35 @@ class TikTokNavigationService : AccessibilityService() {
      * in the background. Check that room before routing to Inbox so a tap on
      * the current creator does not unnecessarily leave the correct LIVE.
      */
-    private fun routeForegroundTikTokAfterHandoff() {
+    private fun routeForegroundTikTokAfterHandoff(attempt: Int = 0) {
         if (step != Step.OPEN_INBOX) return
+
+        // TikTok can raise its window before Accessibility publishes a usable
+        // root. Wait for that root instead of prematurely skipping the channel check.
         if (!isTikTokForeground()) {
-            openInbox(allowLoadWait = true)
+            if (attempt < 25) {
+                handler.postDelayed({ routeForegroundTikTokAfterHandoff(attempt + 1) }, 300L)
+            } else {
+                openInbox(allowLoadWait = true)
+            }
             return
         }
 
         val root = rootInActiveWindow
-        if (root == null) {
-            openInbox(allowLoadWait = true)
+        if (root == null || root.packageName?.toString() != TIKTOK_PACKAGE) {
+            if (attempt < 25) {
+                handler.postDelayed({ routeForegroundTikTokAfterHandoff(attempt + 1) }, 300L)
+            } else {
+                openInbox(allowLoadWait = true)
+            }
             return
         }
 
         if (isInsideTikTokLive()) {
-            val wanted = normalize(targetName)
-            val labels = findNodes(root) { true }.map { nodeText(it) }
-            val currentChannelMatches = wanted.length >= 4 && labels.any { label ->
-                val normalized = normalize(label.removePrefix("@"))
-                normalized == wanted || normalized.startsWith(wanted) ||
-                    (normalized.length >= 5 && normalized.contains(wanted))
-            }
-
-            if (currentChannelMatches) {
+            if (isCurrentLiveTarget(root)) {
                 step = Step.IDLE
+                coldLaunchPending = false
+                coldLaunchHandoffStarted = false
                 toast("Already in $targetName's LIVE; staying in the current channel.")
                 return
             }
@@ -221,8 +225,49 @@ class TikTokNavigationService : AccessibilityService() {
         }
 
         // TikTok was closed, or it resumed somewhere other than a LIVE room.
-        // Keep the established Inbox navigation and search sequence.
+        // Continue the normal Inbox and stream-search automation.
         openInbox(allowLoadWait = true)
+    }
+
+    /**
+     * Match only creator identity labels near the top of the LIVE screen.
+     * Chat text elsewhere on screen must never make a different LIVE look like
+     * the requested creator. Also accept a previously captured @handle.
+     */
+    private fun isCurrentLiveTarget(root: AccessibilityNodeInfo): Boolean {
+        val wanted = normalize(targetName)
+        if (wanted.length < 4) return false
+
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.height() <= 0) return false
+
+        val savedHandle = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getString(identityPreferenceKey(targetName), "")
+            ?.let(::normalize)
+            .orEmpty()
+
+        return findNodes(root) { node ->
+            val raw = nodeText(node)
+            if (raw.isBlank()) {
+                false
+            } else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                if (bounds.width() <= 0 || bounds.height() <= 0 ||
+                    bounds.top > screen.top + (screen.height() * 0.42f).toInt()) {
+                    false
+                } else {
+                    val visible = normalize(raw.removePrefix("@"))
+                    visible.length >= 4 && (
+                        visible == wanted ||
+                        (visible.length >= 5 && wanted.startsWith(visible)) ||
+                        visible.startsWith(wanted) ||
+                        (savedHandle.isNotBlank() && visible == savedHandle)
+                    )
+                }
+            }
+        }.isNotEmpty()
     }
 
     /**
