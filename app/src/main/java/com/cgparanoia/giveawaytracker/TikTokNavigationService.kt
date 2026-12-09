@@ -263,12 +263,12 @@ class TikTokNavigationService : AccessibilityService() {
         if (!isTikTokForeground()) { fail("TikTok left the foreground while opening Inbox"); return }
         val root = rootInActiveWindow ?: run { fail("Couldn't read TikTok's Inbox LIVE carousel"); return }
         if (!hasCarouselTarget()) { fail("Set Settings > Targeting > Carousel Swipe Location before navigating"); return }
-        val match = findInboxThumbnailCenter(root)
+        val match = findInboxNameBounds(root)
         if (match != null) {
             step = Step.VERIFY_LIVE
-            toast("Matched $targetName; tapping the center of its circular thumbnail…")
+            toast("Found creator name $targetName; tapping the text…")
             if (!tapScreenPoint(match.centerX(), match.centerY())) {
-                fail("Matched $targetName, but Android rejected the thumbnail-center tap")
+                fail("Found $targetName, but Android rejected the text tap")
                 return
             }
             handler.postDelayed({ verifyLiveOpened() }, 1800L)
@@ -324,10 +324,10 @@ class TikTokNavigationService : AccessibilityService() {
         }
 
         val y = target.centerY()
-        // Keep the proven 375ms drag speed, but shorten travel by 20%.
-        // Previous travel was 84% of the target width; new travel is 67.2%.
-        val startX = target.left + (target.width() * 0.836f).toInt()
-        val endX = target.left + (target.width() * 0.164f).toInt()
+        // Keep the proven 375ms drag speed. Shorten the current travel by another 10%.
+        // Current travel was 67.2% of target width; new travel is 60.48%.
+        val startX = target.left + (target.width() * 0.8024f).toInt()
+        val endX = target.left + (target.width() * 0.1976f).toInt()
         val holdStart = startX.toFloat()
         val holdPath = Path().apply {
             moveTo(holdStart, y.toFloat())
@@ -379,64 +379,44 @@ class TikTokNavigationService : AccessibilityService() {
      * the label with the closest image directly above it, then tap the image
      * center by screen coordinates (never a broad parent/card click).
      */
-    private fun findInboxThumbnailCenter(root: AccessibilityNodeInfo): Rect? {
-        val wanted = normalize(targetName)
+    /**
+     * Find the exact creator-name text inside the carousel target region.
+     * For this test, do not require or inspect thumbnail/image accessibility nodes.
+     * Tap the center of the matching text bounds directly.
+     */
+    private fun findInboxNameBounds(root: AccessibilityNodeInfo): Rect? {
+        val wanted = normalize(targetName.removePrefix("@"))
         if (wanted.length < 3) return null
         val target = carouselTargetRect(root) ?: return null
-        val nameNodes = findNodes(root) { node ->
+        val matches = findNodes(root) { node ->
             val label = normalize(nodeText(node).removePrefix("@"))
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
             label == wanted && bounds.width() > 0 && bounds.height() > 0 &&
                 Rect.intersects(bounds, target)
         }
-        val imageNodes = findNodes(root) { node ->
-            val className = node.className?.toString().orEmpty()
-            val description = node.contentDescription?.toString().orEmpty().lowercase()
-            val isImage = className.contains("Image", true) ||
-                description.contains("thumbnail") || description.contains("avatar") ||
-                description.contains("cover")
+        return matches.mapNotNull { node ->
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
-            isImage && bounds.width() >= 24 && bounds.height() >= 24 &&
-                Rect.intersects(bounds, target)
+            bounds.takeIf { it.width() > 0 && it.height() > 0 }
+        }.minByOrNull { bounds ->
+            // Prefer the most central exact-name label if TikTok exposes duplicates.
+            kotlin.math.abs(bounds.centerX() - target.centerX()) +
+                kotlin.math.abs(bounds.centerY() - target.centerY())
         }
-        for (nameNode in nameNodes) {
-            val nameBounds = Rect()
-            nameNode.getBoundsInScreen(nameBounds)
-            val candidates = imageNodes.mapNotNull { imageNode ->
-                val imageBounds = Rect()
-                imageNode.getBoundsInScreen(imageBounds)
-                val horizontalGap = kotlin.math.abs(imageBounds.centerX() - nameBounds.centerX())
-                val verticalGap = nameBounds.top - imageBounds.bottom
-                val aligned = horizontalGap <= maxOf(imageBounds.width(), target.width() / 8)
-                // Creator text sits immediately below its own circular thumbnail.
-                if (imageBounds.centerY() < nameBounds.centerY() &&
-                    verticalGap >= -nameBounds.height() / 2 &&
-                    verticalGap <= target.height() * 0.65f && aligned) {
-                    imageBounds
-                } else null
-            }.sortedBy { imageBounds ->
-                kotlin.math.abs(imageBounds.centerX() - nameBounds.centerX()) * 2 +
-                    kotlin.math.abs(nameBounds.top - imageBounds.bottom)
-            }
-            val selected = candidates.firstOrNull()
-            if (selected != null) return selected
-        }
-        return null
     }
 
-    /** Dispatch a short physical tap at the center of the matched thumbnail. */
+    /** Dispatch a short physical tap at the center of the matched creator-name text. */
     private fun tapScreenPoint(x: Int, y: Int): Boolean {
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 90L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                toast("Thumbnail-center tap completed; checking that $targetName opened…")
+                toast("Creator-name text tap completed; checking that $targetName opened…")
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                fail("Android cancelled the thumbnail-center tap for $targetName")
+                fail("Android cancelled the creator-name text tap for $targetName")
             }
         }, handler)
     }
