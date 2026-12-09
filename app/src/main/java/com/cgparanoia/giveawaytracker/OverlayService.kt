@@ -616,9 +616,9 @@ class OverlayService : Service() {
     }
     "Automation" -> {
      heading("Carousel Automation")
-     description("Adjust the timing and movement used when Goblin searches the LIVE carousel. Current defaults are centered on the proven navigation settings.")
+     description("Adjust carousel movement. Wait Time is the fallback only when TikTok doesn't expose a detectable refresh indicator; otherwise Goblin scans as soon as refresh finishes.")
      slider("Wait Time","automation_wait_time_seconds",1,5,3,"s")
-     description("Time Goblin waits after opening Inbox before checking or scrolling the LIVE carousel.")
+     description("Fallback wait if TikTok's refresh indicator isn't exposed to Accessibility. A detected refresh skips this wait.")
      slider("Swipe Speed","automation_swipe_speed_ms",70,270,170,"ms")
      description("Gesture duration. Lower values swipe faster; higher values swipe slower.")
      slider("Swipe Distance","automation_swipe_distance_percent",70,130,100,"%")
