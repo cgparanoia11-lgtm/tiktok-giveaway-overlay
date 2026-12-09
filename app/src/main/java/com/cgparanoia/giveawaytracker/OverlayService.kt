@@ -951,7 +951,7 @@ class OverlayService : Service() {
   }
   infoLine("App","Goblin v2.0")
   infoLine("Version",BuildConfig.VERSION_NAME)
-  infoLine("Build",BuildConfig.VERSION_CODE.toString())
+  infoLine("Build",BuildConfig.GOBLIN_BUILD_NUMBER)
   content.addView(TextView(this).apply {
    text="Taking over the world, one givvy at a time"
    textSize=12f
