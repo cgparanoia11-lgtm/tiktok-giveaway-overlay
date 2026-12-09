@@ -21,8 +21,11 @@ android {
         applicationId = "com.cgparanoia.givvygoblin.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 44
-        versionName = "2.1.2"
+        versionCode = 45
+        versionName = "2.1.3"
+        // GitHub Actions supplies the workflow run number for every APK build.
+        // This is the user-facing Goblin build number shown in Settings > Info.
+        buildConfigField("String", "GOBLIN_BUILD_NUMBER", "\"${System.getenv("GITHUB_RUN_NUMBER") ?: "LOCAL"}\"")
     }
 
     signingConfigs {
