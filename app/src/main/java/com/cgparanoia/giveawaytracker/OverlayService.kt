@@ -366,19 +366,21 @@ class OverlayService : Service() {
     tag="settingsHeaderTitle"
     setTextColor(0xFF63F542.toInt())
     gravity=Gravity.CENTER
-    setPadding(dp(82),0,dp(42),0)
+    setPadding(dp(70),0,dp(42),0)
    }
    addView(title,FrameLayout.LayoutParams(-1,-1))
    val goblinMark=ImageView(this@OverlayService).apply {
-    try {
-     val source=assets.open("goblin_start_button.png").use { BitmapFactory.decodeStream(it) }
-     val cropLeft=(source.width*0.40f).toInt().coerceIn(0,source.width-1)
-     setImageBitmap(Bitmap.createBitmap(source,cropLeft,0,source.width-cropLeft,source.height))
-     scaleType=ImageView.ScaleType.FIT_CENTER
-    } catch(_:Exception) { visibility=View.GONE }
-    contentDescription="Original Givvy Goblin slime artwork"
+    setImageResource(R.drawable.ic_launcher)
+    scaleType=ImageView.ScaleType.FIT_CENTER
+    contentDescription="Givvy Goblin character logo"
+    background=GradientDrawable().apply {
+     shape=GradientDrawable.OVAL
+     setColor(0xFF160B2B.toInt())
+     setStroke(dp(1),0xFF78E900.toInt())
+    }
+    clipToOutline=true
    }
-   addView(goblinMark,FrameLayout.LayoutParams(dp(76),dp(48),Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin=dp(7) })
+   addView(goblinMark,FrameLayout.LayoutParams(dp(58),dp(58),Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin=dp(7) })
    val info=TextView(this@OverlayService).apply {
     text="i"
     textSize=16f
@@ -412,8 +414,9 @@ class OverlayService : Service() {
     textSize=12f
     setTextColor(Color.WHITE)
     gravity=Gravity.CENTER
-    setPadding(dp(5),dp(6),dp(5),dp(6))
-    minHeight=dp(50)
+    setPadding(dp(5),dp(7),dp(5),dp(7))
+    minHeight=dp(48)
+    elevation=dp(2).toFloat()
     maxLines=2
     includeFontPadding=true
     background=GradientDrawable().apply {
@@ -448,8 +451,8 @@ class OverlayService : Service() {
    }
    tabs.addView(tabRow,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
-  fun heading(value:String) { body.addView(TextView(this).apply { text=value; textSize=16f; typeface=android.graphics.Typeface.DEFAULT_BOLD; setTextColor(0xFF72F34F.toInt()); setPadding(0,dp(12),0,dp(5)) }) }
-  fun description(value:String) { body.addView(TextView(this).apply { text=value; textSize=12f; setTextColor(0xFFB7C3B7.toInt()); setPadding(0,dp(2),0,dp(6)) }) }
+  fun heading(value:String) { body.addView(TextView(this).apply { text=value; textSize=16f; typeface=android.graphics.Typeface.DEFAULT_BOLD; setTextColor(0xFF9BFF00.toInt()); setPadding(0,dp(12),0,dp(5)) }) }
+  fun description(value:String) { body.addView(TextView(this).apply { text=value; textSize=12f; setTextColor(0xFFBDB1D0.toInt()); setPadding(0,dp(2),0,dp(6)) }) }
   fun toggle(label:String,key:String,initial:Boolean) {
    body.addView(Switch(this).apply { text=label; tag="alertWhiteText"; setTextColor(Color.WHITE); isChecked=settings.getBoolean(key,initial); setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply(); if(key=="colored_threshold_enabled") refresh() } })
   }
@@ -470,7 +473,7 @@ class OverlayService : Service() {
    val value=TextView(this).apply {
     text=shown(settings.getInt(key,initial).coerceIn(minValue,maxValue))
     textSize=13f
-    setTextColor(0xFFFFD36A.toInt())
+    setTextColor(0xFFB9FF65.toInt())
     gravity=Gravity.END
    }
    body.addView(title,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
@@ -519,8 +522,8 @@ class OverlayService : Service() {
      setStroke(dp(1),if(isSelected)0xFF39E52B.toInt() else 0xFF345331.toInt())
     }
     button.alpha=1f
-    if(isSelected) { button.setTextColor(Color.BLACK); button.typeface=android.graphics.Typeface.DEFAULT_BOLD }
-    else { button.setTextColor(Color.WHITE); button.typeface=android.graphics.Typeface.DEFAULT }
+    if(isSelected) { button.setTextColor(0xFF171126.toInt()); button.typeface=android.graphics.Typeface.DEFAULT_BOLD }
+    else { button.setTextColor(0xFFE9E1F5.toInt()); button.typeface=android.graphics.Typeface.DEFAULT_BOLD }
    }
    when(selected) {
     "Goblin Alerts" -> {
