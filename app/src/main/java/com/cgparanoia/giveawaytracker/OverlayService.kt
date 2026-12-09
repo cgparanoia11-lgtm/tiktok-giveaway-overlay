@@ -1090,19 +1090,26 @@ class OverlayService : Service() {
     // Use the full row width: move thumbnail and name 4dp closer to the left edge.
     setPadding(0,dp(verticalPadding),0,dp(verticalPadding))
    }
-   // The thumbnail is the only tap target for opening this creator's LIVE.
-   // Keep a placeholder hit target when OCR has not produced a thumbnail yet.
-   val thumbnailView=ImageView(this).apply {
-    entry.thumbnail?.let { setImageDrawable(BitmapDrawable(resources,it)) }
-    scaleType=ImageView.ScaleType.CENTER_CROP
-    background=GradientDrawable().apply { shape=GradientDrawable.OVAL; setColor(Color.DKGRAY) }
-    clipToOutline=true
+   // Give the thumbnail a reliable 48dp touch target while keeping the
+   // visible artwork at its original 30dp size. The parent owns the click so
+   // taps on the image and its surrounding touch padding reach the same path.
+   val thumbnailTapTarget=FrameLayout(this).apply {
     contentDescription="Open ${entry.name}'s TikTok LIVE"
     isClickable=true
     isFocusable=true
     setOnClickListener { openStreamInTikTok(entry.name) }
+    val thumbnailView=ImageView(this@OverlayService).apply {
+     entry.thumbnail?.let { setImageDrawable(BitmapDrawable(resources,it)) }
+     scaleType=ImageView.ScaleType.CENTER_CROP
+     background=GradientDrawable().apply { shape=GradientDrawable.OVAL; setColor(Color.DKGRAY) }
+     clipToOutline=true
+     isClickable=false
+     isFocusable=false
+     importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    addView(thumbnailView,FrameLayout.LayoutParams(dp(30),dp(30),Gravity.CENTER))
    }
-   line.addView(thumbnailView,LinearLayout.LayoutParams(dp(30),dp(30)).apply { rightMargin=dp(6) })
+   line.addView(thumbnailTapTarget,LinearLayout.LayoutParams(dp(48),dp(48)).apply { rightMargin=dp(0) })
    val nameView=TextView(this).apply {
     text=entry.name
     textSize=overlayTextSize
