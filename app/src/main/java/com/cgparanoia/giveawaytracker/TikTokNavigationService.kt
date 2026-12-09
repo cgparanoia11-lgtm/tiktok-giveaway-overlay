@@ -125,14 +125,27 @@ class TikTokNavigationService : AccessibilityService() {
     private fun identityPreferenceKey(name: String): String =
         "stream_identity_" + normalize(name)
 
+    private fun retryVisibleIdentityCapture() {
+        if (pendingIdentityName.isNotBlank() &&
+            android.os.SystemClock.elapsedRealtime() <= pendingIdentityUntil) {
+            handler.postDelayed({ captureVisibleIdentity() }, 400L)
+        }
+    }
+
     private fun captureVisibleIdentity() {
         if (pendingIdentityName.isBlank() ||
             android.os.SystemClock.elapsedRealtime() > pendingIdentityUntil) {
             pendingIdentityName = ""
             return
         }
-        if (!isTikTokForeground()) return
-        val root = rootInActiveWindow ?: return
+        if (!isTikTokForeground()) {
+            retryVisibleIdentityCapture()
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            retryVisibleIdentityCapture()
+            return
+        }
         val screen = Rect()
         root.getBoundsInScreen(screen)
         val target = normalize(pendingIdentityName)
@@ -145,7 +158,10 @@ class TikTokNavigationService : AccessibilityService() {
                     (normalize(text).contains(target) || target.contains(normalize(text)))
             }
         }.isNotEmpty()
-        if (!visibleName) return
+        if (!visibleName) {
+            retryVisibleIdentityCapture()
+            return
+        }
         val handles = findNodes(root) { node ->
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
@@ -161,6 +177,10 @@ class TikTokNavigationService : AccessibilityService() {
                 .apply()
             toast("Saved TikTok account identity for $pendingIdentityName")
             pendingIdentityName = ""
+        } else {
+            // Accessibility may publish the creator handle a moment after the
+            // stream row is detected. Retry briefly instead of silently losing it.
+            retryVisibleIdentityCapture()
         }
     }
 
