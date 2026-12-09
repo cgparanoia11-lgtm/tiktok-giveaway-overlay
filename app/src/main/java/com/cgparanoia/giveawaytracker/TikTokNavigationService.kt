@@ -323,19 +323,30 @@ class TikTokNavigationService : AccessibilityService() {
                 (normalized.startsWith(wanted) && normalized.length - wanted.length <= 4) ||
                 (wanted.startsWith(normalized) && normalized.length >= 5)
             matches && bounds.width() > 0 && bounds.height() > 0 &&
-                bounds.top >= screen.top + (screen.height() * 0.12f).toInt()
+                bounds.top >= screen.top + (screen.height() * 0.10f).toInt() &&
+                bounds.top <= screen.top + (screen.height() * 0.28f).toInt()
         }
         for (nameNode in nameNodes) {
             var row: AccessibilityNodeInfo? = nameNode
             repeat(7) {
                 val candidate = row ?: return@repeat
-                if (containsInboxThumbnail(candidate) && candidate.isClickable) return candidate
+                val rowBounds = Rect(); candidate.getBoundsInScreen(rowBounds)
+                val carouselRow = rowBounds.top >= screen.top + (screen.height() * 0.10f).toInt() &&
+                    rowBounds.top <= screen.top + (screen.height() * 0.28f).toInt() &&
+                    rowBounds.width() < screen.width() * 0.60f &&
+                    rowBounds.height() < screen.height() * 0.28f
+                if (carouselRow && containsInboxThumbnail(candidate) && candidate.isClickable) return candidate
                 row = candidate.parent
             }
             row = nameNode.parent
             repeat(7) {
                 val candidate = row ?: return@repeat
-                if (containsInboxThumbnail(candidate)) {
+                val rowBounds = Rect(); candidate.getBoundsInScreen(rowBounds)
+                val carouselRow = rowBounds.top >= screen.top + (screen.height() * 0.10f).toInt() &&
+                    rowBounds.top <= screen.top + (screen.height() * 0.28f).toInt() &&
+                    rowBounds.width() < screen.width() * 0.60f &&
+                    rowBounds.height() < screen.height() * 0.28f
+                if (carouselRow && containsInboxThumbnail(candidate)) {
                     var clickable: AccessibilityNodeInfo? = candidate
                     repeat(4) {
                         val clickCandidate = clickable ?: return@repeat
