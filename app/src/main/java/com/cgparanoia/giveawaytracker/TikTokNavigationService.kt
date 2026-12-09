@@ -19,8 +19,9 @@ class TikTokNavigationService : AccessibilityService() {
     private var pendingIdentityName = ""
     private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
+    private var lastNavigationRequestAt = 0L
 
-    private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
+    private enum class Step { IDLE, WAIT_FOR_TIKTOK, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
 
     private val identityReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -62,9 +63,86 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun beginNavigation(name: String) {
+        val requestedName = name.replace(Regex("[.…]+\\s*$"), "").trim()
+        if (requestedName.isBlank()) {
+            fail("The stream name only contained an ellipsis")
+            return
+        }
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        // Ignore duplicate broadcasts for the same tap while its navigation is
+        // already running, and debounce a near-simultaneous duplicate delivery.
+        if (step != Step.IDLE && normalize(requestedName) == normalize(targetName)) {
+            toast("Already switching to $targetName…")
+            return
+        }
+        if (normalize(requestedName) == normalize(targetName) &&
+            now - lastNavigationRequestAt < 1400L) return
+
         handler.removeCallbacksAndMessages(null)
-        targetName = name.replace(Regex("[.…]+\\s*$"), "").trim()
-        if (targetName.isBlank()) { fail("The stream name only contained an ellipsis"); return }
+        targetName = requestedName
+        lastNavigationRequestAt = now
+
+        if (!isTikTokForeground()) {
+            bringTikTokForward()
+            return
+        }
+        continueNavigationInTikTok()
+    }
+
+    private fun bringTikTokForward() {
+        step = Step.WAIT_FOR_TIKTOK
+        val launchIntent = packageManager.getLaunchIntentForPackage(TIKTOK_PACKAGE)
+        if (launchIntent == null) {
+            fail("Couldn't find TikTok on this device")
+            return
+        }
+        try {
+            // NEW_TASK brings an existing TikTok task back to the foreground
+            // when it is merely minimized, and launches it when fully closed.
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(launchIntent)
+            toast("Bringing TikTok forward; starting the stream switch…")
+            waitForTikTokForeground(0)
+        } catch (_: Exception) {
+            fail("Couldn't bring TikTok to the foreground")
+        }
+    }
+
+    private fun waitForTikTokForeground(attempt: Int) {
+        if (step != Step.WAIT_FOR_TIKTOK) return
+        if (isTikTokForeground()) {
+            // Let TikTok finish restoring its visible screen before inspecting it.
+            handler.postDelayed({
+                if (step == Step.WAIT_FOR_TIKTOK && isTikTokForeground()) {
+                    continueNavigationInTikTok()
+                } else if (step == Step.WAIT_FOR_TIKTOK) {
+                    waitForTikTokForeground(attempt + 1)
+                }
+            }, 350L)
+            return
+        }
+        if (attempt >= 40) {
+            fail("TikTok didn't become ready. Tap the thumbnail again once TikTok is open.")
+            return
+        }
+        handler.postDelayed({ waitForTikTokForeground(attempt + 1) }, 250L)
+    }
+
+    private fun continueNavigationInTikTok() {
+        if (!isTikTokForeground()) {
+            fail("TikTok isn't ready to navigate yet")
+            return
+        }
+
+        // If TikTok resumed on the exact selected LIVE, keep it open. Backing
+        // out here would send the user away from the channel they just selected.
+        if (isCurrentTargetLive()) {
+            step = Step.IDLE
+            toast("Already in $targetName's LIVE. Staying on this channel.")
+            return
+        }
+
         val savedHandle = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
             .getString(identityPreferenceKey(targetName), null)?.trim()?.removePrefix("@").orEmpty()
         if (savedHandle.matches(Regex("[A-Za-z0-9._]{2,24}"))) {
@@ -94,9 +172,14 @@ class TikTokNavigationService : AccessibilityService() {
             fail("TikTok isn't in the foreground. Open TikTok and try again.")
             return
         }
+        if (isCurrentTargetLive()) {
+            step = Step.IDLE
+            toast("Already in $targetName's LIVE. Staying on this channel.")
+            return
+        }
 
         // TikTok often rejects a LIVE deep link while another LIVE room is
-        // still active. Leave the current room first, then open the target.
+        // still active. Leave a different room first, then open the target.
         if (isInsideTikTokLive()) {
             toast("Leaving the current LIVE before switching to $targetName…")
             if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
@@ -136,6 +219,32 @@ class TikTokNavigationService : AccessibilityService() {
         val roomSignals = listOf("comment", "gift", "share", "send", "viewer")
             .count { signal -> allText.contains(signal) }
         return roomSignals >= 2
+    }
+
+    private fun isCurrentTargetLive(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return false
+
+        val labels = findNodes(root) { true }.map { nodeText(it) }
+        val allText = labels.joinToString(" ").lowercase()
+        val roomSignals = listOf("comment", "gift", "share", "send", "viewer")
+            .count { signal -> allText.contains(signal) }
+        if (roomSignals < 2) return false
+
+        val wanted = normalize(targetName)
+        if (wanted.isBlank()) return false
+        val savedHandle = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getString(identityPreferenceKey(targetName), null)
+            ?.trim()?.removePrefix("@").orEmpty()
+        val handle = normalize(savedHandle)
+
+        // Require a full display-name or saved-handle match; do not treat a
+        // partial prefix as proof that TikTok is already on the requested LIVE.
+        return labels.any { raw ->
+            val label = normalize(raw.removePrefix("@"))
+            label == wanted || label == wanted + "live" ||
+                (handle.isNotBlank() && (label == handle || label == handle + "live"))
+        }
     }
 
     private fun verifySavedLiveOrFallback(handle: String) {
