@@ -30,6 +30,10 @@ class TikTokNavigationService : AccessibilityService() {
     @Volatile private var refreshIndicatorSeen = false
     private var refreshGestureCompleted = false
     private var refreshStartedAt = 0L
+    // Track package-level foreground transitions, not every TikTok window change.
+    // This lets capture reacquire creator names after TikTok is reopened without
+    // resetting OCR stabilization while the user moves around inside TikTok.
+    private var lastWindowPackage = ""
     // Soft scan watches the Accessibility tree during the active carousel drag.
     // It records a candidate only; fresh post-gesture verification owns all taps.
     private var softScanPollingActive = false
@@ -1174,6 +1178,15 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
+        if (event?.eventType == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val eventPackage = event.packageName?.toString().orEmpty()
+            if (eventPackage.isNotBlank()) {
+                if (eventPackage == TIKTOK_PACKAGE && lastWindowPackage != TIKTOK_PACKAGE) {
+                    sendBroadcast(Intent(ScreenCaptureService.ACTION_TIKTOK_RESUMED).setPackage(packageName))
+                }
+                lastWindowPackage = eventPackage
+            }
+        }
         // A cold launch may publish the TikTok window event before its root is
         // readable. Start the same pending navigation from that event; openInbox
         // retries until TikTok's Accessibility tree is ready.
