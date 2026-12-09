@@ -8,7 +8,8 @@ val signingStorePassword = System.getenv("V2_GOBLIN_STORE_PASSWORD")
 val signingKeyAlias = System.getenv("V2_GOBLIN_KEY_ALIAS")
 val signingKeyPassword = System.getenv("V2_GOBLIN_KEY_PASSWORD")
 
-val goblinBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 45
+// Keep the restored Build 287 source installable over the user's current Build 295.
+val goblinBuildNumber = maxOf(System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 45, 296)
 
 android {
     namespace = "com.cgparanoia.giveawaytracker"
