@@ -599,9 +599,9 @@ class TikTokNavigationService : AccessibilityService() {
                 val totalDelta = endX.toFloat() - dragStartX
                 val segmentCount = ((speedMs + 44L) / 45L).toInt().coerceAtLeast(1)
                 val segmentDuration = (speedMs / segmentCount).coerceAtLeast(20L)
-                var dispatchNextSegment: ((
+                var dispatchNextSegment: (
                     GestureDescription.StrokeDescription, Float, Int
-                ) -> Unit)? = null
+                ) -> Unit = { _, _, _ -> }
 
                 fun stopSoftScan() {
                     softScanPollingActive = false
@@ -615,7 +615,7 @@ class TikTokNavigationService : AccessibilityService() {
                         // The current segment has completed. Release the continuing
                         // touch with only a tiny forward movement, then immediately
                         // re-read the settled Accessibility tree before any tap.
-                        val releaseX = fromX + if (endX < fromX) -2f else 2f
+                        val releaseX = fromX + if (endX.toFloat() < fromX) -2f else 2f
                         val releasePath = Path().apply {
                             moveTo(fromX, y.toFloat())
                             lineTo(releaseX, y.toFloat())
@@ -660,7 +660,7 @@ class TikTokNavigationService : AccessibilityService() {
                                     toast("Target spotted as scrolling finished; confirming $targetName…")
                                     handler.postDelayed(onComplete, 90L)
                                 } else if (willContinue) {
-                                    dispatchNextSegment?.invoke(segmentStroke, nextX, nextIndex)
+                                    dispatchNextSegment(segmentStroke, nextX, nextIndex)
                                 } else {
                                     stopSoftScan()
                                     toast("Swipe test: Android completed the left drag")
@@ -679,7 +679,7 @@ class TikTokNavigationService : AccessibilityService() {
                     }
                 }
 
-                dispatchNextSegment?.invoke(holdStroke, dragStartX, 0)
+                dispatchNextSegment(holdStroke, dragStartX, 0)
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
