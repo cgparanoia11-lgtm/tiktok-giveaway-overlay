@@ -1,10 +1,10 @@
 name: Build Android APK
-# V2 Goblin app identity build: separate package, display name, and launcher icon.
+# V2 Goblin uses a persistent signing key so builds install as in-place updates.
 on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [ main, v1.1, v2, v2-merge-v11, v2-click-to-live, v2-goblin-identity ]
+    branches: [ main, v1.1, v2, v2-merge-v11, v2-click-to-live, v2-goblin-identity, v2-capture-stream-identity ]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,9 +17,26 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Build debug APK
-        run: gradle assembleDebug
+      - name: Prepare permanent V2 Goblin signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.V2_GOBLIN_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.V2_GOBLIN_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.V2_GOBLIN_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.V2_GOBLIN_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::V2 Goblin signing secrets are not configured. Add the four V2_GOBLIN_* Actions secrets before building."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/v2-goblin-release.jks"
+          echo "V2_GOBLIN_KEYSTORE_PATH=$RUNNER_TEMP/v2-goblin-release.jks" >> "$GITHUB_ENV"
+          echo "V2_GOBLIN_STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "V2_GOBLIN_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "V2_GOBLIN_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+      - name: Build signed V2 Goblin APK
+        run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: giveaway-tracker-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: v2-goblin-signed-apk
+          path: app/build/outputs/apk/release/app-release.apk

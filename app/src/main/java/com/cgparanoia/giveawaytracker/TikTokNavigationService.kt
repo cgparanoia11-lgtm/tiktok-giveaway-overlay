@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,9 +16,22 @@ import android.widget.Toast
 class TikTokNavigationService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var targetName = ""
+    private var pendingIdentityName = ""
+    private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
 
-    private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE }
+    private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
+
+    private val identityReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_CAPTURE_IDENTITY) return
+            val name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty()
+            if (name.isBlank()) return
+            pendingIdentityName = name
+            pendingIdentityUntil = android.os.SystemClock.elapsedRealtime() + 6500L
+            captureVisibleIdentity()
+        }
+    }
 
     private val requestReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -37,9 +51,12 @@ class TikTokNavigationService : AccessibilityService() {
         val filter = IntentFilter(ACTION_NAVIGATE)
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             registerReceiver(requestReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(identityReceiver, IntentFilter(ACTION_CAPTURE_IDENTITY), Context.RECEIVER_NOT_EXPORTED)
         } else {
             @Suppress("DEPRECATION")
             registerReceiver(requestReceiver, filter)
+            @Suppress("DEPRECATION")
+            registerReceiver(identityReceiver, IntentFilter(ACTION_CAPTURE_IDENTITY))
         }
     }
 
@@ -47,16 +64,104 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         targetName = name.replace(Regex("[.…]+\\s*$"), "").trim()
         if (targetName.isBlank()) { fail("The stream name only contained an ellipsis"); return }
+        val savedHandle = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getString(identityPreferenceKey(targetName), null)?.trim()?.removePrefix("@").orEmpty()
+        if (savedHandle.matches(Regex("[A-Za-z0-9._]{2,24}"))) {
+            openSavedLive(savedHandle)
+        } else {
+            beginSearchNavigation()
+        }
+    }
+
+    private fun beginSearchNavigation() {
         step = Step.OPEN_INBOX
-        toast("Finding $targetName using TikTok Inbox search…")
-        // The user opened this Live from the Inbox LIVE creators row.
-        toast("Step 1/5: backing out of the current Live")
+        toast("No saved TikTok username for $targetName; using TikTok search")
         val backed = performGlobalAction(GLOBAL_ACTION_BACK)
         if (!backed) {
-            fail("Step 1 failed: Android wouldn't perform Back")
+            fail("Android wouldn't perform Back before TikTok search")
             return
         }
         handler.postDelayed({ openInbox() }, 850L)
+    }
+
+    private fun openSavedLive(handle: String) {
+        if (!isTikTokForeground()) {
+            fail("TikTok isn't in the foreground. Open TikTok and try again.")
+            return
+        }
+        step = Step.OPEN_SAVED_LIVE
+        toast("Opening saved LIVE identity for $targetName…")
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/@$handle/live"))
+                .setPackage(TIKTOK_PACKAGE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            handler.postDelayed({ verifySavedLiveOrFallback(handle) }, 2200L)
+        } catch (_: Exception) {
+            toast("Saved LIVE link couldn't open; falling back to TikTok search")
+            beginSearchNavigation()
+        }
+    }
+
+    private fun verifySavedLiveOrFallback(handle: String) {
+        if (step != Step.OPEN_SAVED_LIVE) return
+        val root = rootInActiveWindow
+        val labels = if (root == null) emptyList() else findNodes(root) { true }.map { nodeText(it).lowercase() }
+        val allText = labels.joinToString(" ")
+        val wanted = normalize(targetName)
+        val nameVisible = labels.any { normalize(it.removePrefix("@")).contains(wanted) } ||
+            labels.any { normalize(it.removePrefix("@")) == normalize(handle) }
+        val roomSignals = listOf("comment", "gift", "share", "send", "viewer")
+            .count { signal -> allText.contains(signal) }
+        if (isTikTokForeground() && nameVisible && roomSignals >= 2) {
+            step = Step.IDLE
+            toast("You're in $targetName's LIVE. Timers are still running.")
+        } else {
+            toast("Saved link didn't verify as the correct LIVE; trying TikTok search")
+            beginSearchNavigation()
+        }
+    }
+
+    private fun identityPreferenceKey(name: String): String =
+        "stream_identity_" + normalize(name)
+
+    private fun captureVisibleIdentity() {
+        if (pendingIdentityName.isBlank() ||
+            android.os.SystemClock.elapsedRealtime() > pendingIdentityUntil) {
+            pendingIdentityName = ""
+            return
+        }
+        if (!isTikTokForeground()) return
+        val root = rootInActiveWindow ?: return
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        val target = normalize(pendingIdentityName)
+        val visibleName = findNodes(root) { node ->
+            val text = nodeText(node)
+            if (text.isBlank() || normalize(text).length < 4) false else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                bounds.top <= screen.top + (screen.height() * 0.38f).toInt() &&
+                    (normalize(text).contains(target) || target.contains(normalize(text)))
+            }
+        }.isNotEmpty()
+        if (!visibleName) return
+        val handles = findNodes(root) { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            val text = nodeText(node)
+            bounds.top >= screen.top && bounds.top <= screen.top + (screen.height() * 0.30f).toInt() &&
+                Regex("@([A-Za-z0-9._]{2,24})").containsMatchIn(text)
+        }.mapNotNull { node ->
+            Regex("@([A-Za-z0-9._]{2,24})").find(nodeText(node))?.groupValues?.getOrNull(1)
+        }.distinct()
+        if (handles.size == 1) {
+            getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+                .putString(identityPreferenceKey(pendingIdentityName), handles.first())
+                .apply()
+            toast("Saved TikTok account identity for $pendingIdentityName")
+            pendingIdentityName = ""
+        }
     }
 
     private fun openInbox() {
@@ -443,7 +548,8 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
-        // Navigation is driven by explicit overlay taps, not background screen monitoring.
+        // Quietly capture an exposed @handle while the user browses TikTok.
+        captureVisibleIdentity()
     }
 
     override fun onInterrupt() {
@@ -453,12 +559,14 @@ class TikTokNavigationService : AccessibilityService() {
 
     override fun onDestroy() {
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
     companion object {
         const val ACTION_NAVIGATE = "com.cgparanoia.giveawaytracker.NAVIGATE_TIKTOK_STREAM"
+        const val ACTION_CAPTURE_IDENTITY = "com.cgparanoia.giveawaytracker.CAPTURE_STREAM_IDENTITY"
         const val EXTRA_NAME = "stream_name"
         private const val TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
     }
