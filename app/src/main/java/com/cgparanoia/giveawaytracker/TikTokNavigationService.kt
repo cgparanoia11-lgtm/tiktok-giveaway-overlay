@@ -260,6 +260,7 @@ class TikTokNavigationService : AccessibilityService() {
     private fun scanInboxStreamList(attempt: Int) {
         if (!isTikTokForeground()) { fail("TikTok left the foreground while opening Inbox"); return }
         val root = rootInActiveWindow ?: run { fail("Couldn't read TikTok's Inbox LIVE carousel"); return }
+        if (!hasCarouselTarget()) { fail("Set Settings > Targeting > Carousel Swipe Location before navigating"); return }
         val match = findInboxRowMatch(root)
         if (match != null) {
             if (clickNodeOrParent(match)) {
@@ -285,20 +286,15 @@ class TikTokNavigationService : AccessibilityService() {
      */
     private fun swipeInboxCarouselLeft(onComplete: () -> Unit) {
         val root = rootInActiveWindow ?: run { fail("Inbox disappeared before scrolling the LIVE carousel"); return }
-        val bounds = Rect()
-        root.getBoundsInScreen(bounds)
-        // Aim through the middle of the top LIVE carousel, not the page body.
-        // Use nearly the full carousel width to make TikTok recognize horizontal intent.
-        val y = bounds.top + (bounds.height() * 0.22f).toInt()
-        val startX = bounds.left + (bounds.width() * 0.94f).toInt()
-        val endX = bounds.left + (bounds.width() * 0.06f).toInt()
-        val path = Path().apply {
-            moveTo(startX.toFloat(), y.toFloat())
-            lineTo(endX.toFloat(), y.toFloat())
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 380L))
-            .build()
+        val target = carouselTargetRect(root) ?: run { fail("Carousel target is not set"); return }
+        val y=target.centerY()
+        val startX=target.right-(target.width()*0.08f).toInt()
+        val endX=target.left+(target.width()*0.08f).toInt()
+        val holdPath=Path().apply { moveTo(startX.toFloat(),y.toFloat()) }
+        val hold=GestureDescription.StrokeDescription(holdPath,0L,300L,true)
+        val dragPath=Path().apply { moveTo(startX.toFloat(),y.toFloat());lineTo(endX.toFloat(),y.toFloat()) }
+        val drag=hold.continueStroke(dragPath,0L,750L,false)
+        val gesture=GestureDescription.Builder().addStroke(hold).addStroke(drag).build()
         if (!dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 toast("Horizontal LIVE carousel swipe sent")
@@ -321,25 +317,21 @@ class TikTokNavigationService : AccessibilityService() {
         val wanted = normalize(targetName)
         if (wanted.length < 3) return null
         val screen = Rect(); root.getBoundsInScreen(screen)
+        val target = carouselTargetRect(root) ?: return null
         val nameNodes = findNodes(root) { node ->
             val label = nodeText(node); val normalized = normalize(label.removePrefix("@"))
             val bounds = Rect(); node.getBoundsInScreen(bounds)
             val matches = normalized == wanted ||
                 (normalized.startsWith(wanted) && normalized.length - wanted.length <= 4) ||
                 (wanted.startsWith(normalized) && normalized.length >= 5)
-            matches && bounds.width() > 0 && bounds.height() > 0 &&
-                bounds.top >= screen.top + (screen.height() * 0.10f).toInt() &&
-                bounds.top <= screen.top + (screen.height() * 0.28f).toInt()
+            matches && bounds.width() > 0 && bounds.height() > 0 && Rect.intersects(bounds,target)
         }
         for (nameNode in nameNodes) {
             var row: AccessibilityNodeInfo? = nameNode
             repeat(7) {
                 val candidate = row ?: return@repeat
                 val rowBounds = Rect(); candidate.getBoundsInScreen(rowBounds)
-                val carouselRow = rowBounds.top >= screen.top + (screen.height() * 0.10f).toInt() &&
-                    rowBounds.top <= screen.top + (screen.height() * 0.28f).toInt() &&
-                    rowBounds.width() < screen.width() * 0.60f &&
-                    rowBounds.height() < screen.height() * 0.28f
+                val carouselRow = Rect.intersects(rowBounds,target) && rowBounds.width() < target.width()*0.85f && rowBounds.height() < target.height()*0.95f
                 if (carouselRow && containsInboxThumbnail(candidate) && candidate.isClickable) return candidate
                 row = candidate.parent
             }
@@ -378,6 +370,21 @@ class TikTokNavigationService : AccessibilityService() {
     /**
      * Use TikTok's main Inbox search bar, not the small LIVE-row search.
      */
+    private fun hasCarouselTarget():Boolean =
+        getSharedPreferences("overlay_settings",Context.MODE_PRIVATE).getBoolean("carousel_target_saved",false)
+    private fun carouselTargetRect(root:AccessibilityNodeInfo):Rect? {
+        val prefs=getSharedPreferences("overlay_settings",Context.MODE_PRIVATE)
+        if(!prefs.getBoolean("carousel_target_saved",false))return null
+        val rootBounds=Rect();root.getBoundsInScreen(rootBounds);val dm=resources.displayMetrics
+        val l=prefs.getInt("carousel_target_left",0)/10000f;val t=prefs.getInt("carousel_target_top",0)/10000f
+        val r=prefs.getInt("carousel_target_right",10000)/10000f;val b=prefs.getInt("carousel_target_bottom",10000)/10000f
+        val fullW=dm.widthPixels.toFloat().coerceAtLeast(1f);val fullH=dm.heightPixels.toFloat().coerceAtLeast(1f)
+        return Rect((rootBounds.left+l*fullW).toInt().coerceAtLeast(rootBounds.left),
+         (rootBounds.top+t*fullH).toInt().coerceAtLeast(rootBounds.top),
+         (rootBounds.left+r*fullW).toInt().coerceAtMost(rootBounds.right),
+         (rootBounds.top+b*fullH).toInt().coerceAtMost(rootBounds.bottom))
+    }
+
     private fun openInboxSearch() {
         if (!isTikTokForeground()) {
             fail("TikTok left the foreground")
