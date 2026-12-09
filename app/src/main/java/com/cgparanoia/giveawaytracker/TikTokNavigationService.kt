@@ -22,6 +22,10 @@ class TikTokNavigationService : AccessibilityService() {
     private var pendingIdentityName = ""
     private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
+    @Volatile private var refreshObservationActive = false
+    @Volatile private var refreshIndicatorSeen = false
+    private var refreshGestureCompleted = false
+    private var refreshStartedAt = 0L
 
     private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
 
@@ -244,17 +248,137 @@ class TikTokNavigationService : AccessibilityService() {
                 fail("Step 3 failed: found Inbox but couldn't tap it")
                 return
             }
-            val waitTimeMs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
-                .getInt("automation_wait_time_seconds", 3).coerceIn(1, 5) * 1000L
-            handler.postDelayed({ scanInboxStreamList(0) }, waitTimeMs)
+            handler.postDelayed({ startInboxRefresh() }, 450L)
         } else if (inboxNodes.isNotEmpty()) {
-            toast("Inbox is already selected; looking for the LIVE stream list")
-            val waitTimeMs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
-                .getInt("automation_wait_time_seconds", 3).coerceIn(1, 5) * 1000L
-            handler.postDelayed({ scanInboxStreamList(0) }, waitTimeMs)
+            toast("Inbox is already selected; refreshing before the LIVE search")
+            handler.postDelayed({ startInboxRefresh() }, 200L)
         } else {
             fail("Couldn't find TikTok's Inbox page")
         }
+    }
+
+    /**
+     * Pull down from the physical center of the display to refresh TikTok Inbox.
+     * Wait for an exposed refresh/progress indicator to appear and disappear.
+     * If TikTok does not expose one to Accessibility, use the existing Wait Time
+     * setting as a fallback rather than blocking navigation indefinitely.
+     */
+    private fun startInboxRefresh() {
+        if (step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before Inbox refresh")
+            return
+        }
+
+        val metrics = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(metrics)
+        val startX = metrics.widthPixels / 2
+        val startY = metrics.heightPixels / 2
+        val endY = (startY + (metrics.heightPixels * 0.28f).toInt())
+            .coerceAtMost(metrics.heightPixels - 1)
+        if (endY <= startY + 80) {
+            fail("Couldn't calculate a safe center-screen Inbox refresh gesture")
+            return
+        }
+
+        refreshObservationActive = true
+        refreshIndicatorSeen = false
+        refreshGestureCompleted = false
+        refreshStartedAt = android.os.SystemClock.elapsedRealtime()
+
+        val pullPath = Path().apply {
+            moveTo(startX.toFloat(), startY.toFloat())
+            lineTo(startX.toFloat(), endY.toFloat())
+        }
+        val pullStroke = GestureDescription.StrokeDescription(pullPath, 0L, 450L)
+        val pullGesture = GestureDescription.Builder().addStroke(pullStroke).build()
+        toast("Pulling down from screen center to refresh TikTok Inbox…")
+        val accepted = dispatchGesture(pullGesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                refreshGestureCompleted = true
+                handler.postDelayed({ pollInboxRefreshCompletion() }, 100L)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                refreshObservationActive = false
+                fail("Android cancelled the Inbox pull-to-refresh gesture")
+            }
+        }, handler)
+        if (!accepted) {
+            refreshObservationActive = false
+            fail("Android rejected the Inbox pull-to-refresh gesture")
+        }
+    }
+
+    private fun pollInboxRefreshCompletion() {
+        if (!refreshObservationActive || !refreshGestureCompleted || step != Step.OPEN_INBOX) return
+
+        val root = rootInActiveWindow
+        if (root != null && root.packageName?.toString() != TIKTOK_PACKAGE) {
+            refreshObservationActive = false
+            fail("TikTok left the foreground while refreshing Inbox")
+            return
+        }
+
+        val indicatorVisible = root?.let { isRefreshIndicatorVisible(it) } ?: false
+        if (indicatorVisible && !refreshIndicatorSeen) {
+            refreshIndicatorSeen = true
+            toast("TikTok refresh detected; waiting for it to finish…")
+        }
+
+        val elapsed = android.os.SystemClock.elapsedRealtime() - refreshStartedAt
+        if (refreshIndicatorSeen && !indicatorVisible) {
+            refreshObservationActive = false
+            toast("Inbox refresh completed; scanning the LIVE carousel…")
+            scanInboxStreamList(0)
+            return
+        }
+
+        val fallbackMs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getInt("automation_wait_time_seconds", 3).coerceIn(1, 5) * 1000L
+        if (!refreshIndicatorSeen && elapsed >= fallbackMs) {
+            refreshObservationActive = false
+            toast("Refresh indicator unavailable; continuing after fallback wait…")
+            scanInboxStreamList(0)
+            return
+        }
+
+        if (refreshIndicatorSeen && elapsed >= 8000L) {
+            refreshObservationActive = false
+            fail("TikTok's refresh indicator did not clear; stopped before scanning a possibly refreshing carousel")
+            return
+        }
+
+        handler.postDelayed({ pollInboxRefreshCompletion() }, 100L)
+    }
+
+    private fun isRefreshIndicatorVisible(root: AccessibilityNodeInfo): Boolean {
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return false
+        return findNodes(root) { node ->
+            if (!node.isVisibleToUser) {
+                false
+            } else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val className = node.className?.toString()?.lowercase().orEmpty()
+                val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+                val label = nodeText(node).lowercase()
+                val progressLike = className.contains("progressbar") ||
+                    className.contains("progressindicator") ||
+                    className.contains("spinner") ||
+                    viewId.contains("refresh") ||
+                    viewId.contains("progress") ||
+                    viewId.contains("loading") ||
+                    label.contains("refreshing") ||
+                    label.contains("loading")
+                val nearRefreshArea = bounds.centerY() <= screen.top + (screen.height() * 0.55f).toInt() &&
+                    kotlin.math.abs(bounds.centerX() - screen.centerX()) <= (screen.width() * 0.40f).toInt()
+                progressLike && bounds.width() > 0 && bounds.height() > 0 && nearRefreshArea
+            }
+        }.isNotEmpty()
     }
 
     /**
@@ -788,6 +912,8 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun fail(message: String) {
         step = Step.IDLE
+        refreshObservationActive = false
+        refreshGestureCompleted = false
         handler.removeCallbacksAndMessages(null)
         toast(message)
     }
@@ -801,6 +927,8 @@ class TikTokNavigationService : AccessibilityService() {
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && step != Step.IDLE) {
             handler.removeCallbacksAndMessages(null)
+            refreshObservationActive = false
+            refreshGestureCompleted = false
             step = Step.IDLE
             toast("Goblin sequence cancelled by Back")
             return true
@@ -809,12 +937,18 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
+        if (refreshObservationActive && event?.packageName?.toString() == TIKTOK_PACKAGE) {
+            val root = rootInActiveWindow
+            if (root != null && isRefreshIndicatorVisible(root)) refreshIndicatorSeen = true
+        }
         // Quietly capture an exposed @handle while the user browses TikTok.
         captureVisibleIdentity()
     }
 
     override fun onInterrupt() {
         handler.removeCallbacksAndMessages(null)
+        refreshObservationActive = false
+        refreshGestureCompleted = false
         step = Step.IDLE
     }
 
@@ -823,6 +957,8 @@ class TikTokNavigationService : AccessibilityService() {
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
+        refreshObservationActive = false
+        refreshGestureCompleted = false
         super.onDestroy()
     }
 
