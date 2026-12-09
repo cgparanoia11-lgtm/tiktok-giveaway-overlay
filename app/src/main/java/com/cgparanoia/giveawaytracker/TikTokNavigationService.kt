@@ -4,10 +4,19 @@ import android.accessibilityservice.AccessibilityService
 import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
+import android.graphics.Bitmap
+import android.os.Environment
+import android.provider.MediaStore
+import android.view.Display
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.concurrent.Executor
 import android.graphics.Path
 import android.accessibilityservice.GestureDescription
 import android.net.Uri
@@ -38,6 +47,14 @@ class TikTokNavigationService : AccessibilityService() {
     private var softScanCandidateFound = false
     // Diagnostic-only capture of accessibility labels exposed in the saved carousel area.
     private val carouselDiagnosticLines = linkedSetOf<String>()
+    // Visual-only diagnostic: capture carousel crops through Accessibility screenshots,
+    // run ML Kit OCR on each frame, and save the crops locally for user review.
+    private val carouselVisualRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private val carouselVisualLines = linkedSetOf<String>()
+    private val carouselVisualErrors = linkedSetOf<String>()
+    private var carouselVisualCaptureAttempts = 0
+    private var carouselVisualSavedCount = 0
+    private var lastCarouselVisualCaptureAt = 0L
     private val softScanPollRunnable = object : Runnable {
         override fun run() {
             if (!softScanPollingActive || step != Step.OPEN_INBOX) return
@@ -114,6 +131,11 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         targetName = requestedName
         carouselDiagnosticLines.clear()
+        carouselVisualLines.clear()
+        carouselVisualErrors.clear()
+        carouselVisualCaptureAttempts = 0
+        carouselVisualSavedCount = 0
+        lastCarouselVisualCaptureAt = 0L
         lastNavigationRequestAt = now
         step = Step.OPEN_INBOX
         coldLaunchPending = false
@@ -590,6 +612,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun recordCarouselDiagnosticSnapshot(root: AccessibilityNodeInfo) {
+        captureCarouselVisualSnapshot(root)
         if (carouselDiagnosticLines.size >= 100) return
         val target = carouselTargetRect(root) ?: return
         findNodes(root) { node ->
@@ -619,22 +642,150 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun failWithCarouselDiagnostics(message: String) {
-        val report = buildString {
-            append("Givvy Goblin carousel accessibility diagnostic\n")
-            append("Requested stream: ").append(targetName).append("\n")
-            append("Nodes captured in the saved carousel target area: ")
-                .append(carouselDiagnosticLines.size).append("\n\n")
-            if (carouselDiagnosticLines.isEmpty()) {
-                append("No text, content description, or hint nodes were exposed in the saved carousel area.\n")
-            } else {
-                carouselDiagnosticLines.forEach { append(it).append("\n") }
+        // Let asynchronous screenshot/OCR callbacks finish before composing the report.
+        softScanPollingActive = false
+        handler.removeCallbacks(softScanPollRunnable)
+        handler.postDelayed({
+            val report = buildString {
+                append("Givvy Goblin carousel visual + accessibility diagnostic\\n")
+                append("Requested stream: ").append(targetName).append("\\n")
+                append("Accessibility nodes captured in carousel area: ")
+                    .append(carouselDiagnosticLines.size).append("\\n")
+                carouselDiagnosticLines.forEach { append(it).append("\\n") }
+                append("\\nVisual screenshot frames attempted: ").append(carouselVisualCaptureAttempts)
+                append("\\nCarousel screenshots saved: ").append(carouselVisualSavedCount)
+                append("\\nScreenshots location: Pictures/GivvyGoblin Diagnostic (if saved)")
+                append("\\nVisual OCR lines captured: ").append(carouselVisualLines.size).append("\\n")
+                carouselVisualLines.forEach { append(it).append("\\n") }
+                if (carouselVisualErrors.isNotEmpty()) {
+                    append("\\nVisual capture errors:\\n")
+                    carouselVisualErrors.forEach { append(it).append("\\n") }
+                }
             }
+            runCatching {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Givvy Goblin carousel visual diagnostic", report))
+            }
+            fail("$message Visual/OCR diagnostic copied to clipboard. Paste it here; also attach the saved carousel screenshots if available.")
+        }, 1800L)
+    }
+
+    @android.annotation.TargetApi(30)
+    private fun captureCarouselVisualSnapshot(root: AccessibilityNodeInfo) {
+        if (android.os.Build.VERSION.SDK_INT < 30 || carouselVisualCaptureAttempts >= 12) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastCarouselVisualCaptureAt < 900L) return
+        val target = carouselTargetRect(root) ?: return
+        if (target.width() < 20 || target.height() < 20) return
+        lastCarouselVisualCaptureAt = now
+        val frameNumber = ++carouselVisualCaptureAttempts
+        val callbackExecutor = Executor { command ->
+            if (!handler.post(command)) command.run()
         }
-        runCatching {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("Givvy Goblin carousel diagnostic", report))
+        takeScreenshot(Display.DEFAULT_DISPLAY, callbackExecutor, object : AccessibilityService.TakeScreenshotCallback {
+            override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                val hardwareBuffer = screenshot.hardwareBuffer
+                val hardwareBitmap = try {
+                    Bitmap.wrapHardwareBuffer(hardwareBuffer, screenshot.colorSpace)
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    hardwareBuffer.close()
+                }
+                if (hardwareBitmap == null) {
+                    carouselVisualErrors.add("Frame $frameNumber: Android returned no screenshot bitmap")
+                    return
+                }
+                val fullBitmap = try {
+                    hardwareBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    hardwareBitmap.recycle()
+                }
+                if (fullBitmap == null) {
+                    carouselVisualErrors.add("Frame $frameNumber: screenshot bitmap conversion failed")
+                    return
+                }
+                val cropBounds = Rect(target)
+                if (!cropBounds.intersect(0, 0, fullBitmap.width, fullBitmap.height) ||
+                    cropBounds.width() < 20 || cropBounds.height() < 20) {
+                    fullBitmap.recycle()
+                    carouselVisualErrors.add("Frame $frameNumber: carousel crop was outside screenshot bounds")
+                    return
+                }
+                val crop = try {
+                    Bitmap.createBitmap(fullBitmap, cropBounds.left, cropBounds.top,
+                        cropBounds.width(), cropBounds.height())
+                } catch (_: Exception) {
+                    null
+                }
+                fullBitmap.recycle()
+                if (crop == null) {
+                    carouselVisualErrors.add("Frame $frameNumber: couldn't crop the carousel screenshot")
+                    return
+                }
+                saveCarouselDiagnosticImage(crop, frameNumber)
+                carouselVisualRecognizer.process(InputImage.fromBitmap(crop, 0))
+                    .addOnSuccessListener { result ->
+                        val lines = result.textBlocks.flatMap { it.lines }
+                        if (lines.isEmpty()) {
+                            carouselVisualLines.add("frame=$frameNumber no OCR text detected")
+                        } else {
+                            lines.forEach { line ->
+                                val box = line.boundingBox
+                                val boundsText = if (box == null) "bounds=unknown" else
+                                    "bounds=${box.left + cropBounds.left},${box.top + cropBounds.top}," +
+                                    "${box.right + cropBounds.left},${box.bottom + cropBounds.top}"
+                                val cleaned = line.text.replace(Regex("\\s+"), " ").trim().take(120)
+                                if (cleaned.isNotBlank()) {
+                                    carouselVisualLines.add("frame=$frameNumber $boundsText text=$cleaned")
+                                }
+                            }
+                        }
+                    }
+                    .addOnFailureListener { error ->
+                        carouselVisualErrors.add("Frame $frameNumber OCR failed: ${error.javaClass.simpleName}")
+                    }
+                    .addOnCompleteListener { crop.recycle() }
+            }
+
+            override fun onFailure(errorCode: Int) {
+                carouselVisualErrors.add("Frame $frameNumber screenshot failed with Android error $errorCode")
+            }
+        })
+    }
+
+    private fun saveCarouselDiagnosticImage(bitmap: Bitmap, frameNumber: Int) {
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            carouselVisualErrors.add("Frame $frameNumber: Gallery saving requires Android 10 or newer")
+            return
         }
-        fail("$message Carousel diagnostic copied to clipboard. Paste it here.")
+        var imageUri: android.net.Uri? = null
+        try {
+            val stamp = android.text.format.DateFormat.format("yyyyMMdd_HHmmss", java.util.Date()).toString()
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "GivvyGoblin_Carousel_${stamp}_${frameNumber}.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_PICTURES + "/GivvyGoblin Diagnostic")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            imageUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Gallery refused the screenshot")
+            contentResolver.openOutputStream(imageUri!!)?.use { output ->
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)) {
+                    throw IllegalStateException("JPEG encoding failed")
+                }
+            } ?: throw IllegalStateException("Couldn't open the Gallery image stream")
+            contentResolver.update(imageUri!!, ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }, null, null)
+            carouselVisualSavedCount++
+        } catch (error: Exception) {
+            imageUri?.let { runCatching { contentResolver.delete(it, null, null) } }
+            carouselVisualErrors.add("Frame $frameNumber image save failed: ${error.javaClass.simpleName}")
+        }
     }
 
     private fun carouselVisibleNameSignature(root: AccessibilityNodeInfo): String {
@@ -1344,6 +1495,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        try { carouselVisualRecognizer.close() } catch (_: Exception) {}
         isConnected = false
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
