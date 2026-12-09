@@ -126,7 +126,7 @@ class TikTokNavigationService : AccessibilityService() {
         if (step != Step.OPEN_INBOX) return
         if (isTikTokForeground() && rootInActiveWindow != null) {
             toast("TikTok is ready; opening Inbox for $targetName…")
-            handler.postDelayed({ openInbox() }, 650L)
+            handler.postDelayed({ openInbox(allowLoadWait = true) }, 650L)
             return
         }
         if (attempt >= 60) {
@@ -281,21 +281,21 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
-    private fun openInbox(attempt: Int = 0) {
+    private fun openInbox(allowLoadWait: Boolean = false, attempt: Int = 0) {
         if (!isTikTokForeground()) {
-            if (attempt < 20) {
-                handler.postDelayed({ openInbox(attempt + 1) }, 400L)
+            if (allowLoadWait && attempt < 20) {
+                handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 400L)
             } else {
-                fail("TikTok left the foreground before Inbox opened")
+                fail("TikTok isn't in the foreground. Open TikTok and try again.")
             }
             return
         }
         val root = rootInActiveWindow
         if (root == null) {
-            if (attempt < 20) {
-                handler.postDelayed({ openInbox(attempt + 1) }, 400L)
+            if (allowLoadWait && attempt < 20) {
+                handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 400L)
             } else {
-                fail("Couldn't read TikTok's screen after opening")
+                fail("Couldn't read TikTok's screen")
             }
             return
         }
@@ -314,11 +314,11 @@ class TikTokNavigationService : AccessibilityService() {
         } else if (inboxNodes.isNotEmpty()) {
             toast("Inbox is already selected; refreshing before the LIVE search")
             handler.postDelayed({ startInboxRefresh() }, 200L)
-        } else if (attempt < 20) {
-            // TikTok may still be building its first screen after a cold launch.
-            handler.postDelayed({ openInbox(attempt + 1) }, 400L)
+        } else if (allowLoadWait && attempt < 20) {
+            // Only a cold TikTok launch gets extra UI-load retries.
+            handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 400L)
         } else {
-            fail("Couldn't find TikTok's Inbox page after waiting for it to load")
+            fail("Couldn't find TikTok's Inbox page")
         }
     }
 
