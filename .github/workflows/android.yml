@@ -3,7 +3,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, v1.1, v2, v2-merge-v11, v2-click-to-live ]
+    branches: [ main, v1.1, v2, v2-merge-v11, v2-click-to-live, v2-goblin-identity ]
 jobs:
   build:
     runs-on: ubuntu-latest
