@@ -244,10 +244,10 @@ class TikTokNavigationService : AccessibilityService() {
                 fail("Step 3 failed: found Inbox but couldn't tap it")
                 return
             }
-            handler.postDelayed({ scanInboxStreamList(0) }, 4000L)
+            handler.postDelayed({ scanInboxStreamList(0) }, 3000L)
         } else if (inboxNodes.isNotEmpty()) {
             toast("Inbox is already selected; looking for the LIVE stream list")
-            handler.postDelayed({ scanInboxStreamList(0) }, 4000L)
+            handler.postDelayed({ scanInboxStreamList(0) }, 3000L)
         } else {
             fail("Couldn't find TikTok's Inbox page")
         }
@@ -346,7 +346,7 @@ class TikTokNavigationService : AccessibilityService() {
                     moveTo(holdStart + 2f, y.toFloat())
                     lineTo(endX.toFloat(), y.toFloat())
                 }
-                val dragStroke = holdStroke.continueStroke(dragPath, 0L, 340L, false)
+                val dragStroke = holdStroke.continueStroke(dragPath, 0L, 170L, false)
                 val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
                 toast("Swipe test: hold accepted; dragging left…")
                 val dragAccepted = dispatchGesture(dragGesture, object : GestureResultCallback() {
