@@ -52,7 +52,6 @@ class TikTokNavigationService : AccessibilityService() {
                 toast("Possible target spotted during swipe; checking after the carousel settles…")
                 return
             }
-            }
             handler.postDelayed(this, 40L)
         }
     }
