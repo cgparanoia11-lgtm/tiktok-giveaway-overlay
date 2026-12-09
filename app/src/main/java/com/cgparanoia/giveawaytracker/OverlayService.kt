@@ -353,17 +353,32 @@ class OverlayService : Service() {
   panel=box; wm.addView(box,params); bubble?.visibility=View.GONE; attachDrag(toolbar,params); refresh()
  }
  private fun showSettings(){
-  val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(4)); setBackgroundColor(0xFF202432.toInt()) }
+  val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(8)); setBackgroundColor(0xFF070907.toInt()) }
   val settingsHeader=FrameLayout(this).apply {
-   setBackgroundColor(0xFF151923.toInt())
-   val title=TextView(this@OverlayService).apply {
-    text="Givvy Goblin Settings"
-    textSize=20f
-    tag="settingsHeaderTitle"
-    setTextColor(0xFF4CAF50.toInt())
-    gravity=Gravity.CENTER
+   background=GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,intArrayOf(0xFF0B130B.toInt(),0xFF111B12.toInt())).apply {
+    cornerRadius=dp(13).toFloat()
+    setStroke(dp(1),0xFF31552D.toInt())
    }
-   addView(title,FrameLayout.LayoutParams(-1,dp(48)))
+   val title=TextView(this@OverlayService).apply {
+    text="Goblin v2.0 Settings"
+    textSize=19f
+    typeface=android.graphics.Typeface.DEFAULT_BOLD
+    tag="settingsHeaderTitle"
+    setTextColor(0xFF63F542.toInt())
+    gravity=Gravity.CENTER
+    setPadding(dp(82),0,dp(42),0)
+   }
+   addView(title,FrameLayout.LayoutParams(-1,-1))
+   val goblinMark=ImageView(this@OverlayService).apply {
+    try {
+     val source=assets.open("goblin_start_button.png").use { BitmapFactory.decodeStream(it) }
+     val cropLeft=(source.width*0.40f).toInt().coerceIn(0,source.width-1)
+     setImageBitmap(Bitmap.createBitmap(source,cropLeft,0,source.width-cropLeft,source.height))
+     scaleType=ImageView.ScaleType.FIT_CENTER
+    } catch(_:Exception) { visibility=View.GONE }
+    contentDescription="Original Givvy Goblin slime artwork"
+   }
+   addView(goblinMark,FrameLayout.LayoutParams(dp(76),dp(48),Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin=dp(7) })
    val info=TextView(this@OverlayService).apply {
     text="i"
     textSize=16f
@@ -382,12 +397,12 @@ class OverlayService : Service() {
   }
   val tabs=LinearLayout(this).apply {
    orientation=LinearLayout.VERTICAL
-   setBackgroundColor(0xFF151923.toInt())
-   setPadding(dp(3),dp(5),dp(3),dp(5))
+   setBackgroundColor(Color.TRANSPARENT)
+   setPadding(dp(1),dp(2),dp(1),dp(4))
   }
-  val body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(6),dp(10),dp(6),dp(6)); setBackgroundColor(0xFF202432.toInt()) }
-  val scroll=ScrollView(this).apply { setBackgroundColor(0xFF202432.toInt()); addView(body) }
-  root.addView(settingsHeader,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+  val body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(12),dp(12),dp(10)); setBackgroundColor(0xFF0D110E.toInt()) }
+  val scroll=ScrollView(this).apply { setBackgroundColor(0xFF0D110E.toInt()); isFillViewport=true; addView(body) }
+  root.addView(settingsHeader,LinearLayout.LayoutParams(-1,dp(70)).apply { bottomMargin=dp(8) })
   root.addView(tabs)
   root.addView(scroll,LinearLayout.LayoutParams(-1,dp(430)))
   lateinit var renderTab:(String)->Unit
@@ -401,7 +416,13 @@ class OverlayService : Service() {
     minHeight=dp(50)
     maxLines=2
     includeFontPadding=true
-    background=rounded(if(selected)0xFF596579.toInt() else 0xFF343A43.toInt(),255)
+    background=GradientDrawable().apply {
+     cornerRadius=dp(12).toFloat()
+     setColor(if(selected)0xFF39E52B.toInt() else 0xFF1A211B.toInt())
+     setStroke(dp(1),if(selected)0xFF39E52B.toInt() else 0xFF345331.toInt())
+    }
+    setTextColor(if(selected)Color.BLACK else Color.WHITE)
+    typeface=android.graphics.Typeface.DEFAULT_BOLD
     isClickable=true
     isFocusable=true
     setOnClickListener { onClick() }
@@ -492,8 +513,9 @@ class OverlayService : Service() {
    body.removeAllViews()
    tabButtons.forEach { (name,button) ->
     val isSelected=name==selected
-    button.background=rounded(if(isSelected)0xFF596579.toInt() else 0xFF343A43.toInt(),255)
-    button.alpha=if(isSelected)1f else 0.82f
+    button.background=rounded(if(isSelected)0xFF39E52B.toInt() else 0xFF292D2B.toInt(),255)
+    button.alpha=1f
+    if(isSelected) button.setTextColor(Color.BLACK) else button.setTextColor(Color.WHITE)
    }
    when(selected) {
     "Goblin Alerts" -> {
@@ -712,7 +734,7 @@ class OverlayService : Service() {
   dialog.setOnShowListener {
    val window=dialog.window
    val decor=window?.decorView
-   val headerColor=0xFF151923.toInt()
+   val headerColor=0xFF0B130B.toInt()
    // Android's AlertDialog has a separate title-template strip above the title.
    // Color every header layer (and the status-bar strip) so no white sliver remains.
    window?.statusBarColor=headerColor
@@ -858,7 +880,7 @@ class OverlayService : Service() {
     setTextColor(Color.WHITE)
    })
   }
-  infoLine("App","Givvy Goblin")
+  infoLine("App","Goblin v2.0")
   infoLine("Version",BuildConfig.VERSION_NAME)
   infoLine("Build",BuildConfig.VERSION_CODE.toString())
   content.addView(TextView(this).apply {
@@ -868,7 +890,7 @@ class OverlayService : Service() {
    setPadding(0,dp(14),0,0)
   })
   val dialog=AlertDialog.Builder(this)
-   .setTitle("About Givvy Goblin")
+   .setTitle("About Goblin v2.0")
    .setView(content)
    .setPositiveButton("Done",null)
    .create()
