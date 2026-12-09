@@ -8,6 +8,8 @@ val signingStorePassword = System.getenv("V2_GOBLIN_STORE_PASSWORD")
 val signingKeyAlias = System.getenv("V2_GOBLIN_KEY_ALIAS")
 val signingKeyPassword = System.getenv("V2_GOBLIN_KEY_PASSWORD")
 
+val goblinBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 45
+
 android {
     namespace = "com.cgparanoia.giveawaytracker"
     compileSdk = 35
@@ -21,11 +23,11 @@ android {
         applicationId = "com.cgparanoia.givvygoblin.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 45
+        versionCode = goblinBuildNumber
         versionName = "2.1.3"
         // GitHub Actions supplies the workflow run number for every APK build.
         // This is the user-facing Goblin build number shown in Settings > Info.
-        buildConfigField("String", "GOBLIN_BUILD_NUMBER", "\"${System.getenv("GITHUB_RUN_NUMBER") ?: "LOCAL"}\"")
+        buildConfigField("String", "GOBLIN_BUILD_NUMBER", "\"$goblinBuildNumber\"")
     }
 
     signingConfigs {
