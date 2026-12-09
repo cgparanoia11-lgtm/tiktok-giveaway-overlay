@@ -17,7 +17,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var targetName = ""
     private var step = Step.IDLE
 
-    private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE }
+    private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE }
 
     private val requestReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -282,8 +282,101 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Preview opened, but couldn't identify the large creator thumbnail on the right")
             return
         }
-        step = Step.IDLE
-        toast("Opening $targetName's TikTok profile")
+        step = Step.OPEN_LIVE
+        toast("Creator profile opened; checking for an active LIVE…")
+        handler.postDelayed({ openLiveFromProfile() }, 1100L)
+    }
+
+    /**
+     * Only tap an explicitly labelled LIVE control on the requested creator's
+     * profile. If TikTok exposes no unambiguous LIVE control, fail closed.
+     */
+    private fun openLiveFromProfile() {
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before the LIVE check")
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            fail("Couldn't read the creator profile")
+            return
+        }
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        val wanted = normalize(targetName)
+        val profileNameVisible = findNodes(root) { node ->
+            val label = nodeText(node)
+            if (label.isBlank()) false else {
+                val normalized = normalize(label.removePrefix("@"))
+                normalized.startsWith(wanted) || wanted.startsWith(normalized) && normalized.length >= 5
+            }
+        }.any { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.top <= screen.top + (screen.height() * 0.48f).toInt()
+        }
+        if (!profileNameVisible) {
+            fail("Couldn't verify that this is $targetName's profile; not opening a LIVE")
+            return
+        }
+
+        val liveLabels = findNodes(root) { node ->
+            val label = nodeText(node).lowercase()
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            (label == "live" || label.contains("watch live") ||
+                label.contains("live now") || label.contains("is live")) &&
+                bounds.top <= screen.top + (screen.height() * 0.62f).toInt() &&
+                bounds.width() > 0 && bounds.height() > 0
+        }
+        val opened = liveLabels.any { clickLiveControl(it, screen) }
+        if (!opened) {
+            fail("$targetName's profile is open, but TikTok isn't showing a clear active LIVE button")
+            return
+        }
+        step = Step.VERIFY_LIVE
+        toast("Opening $targetName's LIVE…")
+        handler.postDelayed({ verifyLiveOpened() }, 1800L)
+    }
+
+    private fun clickLiveControl(node: AccessibilityNodeInfo, screen: Rect): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        repeat(6) {
+            val candidate = current ?: return false
+            val bounds = Rect()
+            candidate.getBoundsInScreen(bounds)
+            val area = bounds.width().toLong() * bounds.height().toLong()
+            val screenArea = screen.width().toLong() * screen.height().toLong()
+            // Avoid clicking a broad profile container when the LIVE badge itself
+            // is not exposed as a clickable control.
+            if (candidate.isClickable && bounds.width() > 0 && bounds.height() > 0 &&
+                area < screenArea * 0.30 &&
+                candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            current = candidate.parent
+        }
+        return false
+    }
+
+    private fun verifyLiveOpened() {
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground; couldn't confirm the LIVE opened")
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            fail("Couldn't confirm that $targetName's LIVE opened")
+            return
+        }
+        val labels = findNodes(root) { true }.map { nodeText(it).lowercase() }
+        val allText = labels.joinToString(" ")
+        val wanted = normalize(targetName)
+        val nameVisible = labels.any { normalize(it.removePrefix("@")).contains(wanted) }
+        val liveRoomSignals = listOf("comment", "gift", "share", "send", "viewer")
+            .count { signal -> allText.contains(signal) }
+        if (nameVisible && liveRoomSignals >= 2) {
+            step = Step.IDLE
+            toast("You're in $targetName's LIVE. Givvy Goblin timers are still running.")
+        } else {
+            fail("TikTok was opened, but I couldn't verify $targetName's LIVE. Check the screen before continuing.")
+        }
     }
 
     private fun clickHeaderNode(node: AccessibilityNodeInfo): Boolean {
