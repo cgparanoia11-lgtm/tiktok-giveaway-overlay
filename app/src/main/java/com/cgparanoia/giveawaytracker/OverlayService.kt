@@ -968,7 +968,7 @@ class OverlayService : Service() {
    Toast.makeText(this,"Goblin navigation isn't connected. Turn its Accessibility service off and back on, then try again.",Toast.LENGTH_LONG).show()
    return
   }
-  Toast.makeText(this,"Goblin received the thumbnail tap. Sending stream request…",Toast.LENGTH_SHORT).show()
+  Toast.makeText(this,"Goblin received the thumbnail tap. Switching to $channel…",Toast.LENGTH_LONG).show()
   val request=Intent(TikTokNavigationService.ACTION_NAVIGATE)
    .setPackage(packageName)
    .putExtra(TikTokNavigationService.EXTRA_NAME,channel)
