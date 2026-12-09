@@ -131,16 +131,22 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun waitForTikTokReady(attempt: Int) {
         if (step != Step.OPEN_INBOX || coldLaunchHandoffStarted) return
-        if (isTikTokForeground() && rootInActiveWindow != null) {
+        val root = rootInActiveWindow
+        // A splash screen or first TikTok frame is not enough. Wait until the
+        // actual Inbox entry point is present before consuming the thumbnail tap.
+        if (isTikTokForeground() && root != null && hasInboxEntryPoint(root)) {
             continueColdLaunchIntoInbox()
             return
         }
-        if (attempt >= 60) {
-            fail("TikTok didn't finish opening. Tap the thumbnail again once TikTok is responsive.")
+        if (attempt >= 100) {
+            fail("TikTok opened, but its Inbox wasn't ready. Please try the thumbnail again.")
             return
         }
         handler.postDelayed({ waitForTikTokReady(attempt + 1) }, 250L)
     }
+
+    private fun hasInboxEntryPoint(root: AccessibilityNodeInfo): Boolean =
+        findNodes(root) { nodeText(it).equals("Inbox", ignoreCase = true) }.isNotEmpty()
 
     /**
      * Hand the first thumbnail tap directly into Inbox navigation once TikTok
@@ -334,8 +340,8 @@ class TikTokNavigationService : AccessibilityService() {
         } else if (inboxNodes.isNotEmpty()) {
             toast("Inbox is already selected; checking visible LIVE streams before refreshing")
             handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 350L)
-        } else if (allowLoadWait && attempt < 20) {
-            // Only a cold TikTok launch gets extra UI-load retries.
+        } else if (allowLoadWait && attempt < 60) {
+            // Keep waiting through TikTok's startup frames until Inbox is exposed.
             handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 400L)
         } else {
             fail("Couldn't find TikTok's Inbox page")
@@ -1158,7 +1164,11 @@ class TikTokNavigationService : AccessibilityService() {
         if (coldLaunchPending && step == Step.OPEN_INBOX &&
             event?.packageName?.toString() == TIKTOK_PACKAGE &&
             event.eventType == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            continueColdLaunchIntoInbox()
+            val root = rootInActiveWindow
+            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                hasInboxEntryPoint(root)) {
+                continueColdLaunchIntoInbox()
+            }
         }
         if (refreshObservationActive && event?.packageName?.toString() == TIKTOK_PACKAGE) {
             val root = rootInActiveWindow
