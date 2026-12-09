@@ -45,7 +45,7 @@ class TikTokNavigationService : AccessibilityService() {
                 toast("Possible target spotted during swipe; checking after the carousel settles…")
                 return
             }
-            handler.postDelayed(this, 100L)
+            handler.postDelayed(this, 40L)
         }
     }
 
@@ -1252,6 +1252,20 @@ class TikTokNavigationService : AccessibilityService() {
         if (refreshObservationActive && event?.packageName?.toString() == TIKTOK_PACKAGE) {
             val root = rootInActiveWindow
             if (root != null && isRefreshIndicatorVisible(root)) refreshIndicatorSeen = true
+        }
+        // Accessibility content-change events can expose a carousel label only briefly.
+        // Check the fresh tree immediately as well as the short-interval poll; still
+        // require the same exact normalized target match and never tap mid-gesture.
+        if (softScanPollingActive && step == Step.OPEN_INBOX &&
+            event?.packageName?.toString() == TIKTOK_PACKAGE) {
+            val root = rootInActiveWindow
+            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                findInboxNameBounds(root) != null) {
+                softScanCandidateFound = true
+                softScanPollingActive = false
+                handler.removeCallbacks(softScanPollRunnable)
+                toast("Possible target spotted from a TikTok screen update; checking after the carousel settles…")
+            }
         }
         // Quietly capture an exposed @handle while the user browses TikTok.
         captureVisibleIdentity()
