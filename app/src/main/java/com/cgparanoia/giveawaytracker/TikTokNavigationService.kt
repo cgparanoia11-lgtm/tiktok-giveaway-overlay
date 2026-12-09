@@ -90,15 +90,50 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         targetName = name.replace(Regex("[.…]+\\s*$"), "").trim()
         if (targetName.isBlank()) { fail("The stream name only contained an ellipsis"); return }
-        // Experimental build deliberately bypasses saved LIVE links and search.
-        // Always return to Inbox and locate the stream in the top LIVE carousel.
+        // A thumbnail tap is allowed from any app. If TikTok is not foreground,
+        // launch it and wait until Accessibility can read its actual UI.
         step = Step.OPEN_INBOX
+        if (!isTikTokForeground()) {
+            launchTikTokForNavigation()
+            return
+        }
+        // TikTok is already open: preserve the established Back -> Inbox route.
         toast("Returning to TikTok Inbox to find $targetName…")
         if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
             fail("Android wouldn't perform Back before opening TikTok Inbox")
             return
         }
         handler.postDelayed({ openInbox() }, 850L)
+    }
+
+    private fun launchTikTokForNavigation() {
+        val launchIntent = packageManager.getLaunchIntentForPackage(TIKTOK_PACKAGE)
+        if (launchIntent == null) {
+            fail("TikTok isn't installed or Android couldn't find its launch screen")
+            return
+        }
+        toast("Opening TikTok for $targetName…")
+        try {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            startActivity(launchIntent)
+            waitForTikTokReady(0)
+        } catch (_: Exception) {
+            fail("Android wouldn't launch TikTok. Try opening it once, then tap the thumbnail again.")
+        }
+    }
+
+    private fun waitForTikTokReady(attempt: Int) {
+        if (step != Step.OPEN_INBOX) return
+        if (isTikTokForeground() && rootInActiveWindow != null) {
+            toast("TikTok is ready; opening Inbox for $targetName…")
+            handler.postDelayed({ openInbox() }, 650L)
+            return
+        }
+        if (attempt >= 60) {
+            fail("TikTok didn't finish opening. Tap the thumbnail again once TikTok is responsive.")
+            return
+        }
+        handler.postDelayed({ waitForTikTokReady(attempt + 1) }, 250L)
     }
 
     private fun beginSearchNavigation(alreadyBackedOut: Boolean = false) {
@@ -246,13 +281,22 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
-    private fun openInbox() {
+    private fun openInbox(attempt: Int = 0) {
         if (!isTikTokForeground()) {
-            fail("TikTok isn't in the foreground. Open TikTok and try again.")
+            if (attempt < 20) {
+                handler.postDelayed({ openInbox(attempt + 1) }, 400L)
+            } else {
+                fail("TikTok left the foreground before Inbox opened")
+            }
             return
         }
-        val root = rootInActiveWindow ?: run {
-            fail("Couldn't read TikTok's screen")
+        val root = rootInActiveWindow
+        if (root == null) {
+            if (attempt < 20) {
+                handler.postDelayed({ openInbox(attempt + 1) }, 400L)
+            } else {
+                fail("Couldn't read TikTok's screen after opening")
+            }
             return
         }
         toast("Step 2/5: TikTok is open; checking for Inbox")
@@ -270,8 +314,11 @@ class TikTokNavigationService : AccessibilityService() {
         } else if (inboxNodes.isNotEmpty()) {
             toast("Inbox is already selected; refreshing before the LIVE search")
             handler.postDelayed({ startInboxRefresh() }, 200L)
+        } else if (attempt < 20) {
+            // TikTok may still be building its first screen after a cold launch.
+            handler.postDelayed({ openInbox(attempt + 1) }, 400L)
         } else {
-            fail("Couldn't find TikTok's Inbox page")
+            fail("Couldn't find TikTok's Inbox page after waiting for it to load")
         }
     }
 
