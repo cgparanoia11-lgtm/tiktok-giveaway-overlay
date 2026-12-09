@@ -390,10 +390,15 @@ class TikTokNavigationService : AccessibilityService() {
         }
         val match = findInboxNameBounds(root)
         if (match != null) {
+            val thumbnail = findInboxThumbnailBounds(root, match)
+            if (thumbnail == null) {
+                fail("Found $targetName before refresh, but couldn't safely identify its LIVE thumbnail")
+                return
+            }
             step = Step.VERIFY_LIVE
-            toast("$targetName is already visible; confirming and opening it now…")
-            if (!tapScreenPoint(match.centerX(), match.centerY())) {
-                fail("Found $targetName before refresh, but Android rejected the text tap")
+            toast("$targetName is already visible; opening its verified thumbnail…")
+            if (!tapScreenPoint(thumbnail.centerX(), thumbnail.centerY())) {
+                fail("Found $targetName before refresh, but Android rejected the thumbnail tap")
                 return
             }
             handler.postDelayed({ verifyLiveOpened() }, 1800L)
@@ -539,10 +544,17 @@ class TikTokNavigationService : AccessibilityService() {
         if (!hasCarouselTarget()) { fail("Set Settings > Targeting > Carousel Swipe Location before navigating"); return }
         val match = findInboxNameBounds(root)
         if (match != null) {
+            // The name match is authoritative; obtain its thumbnail from this
+            // fresh, settled Accessibility tree before dispatching any tap.
+            val thumbnail = findInboxThumbnailBounds(root, match)
+            if (thumbnail == null) {
+                fail("Found $targetName, but couldn't safely identify its LIVE thumbnail")
+                return
+            }
             step = Step.VERIFY_LIVE
-            toast("Found creator name $targetName; tapping the text…")
-            if (!tapScreenPoint(match.centerX(), match.centerY())) {
-                fail("Found $targetName, but Android rejected the text tap")
+            toast("Verified $targetName; tapping its LIVE thumbnail…")
+            if (!tapScreenPoint(thumbnail.centerX(), thumbnail.centerY())) {
+                fail("Found $targetName, but Android rejected the thumbnail tap")
                 return
             }
             handler.postDelayed({ verifyLiveOpened() }, 1800L)
@@ -767,13 +779,57 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     /** Dispatch a short physical tap at the center of the matched creator-name text. */
+    // Pair only the exact-name match with a nearby Accessibility image node; never guess.
+    private fun findInboxThumbnailBounds(
+        root: AccessibilityNodeInfo,
+        nameBounds: Rect
+    ): Rect? {
+        val target = carouselTargetRect(root) ?: return null
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val maxHorizontalOffset = (88f * density).toInt()
+        val maxVerticalGap = (220f * density).toInt()
+        val minDimension = (24f * density).toInt()
+        val maxDimension = (180f * density).toInt()
+
+        val candidates = findNodes(root) { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            val className = node.className?.toString()?.lowercase().orEmpty()
+            val description = listOfNotNull(
+                node.contentDescription?.toString(),
+                node.text?.toString()
+            ).joinToString(" ").lowercase()
+            val imageNode = className.contains("image") ||
+                description.contains("avatar") || description.contains("profile photo") ||
+                description.contains("profile picture") || description == "photo"
+            val verticalGap = nameBounds.top - bounds.bottom
+            imageNode &&
+                bounds.width() >= minDimension && bounds.height() >= minDimension &&
+                bounds.width() <= maxDimension && bounds.height() <= maxDimension &&
+                bounds.centerY() < nameBounds.centerY() &&
+                verticalGap in 0..maxVerticalGap &&
+                kotlin.math.abs(bounds.centerX() - nameBounds.centerX()) <= maxHorizontalOffset &&
+                Rect.intersects(bounds, target)
+        }
+
+        return candidates.mapNotNull { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.takeIf { it.width() > 0 && it.height() > 0 }
+        }.minByOrNull { bounds ->
+            // Favor vertical proximity, while strongly preferring the same column.
+            kotlin.math.abs(bounds.centerX() - nameBounds.centerX()) * 3 +
+                kotlin.math.abs(nameBounds.top - bounds.bottom)
+        }
+    }
+
     private fun tapScreenPoint(x: Int, y: Int): Boolean {
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 75L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                toast("Creator-name text tap completed; checking that $targetName opened…")
+                toast("Creator thumbnail tap completed; checking that $targetName opened…")
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 fail("Android cancelled the creator-name text tap for $targetName")
