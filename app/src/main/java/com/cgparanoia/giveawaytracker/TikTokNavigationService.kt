@@ -287,9 +287,11 @@ class TikTokNavigationService : AccessibilityService() {
         val root = rootInActiveWindow ?: run { fail("Inbox disappeared before scrolling the LIVE carousel"); return }
         val bounds = Rect()
         root.getBoundsInScreen(bounds)
-        val y = bounds.top + (bounds.height() * 0.19f).toInt()
-        val startX = bounds.left + (bounds.width() * 0.88f).toInt()
-        val endX = bounds.left + (bounds.width() * 0.18f).toInt()
+        // Aim through the middle of the top LIVE carousel, not the page body.
+        // Use nearly the full carousel width to make TikTok recognize horizontal intent.
+        val y = bounds.top + (bounds.height() * 0.22f).toInt()
+        val startX = bounds.left + (bounds.width() * 0.94f).toInt()
+        val endX = bounds.left + (bounds.width() * 0.06f).toInt()
         val path = Path().apply {
             moveTo(startX.toFloat(), y.toFloat())
             lineTo(endX.toFloat(), y.toFloat())
@@ -298,7 +300,10 @@ class TikTokNavigationService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 380L))
             .build()
         if (!dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) { onComplete() }
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                toast("Horizontal LIVE carousel swipe sent")
+                onComplete()
+            }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 fail("TikTok cancelled the horizontal LIVE carousel swipe")
             }
