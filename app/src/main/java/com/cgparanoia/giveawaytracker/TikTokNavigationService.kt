@@ -285,26 +285,64 @@ class TikTokNavigationService : AccessibilityService() {
      * user's screenshot). This reveals additional stream cards from the right.
      */
     private fun swipeInboxCarouselLeft(onComplete: () -> Unit) {
-        val root = rootInActiveWindow ?: run { fail("Inbox disappeared before scrolling the LIVE carousel"); return }
-        val target = carouselTargetRect(root) ?: run { fail("Carousel target is not set"); return }
-        val y=target.centerY()
-        val startX=target.right-(target.width()*0.08f).toInt()
-        val endX=target.left+(target.width()*0.08f).toInt()
-        val holdPath=Path().apply { moveTo(startX.toFloat(),y.toFloat()) }
-        val hold=GestureDescription.StrokeDescription(holdPath,0L,300L,true)
-        val dragPath=Path().apply { moveTo(startX.toFloat(),y.toFloat());lineTo(endX.toFloat(),y.toFloat()) }
-        val drag=hold.continueStroke(dragPath,0L,750L,false)
-        val gesture=GestureDescription.Builder().addStroke(hold).addStroke(drag).build()
-        if (!dispatchGesture(gesture, object : GestureResultCallback() {
+        val root = rootInActiveWindow ?: run {
+            fail("Inbox disappeared before scrolling the LIVE carousel")
+            return
+        }
+        val target = carouselTargetRect(root) ?: run {
+            fail("Carousel target is not set")
+            return
+        }
+        if (target.width() < 80 || target.height() < 30) {
+            fail("Carousel target is too small or outside the visible screen; reopen Targeting and adjust it")
+            return
+        }
+
+        val y = target.centerY()
+        val startX = target.right - (target.width() * 0.08f).toInt()
+        val endX = target.left + (target.width() * 0.08f).toInt()
+        val holdStart = startX.toFloat()
+        val holdPath = Path().apply {
+            moveTo(holdStart, y.toFloat())
+            lineTo(holdStart + 2f, y.toFloat())
+        }
+        val holdStroke = GestureDescription.StrokeDescription(holdPath, 0L, 300L, true)
+
+        // Android requires a continuing stroke to be dispatched in a SECOND
+        // gesture. Combining the original stroke and its continuation in one
+        // builder can be rejected or behave inconsistently on devices.
+        val holdGesture = GestureDescription.Builder().addStroke(holdStroke).build()
+        toast("Swipe test: holding at carousel target…")
+        val accepted = dispatchGesture(holdGesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                toast("Horizontal LIVE carousel swipe sent")
-                onComplete()
+                val dragPath = Path().apply {
+                    moveTo(holdStart + 2f, y.toFloat())
+                    lineTo(endX.toFloat(), y.toFloat())
+                }
+                val dragStroke = holdStroke.continueStroke(dragPath, 0L, 750L, false)
+                val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
+                toast("Swipe test: hold accepted; dragging left…")
+                val dragAccepted = dispatchGesture(dragGesture, object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        toast("Swipe test: Android completed the left drag")
+                        handler.postDelayed(onComplete, 800L)
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        fail("Android cancelled the carousel drag after the hold")
+                    }
+                }, handler)
+                if (!dragAccepted) {
+                    fail("Android rejected the carousel drag after the hold")
+                }
             }
+
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                fail("TikTok cancelled the horizontal LIVE carousel swipe")
+                fail("Android cancelled the initial carousel touch/hold")
             }
-        }, handler)) {
-            fail("Couldn't perform a horizontal swipe on TikTok's LIVE carousel")
+        }, handler)
+        if (!accepted) {
+            fail("Android rejected the initial carousel touch/hold. Check the Targeting box and Accessibility gesture permission.")
         }
     }
 
@@ -339,10 +377,9 @@ class TikTokNavigationService : AccessibilityService() {
             repeat(7) {
                 val candidate = row ?: return@repeat
                 val rowBounds = Rect(); candidate.getBoundsInScreen(rowBounds)
-                val carouselRow = rowBounds.top >= screen.top + (screen.height() * 0.10f).toInt() &&
-                    rowBounds.top <= screen.top + (screen.height() * 0.28f).toInt() &&
-                    rowBounds.width() < screen.width() * 0.60f &&
-                    rowBounds.height() < screen.height() * 0.28f
+                val carouselRow = Rect.intersects(rowBounds, target) &&
+                    rowBounds.width() < target.width() * 0.85f &&
+                    rowBounds.height() < target.height() * 0.95f
                 if (carouselRow && containsInboxThumbnail(candidate)) {
                     var clickable: AccessibilityNodeInfo? = candidate
                     repeat(4) {
