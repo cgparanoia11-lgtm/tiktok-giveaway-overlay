@@ -530,7 +530,7 @@ class TikTokNavigationService : AccessibilityService() {
         val y = target.centerY()
         val automationPrefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
         val speedMs = automationPrefs.getInt("automation_swipe_speed_ms", 170).coerceIn(70, 270).toLong()
-        val distanceScale = automationPrefs.getInt("automation_swipe_distance_percent", 100).coerceIn(70, 130) / 100f
+        val distanceScale = automationPrefs.getInt("automation_swipe_distance_percent", 75).coerceIn(45, 105) / 100f
         // 100% exactly preserves the proven 60.48%-of-target-width swipe.
         // The slider scales the travel symmetrically around the target center.
         val halfTravel = 0.3024f * distanceScale
