@@ -152,6 +152,8 @@ class OverlayService : Service() {
    manualAddHandler.removeCallbacks(manualAddTimeout)
    val name=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
    val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
+   val capturedAt=intent?.getLongExtra(ScreenCaptureService.EXTRA_CAPTURED_AT,SystemClock.elapsedRealtime())
+    ?: SystemClock.elapsedRealtime()
    if(name.isBlank() || seconds<=0) {
     Toast.makeText(this@OverlayService,"Couldn't confirm this channel and giveaway timer. Keep the Live visible and try again.",Toast.LENGTH_LONG).show()
     return
@@ -166,7 +168,8 @@ class OverlayService : Service() {
      Toast.makeText(this@OverlayService,"That channel is on your Ignore List.",Toast.LENGTH_SHORT).show()
      return
     }
-    val entry=Entry(name,seconds*1000L,thumbnail=loadThumbnail(key))
+    val entry=Entry(name,seconds*1000L,thumbnail=loadThumbnail(key),
+     deadlineElapsedRealtime=capturedAt+seconds*1000L)
     active.add(entry)
     requestStreamIdentity(name)
     maybeFireAlert(entry,Long.MAX_VALUE,entry.millis,true)
@@ -179,6 +182,8 @@ class OverlayService : Service() {
  private val timerReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
    val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
+   val capturedAt=intent?.getLongExtra(ScreenCaptureService.EXTRA_CAPTURED_AT,SystemClock.elapsedRealtime())
+    ?: SystemClock.elapsedRealtime()
    val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
    val nameKey=normalizedName(detectedName)
    if(nameKey.isNotBlank() && nameKey in ignoredNames)return
@@ -198,11 +203,20 @@ class OverlayService : Service() {
     val label=detectedName
     val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
     if(existing!=null) {
-     // The first accepted scan owns this giveaway's countdown. Ignore later OCR
-     // timer readings so recognition jitter cannot reset or change it.
+     // Re-anchor the monotonic deadline to fresh, channel-confirmed screen reads.
+     // A narrow tolerance filters OCR jumps while correcting drift accumulated
+     // during minimized/background operation. The frame timestamp avoids adding
+     // ML Kit processing latency to the displayed countdown.
+     val observedDeadline=capturedAt+seconds*1000L
+     val correction=observedDeadline-existing.deadlineElapsedRealtime
+     if(kotlin.math.abs(correction)<=2000L) {
+      existing.deadlineElapsedRealtime=observedDeadline
+      existing.millis=(observedDeadline-SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+     }
      if(thumbnail!=null)existing.thumbnail=thumbnail
     } else {
-     val newEntry=Entry(label,seconds*1000L,thumbnail=thumbnail ?: loadThumbnail(nameKey))
+     val newEntry=Entry(label,seconds*1000L,thumbnail=thumbnail ?: loadThumbnail(nameKey),
+      deadlineElapsedRealtime=capturedAt+seconds*1000L)
      active.add(newEntry)
      requestStreamIdentity(label)
      maybeFireAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
