@@ -24,7 +24,7 @@ jobs:
           STORE_PASSWORD="$(openssl rand -hex 32)"
           KEY_PASSWORD="$(openssl rand -hex 32)"
           KEY_ALIAS="v2goblin"
-          KEYSTORE_PATH="$RUNNER_TEMP/v2-goblin-release.p12"
+          KEYSTORE_PATH="$RUNNER_TEMP/v2-goblin-release.jks"
 
           keytool -genkeypair -noprompt \
             -keystore "$KEYSTORE_PATH" \
