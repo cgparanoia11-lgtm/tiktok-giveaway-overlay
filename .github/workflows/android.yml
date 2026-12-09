@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [ main, v1.1, v2, v2-merge-v11, v2-click-to-live, v2-goblin-identity, v2-capture-stream-identity, v2-thumbnail-tap-navigation, v2-inbox-list-match-experiment, fix-1-minimized-timer-accuracy, fix-3-continuous-soft-search, fix-4-one-tap-cold-launch, fix-5-wait-for-inbox-ready, fix-6-one-tap-build287, clean-recovery-build287-20261209, carousel-recognition-tap-tuning-20261209, carousel-softscan-event-recheck-20261209, chemycards-carousel-diagnostic-20261209 ]
+    branches: [ main, v1.1, v2, v2-merge-v11, v2-click-to-live, v2-goblin-identity, v2-capture-stream-identity, v2-thumbnail-tap-navigation, v2-inbox-list-match-experiment, fix-1-minimized-timer-accuracy, fix-3-continuous-soft-search, fix-4-one-tap-cold-launch, fix-5-wait-for-inbox-ready, fix-6-one-tap-build287, clean-recovery-build287-20261209, carousel-recognition-tap-tuning-20261209, carousel-softscan-event-recheck-20261209, chemycards-carousel-diagnostic-20261209, chemycards-visual-ocr-diagnostic-20261209 ]
 jobs:
   build:
     runs-on: ubuntu-latest
