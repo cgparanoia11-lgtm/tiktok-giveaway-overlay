@@ -6,9 +6,10 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.Toast
 
 class MainActivity : Activity() {
@@ -18,29 +19,33 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        showStartScreen()
+
+        window.setBackgroundDrawableResource(android.R.color.transparent)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setDimAmount(0.58f)
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+        }
+
+        val startButton = ImageView(this).apply {
+            setImageResource(R.drawable.goblin_start_button)
+            contentDescription = "Start Goblin"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { startGoblinFlow() }
+        }
+
+        root.addView(startButton, FrameLayout.LayoutParams(dp(280), dp(136), Gravity.CENTER))
+        setContentView(root)
+
+        window.setLayout(dp(304), dp(156))
+        window.setGravity(Gravity.CENTER)
     }
 
-    private fun showStartScreen() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(28, 36, 28, 28)
-        }
-        root.addView(TextView(this).apply {
-            text = "Givvy Goblin"
-            textSize = 28f
-        })
-        root.addView(TextView(this).apply {
-            text = "Tap Start Goblin. Approve screen sharing when Android asks, and Goblin will start the overlay and open TikTok."
-            textSize = 15f
-            setPadding(0, 12, 0, 24)
-        })
-        root.addView(Button(this).apply {
-            text = "Start Goblin"
-            setOnClickListener { startGoblinFlow() }
-        })
-        setContentView(root)
-    }
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private fun startGoblinFlow() {
         if (!Settings.canDrawOverlays(this)) {
