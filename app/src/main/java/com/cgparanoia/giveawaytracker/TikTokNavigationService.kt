@@ -22,6 +22,9 @@ class TikTokNavigationService : AccessibilityService() {
     private var pendingIdentityName = ""
     private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
+    // Keep the original thumbnail request alive while TikTok cold-starts.
+    private var coldLaunchPending = false
+    private var coldLaunchHandoffStarted = false
     @Volatile private var refreshObservationActive = false
     @Volatile private var refreshIndicatorSeen = false
     private var refreshGestureCompleted = false
@@ -93,6 +96,8 @@ class TikTokNavigationService : AccessibilityService() {
         // A thumbnail tap is allowed from any app. If TikTok is not foreground,
         // launch it and wait until Accessibility can read its actual UI.
         step = Step.OPEN_INBOX
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
         if (!isTikTokForeground()) {
             launchTikTokForNavigation()
             return
@@ -113,6 +118,8 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         toast("Opening TikTok for $targetName…")
+        coldLaunchPending = true
+        coldLaunchHandoffStarted = false
         try {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             startActivity(launchIntent)
@@ -123,10 +130,9 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun waitForTikTokReady(attempt: Int) {
-        if (step != Step.OPEN_INBOX) return
+        if (step != Step.OPEN_INBOX || coldLaunchHandoffStarted) return
         if (isTikTokForeground() && rootInActiveWindow != null) {
-            toast("TikTok is ready; opening Inbox for $targetName…")
-            handler.postDelayed({ openInbox(allowLoadWait = true) }, 650L)
+            continueColdLaunchIntoInbox()
             return
         }
         if (attempt >= 60) {
@@ -134,6 +140,20 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         handler.postDelayed({ waitForTikTokReady(attempt + 1) }, 250L)
+    }
+
+    /**
+     * Hand the first thumbnail tap directly into Inbox navigation once TikTok
+     * reports its first foreground window. Accessibility window events can
+     * arrive before rootInActiveWindow is populated, so openInbox owns the
+     * short readiness retries instead of requiring another user tap.
+     */
+    private fun continueColdLaunchIntoInbox() {
+        if (!coldLaunchPending || coldLaunchHandoffStarted || step != Step.OPEN_INBOX) return
+        coldLaunchHandoffStarted = true
+        coldLaunchPending = false
+        toast("TikTok opened; continuing the selected stream automatically…")
+        handler.postDelayed({ openInbox(allowLoadWait = true) }, 650L)
     }
 
     private fun beginSearchNavigation(alreadyBackedOut: Boolean = false) {
@@ -283,7 +303,7 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun openInbox(allowLoadWait: Boolean = false, attempt: Int = 0) {
         if (!isTikTokForeground()) {
-            if (allowLoadWait && attempt < 20) {
+            if (allowLoadWait && attempt < 35) {
                 handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 400L)
             } else {
                 fail("TikTok isn't in the foreground. Open TikTok and try again.")
@@ -292,7 +312,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
         val root = rootInActiveWindow
         if (root == null) {
-            if (allowLoadWait && attempt < 20) {
+            if (allowLoadWait && attempt < 35) {
                 handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 400L)
             } else {
                 fail("Couldn't read TikTok's screen")
@@ -1103,6 +1123,8 @@ class TikTokNavigationService : AccessibilityService() {
         softScanCandidateFound = false
         refreshObservationActive = false
         refreshGestureCompleted = false
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
         handler.removeCallbacksAndMessages(null)
         toast(message)
     }
@@ -1120,6 +1142,8 @@ class TikTokNavigationService : AccessibilityService() {
             softScanCandidateFound = false
             refreshObservationActive = false
             refreshGestureCompleted = false
+            coldLaunchPending = false
+            coldLaunchHandoffStarted = false
             step = Step.IDLE
             toast("Goblin sequence cancelled by Back")
             return true
@@ -1128,6 +1152,14 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
+        // A cold launch may publish the TikTok window event before its root is
+        // readable. Start the same pending navigation from that event; openInbox
+        // retries until TikTok's Accessibility tree is ready.
+        if (coldLaunchPending && step == Step.OPEN_INBOX &&
+            event?.packageName?.toString() == TIKTOK_PACKAGE &&
+            event.eventType == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            continueColdLaunchIntoInbox()
+        }
         if (refreshObservationActive && event?.packageName?.toString() == TIKTOK_PACKAGE) {
             val root = rootInActiveWindow
             if (root != null && isRefreshIndicatorVisible(root)) refreshIndicatorSeen = true
@@ -1142,6 +1174,8 @@ class TikTokNavigationService : AccessibilityService() {
         softScanCandidateFound = false
         refreshObservationActive = false
         refreshGestureCompleted = false
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
         step = Step.IDLE
     }
 
@@ -1154,6 +1188,8 @@ class TikTokNavigationService : AccessibilityService() {
         softScanCandidateFound = false
         refreshObservationActive = false
         refreshGestureCompleted = false
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
         super.onDestroy()
     }
 
