@@ -7,12 +7,17 @@ android {
     namespace = "com.cgparanoia.giveawaytracker"
     compileSdk = 35
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "com.cgparanoia.giveawaytracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0"
+        // Build 40: add an on/off toggle for colored alert-threshold highlighting.
+        versionCode = 41
+        versionName = "2.0"
     }
 
     compileOptions {
