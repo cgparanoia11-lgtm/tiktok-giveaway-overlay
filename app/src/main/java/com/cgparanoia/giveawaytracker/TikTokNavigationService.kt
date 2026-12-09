@@ -74,9 +74,13 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
-    private fun beginSearchNavigation() {
+    private fun beginSearchNavigation(alreadyBackedOut: Boolean = false) {
         step = Step.OPEN_INBOX
         toast("No saved TikTok username for $targetName; using TikTok search")
+        if (alreadyBackedOut) {
+            handler.postDelayed({ openInbox() }, 650L)
+            return
+        }
         val backed = performGlobalAction(GLOBAL_ACTION_BACK)
         if (!backed) {
             fail("Android wouldn't perform Back before TikTok search")
@@ -90,8 +94,28 @@ class TikTokNavigationService : AccessibilityService() {
             fail("TikTok isn't in the foreground. Open TikTok and try again.")
             return
         }
+
+        // TikTok often rejects a LIVE deep link while another LIVE room is
+        // still active. Leave the current room first, then open the target.
+        if (isInsideTikTokLive()) {
+            toast("Leaving the current LIVE before switching to $targetName…")
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                fail("Android couldn't leave the current LIVE before switching")
+                return
+            }
+            handler.postDelayed({ launchSavedLive(handle) }, 750L)
+        } else {
+            launchSavedLive(handle)
+        }
+    }
+
+    private fun launchSavedLive(handle: String) {
+        if (!isTikTokForeground()) {
+            fail("TikTok isn't ready after leaving the previous LIVE")
+            return
+        }
         step = Step.OPEN_SAVED_LIVE
-        toast("Opening saved LIVE identity for $targetName…")
+        toast("Opening $targetName's LIVE…")
         try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/@$handle/live"))
                 .setPackage(TIKTOK_PACKAGE)
@@ -100,8 +124,18 @@ class TikTokNavigationService : AccessibilityService() {
             handler.postDelayed({ verifySavedLiveOrFallback(handle) }, 2200L)
         } catch (_: Exception) {
             toast("Saved LIVE link couldn't open; falling back to TikTok search")
-            beginSearchNavigation()
+            beginSearchNavigation(alreadyBackedOut = true)
         }
+    }
+
+    private fun isInsideTikTokLive(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return false
+        val labels = findNodes(root) { true }.map { nodeText(it).lowercase() }
+        val allText = labels.joinToString(" ")
+        val roomSignals = listOf("comment", "gift", "share", "send", "viewer")
+            .count { signal -> allText.contains(signal) }
+        return roomSignals >= 2
     }
 
     private fun verifySavedLiveOrFallback(handle: String) {
@@ -119,7 +153,7 @@ class TikTokNavigationService : AccessibilityService() {
             toast("You're in $targetName's LIVE. Timers are still running.")
         } else {
             toast("Saved link didn't verify as the correct LIVE; trying TikTok search")
-            beginSearchNavigation()
+            beginSearchNavigation(alreadyBackedOut = true)
         }
     }
 
