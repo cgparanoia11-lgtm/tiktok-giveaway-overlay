@@ -779,6 +779,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     /** Dispatch a short physical tap at the center of the matched creator-name text. */
+    // Pair only the exact-name match with a nearby Accessibility image node; never guess.
     private fun findInboxThumbnailBounds(
         root: AccessibilityNodeInfo,
         nameBounds: Rect
