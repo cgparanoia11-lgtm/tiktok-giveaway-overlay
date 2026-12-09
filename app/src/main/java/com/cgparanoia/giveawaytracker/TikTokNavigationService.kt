@@ -1321,7 +1321,7 @@ class TikTokNavigationService : AccessibilityService() {
                 recordCarouselDiagnosticSnapshot(root)
             }
             if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
-                findInboxNameBounds(root) != null)
+                findInboxNameBounds(root) != null) {
                 softScanCandidateFound = true
                 softScanPollingActive = false
                 handler.removeCallbacks(softScanPollRunnable)
