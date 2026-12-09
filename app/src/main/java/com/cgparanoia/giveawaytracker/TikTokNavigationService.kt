@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.KeyEvent
 import android.widget.Toast
 
 class TikTokNavigationService : AccessibilityService() {
@@ -258,6 +259,7 @@ class TikTokNavigationService : AccessibilityService() {
      * and have an image/thumbnail node in the same row before it can be tapped.
      */
     private fun scanInboxStreamList(attempt: Int) {
+        if (step != Step.OPEN_INBOX) return
         if (!isTikTokForeground()) { fail("TikTok left the foreground while opening Inbox"); return }
         val root = rootInActiveWindow ?: run { fail("Couldn't read TikTok's Inbox LIVE carousel"); return }
         if (!hasCarouselTarget()) { fail("Set Settings > Targeting > Carousel Swipe Location before navigating"); return }
@@ -270,14 +272,35 @@ class TikTokNavigationService : AccessibilityService() {
             } else fail("Found $targetName in the LIVE carousel, but couldn't tap its stream")
             return
         }
-        if (attempt >= 12) {
-            fail("Couldn't find $targetName in the top LIVE carousel; stopped without opening another stream")
+        if (attempt >= 30) {
+            fail("Stopped after 30 carousel checks without finding $targetName")
             return
         }
-        toast("Swiping left through LIVE streams (" + (attempt + 1) + "/12)…")
+        val beforeSwipe = carouselVisibleNameSignature(root)
+        toast("Stream not visible; checking after swipe (" + (attempt + 1) + "/30)…")
         swipeInboxCarouselLeft {
-            handler.postDelayed({ scanInboxStreamList(attempt + 1) }, 550L)
+            if (step != Step.OPEN_INBOX) return@swipeInboxCarouselLeft
+            handler.postDelayed({
+                if (step != Step.OPEN_INBOX) return@postDelayed
+                val afterRoot = rootInActiveWindow
+                val afterSwipe = if (afterRoot == null) "" else carouselVisibleNameSignature(afterRoot)
+                if (beforeSwipe.isNotBlank() && afterSwipe == beforeSwipe) {
+                    fail("Reached the end of the LIVE carousel. $targetName wasn't found; stopped.")
+                } else {
+                    scanInboxStreamList(attempt + 1)
+                }
+            }, 550L)
         }
+    }
+
+    private fun carouselVisibleNameSignature(root: AccessibilityNodeInfo): String {
+        val target = carouselTargetRect(root) ?: return ""
+        return findNodes(root) { node ->
+            val label = nodeText(node)
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            label.length >= 3 && Rect.intersects(bounds, target)
+        }.map { normalize(nodeText(it)) }.filter { it.length >= 3 }.distinct().sorted().joinToString("|")
     }
 
     /**
@@ -319,7 +342,7 @@ class TikTokNavigationService : AccessibilityService() {
                     moveTo(holdStart + 2f, y.toFloat())
                     lineTo(endX.toFloat(), y.toFloat())
                 }
-                val dragStroke = holdStroke.continueStroke(dragPath, 0L, 750L, false)
+                val dragStroke = holdStroke.continueStroke(dragPath, 0L, 375L, false)
                 val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
                 toast("Swipe test: hold accepted; dragging left…")
                 val dragAccepted = dispatchGesture(dragGesture, object : GestureResultCallback() {
@@ -771,6 +794,16 @@ class TikTokNavigationService : AccessibilityService() {
         handler.post {
             Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
         }
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && step != Step.IDLE) {
+            handler.removeCallbacksAndMessages(null)
+            step = Step.IDLE
+            toast("Goblin sequence cancelled by Back")
+            return true
+        }
+        return super.onKeyEvent(event)
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
