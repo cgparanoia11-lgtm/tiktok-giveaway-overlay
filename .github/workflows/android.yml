@@ -1,5 +1,5 @@
 name: Build Android APK
-# V2 Goblin app identity build: separate package, display name, and launcher icon.
+# V2 Goblin build: identity capture and direct LIVE navigation.
 on:
   workflow_dispatch:
   push:
