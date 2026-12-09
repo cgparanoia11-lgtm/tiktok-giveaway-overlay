@@ -26,6 +26,24 @@ class TikTokNavigationService : AccessibilityService() {
     @Volatile private var refreshIndicatorSeen = false
     private var refreshGestureCompleted = false
     private var refreshStartedAt = 0L
+    // Soft scan watches the Accessibility tree during the active carousel drag.
+    // It records a candidate only; fresh post-gesture verification owns all taps.
+    private var softScanPollingActive = false
+    private var softScanCandidateFound = false
+    private val softScanPollRunnable = object : Runnable {
+        override fun run() {
+            if (!softScanPollingActive || step != Step.OPEN_INBOX) return
+            val root = rootInActiveWindow
+            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                findInboxNameBounds(root) != null) {
+                softScanCandidateFound = true
+                softScanPollingActive = false
+                toast("Possible target spotted during swipe; checking after the carousel settles…")
+                return
+            }
+            handler.postDelayed(this, 100L)
+        }
+    }
 
     private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
 
@@ -407,19 +425,30 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         val beforeSwipe = carouselVisibleNameSignature(root)
-        toast("Stream not visible; checking after swipe (" + (attempt + 1) + "/30)…")
+        softScanCandidateFound = false
+        toast("Stream not visible; soft-scanning during swipe (" + (attempt + 1) + "/30)…")
         swipeInboxCarouselLeft {
             if (step != Step.OPEN_INBOX) return@swipeInboxCarouselLeft
-            handler.postDelayed({
-                if (step != Step.OPEN_INBOX) return@postDelayed
-                val afterRoot = rootInActiveWindow
-                val afterSwipe = if (afterRoot == null) "" else carouselVisibleNameSignature(afterRoot)
-                if (beforeSwipe.isNotBlank() && afterSwipe == beforeSwipe) {
-                    fail("Reached the end of the LIVE carousel. $targetName wasn't found; stopped.")
-                } else {
-                    scanInboxStreamList(attempt + 1)
-                }
-            }, 450L)
+            if (softScanCandidateFound) {
+                // Never use coordinates captured while the carousel was moving.
+                // Re-enter the normal scan path so it reads a fresh tree and
+                // performs the unchanged exact-name verification before tapping.
+                softScanCandidateFound = false
+                handler.postDelayed({
+                    if (step == Step.OPEN_INBOX) scanInboxStreamList(attempt)
+                }, 120L)
+            } else {
+                handler.postDelayed({
+                    if (step != Step.OPEN_INBOX) return@postDelayed
+                    val afterRoot = rootInActiveWindow
+                    val afterSwipe = if (afterRoot == null) "" else carouselVisibleNameSignature(afterRoot)
+                    if (beforeSwipe.isNotBlank() && afterSwipe == beforeSwipe) {
+                        fail("Reached the end of the LIVE carousel. $targetName wasn't found; stopped.")
+                    } else {
+                        scanInboxStreamList(attempt + 1)
+                    }
+                }, 450L)
+            }
         }
     }
 
@@ -480,14 +509,23 @@ class TikTokNavigationService : AccessibilityService() {
                 }
                 val dragStroke = holdStroke.continueStroke(dragPath, 0L, speedMs, false)
                 val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
-                toast("Swipe test: hold accepted; dragging left…")
+                softScanPollingActive = true
+                handler.removeCallbacks(softScanPollRunnable)
+                handler.postDelayed(softScanPollRunnable, 0L)
+                toast("Swipe test: hold accepted; dragging left with soft scan…")
                 val dragAccepted = dispatchGesture(dragGesture, object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
+                        softScanPollingActive = false
+                        handler.removeCallbacks(softScanPollRunnable)
                         toast("Swipe test: Android completed the left drag")
-                        handler.postDelayed(onComplete, 950L)
+                        // A candidate shortens the settling wait, but the gesture
+                        // is always allowed to complete before fresh verification.
+                        handler.postDelayed(onComplete, if (softScanCandidateFound) 120L else 950L)
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
+                        softScanPollingActive = false
+                        handler.removeCallbacks(softScanPollRunnable)
                         fail("Android cancelled the carousel drag after the hold")
                     }
                 }, handler)
@@ -912,6 +950,9 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun fail(message: String) {
         step = Step.IDLE
+        softScanPollingActive = false
+        handler.removeCallbacks(softScanPollRunnable)
+        softScanCandidateFound = false
         refreshObservationActive = false
         refreshGestureCompleted = false
         handler.removeCallbacksAndMessages(null)
@@ -927,6 +968,8 @@ class TikTokNavigationService : AccessibilityService() {
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && step != Step.IDLE) {
             handler.removeCallbacksAndMessages(null)
+            softScanPollingActive = false
+            softScanCandidateFound = false
             refreshObservationActive = false
             refreshGestureCompleted = false
             step = Step.IDLE
@@ -947,6 +990,8 @@ class TikTokNavigationService : AccessibilityService() {
 
     override fun onInterrupt() {
         handler.removeCallbacksAndMessages(null)
+        softScanPollingActive = false
+        softScanCandidateFound = false
         refreshObservationActive = false
         refreshGestureCompleted = false
         step = Step.IDLE
@@ -957,6 +1002,8 @@ class TikTokNavigationService : AccessibilityService() {
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
+        softScanPollingActive = false
+        softScanCandidateFound = false
         refreshObservationActive = false
         refreshGestureCompleted = false
         super.onDestroy()
