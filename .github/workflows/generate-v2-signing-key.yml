@@ -28,7 +28,7 @@ jobs:
 
           keytool -genkeypair -noprompt \
             -keystore "$KEYSTORE_PATH" \
-            -storetype PKCS12 \
+            -storetype JKS \
             -storepass "$STORE_PASSWORD" \
             -keypass "$KEY_PASSWORD" \
             -alias "$KEY_ALIAS" \
@@ -38,8 +38,9 @@ jobs:
           KEYSTORE_BASE64="$(base64 -w0 "$KEYSTORE_PATH")"
           export STORE_PASSWORD KEY_PASSWORD KEY_ALIAS KEYSTORE_BASE64 GH_TOKEN REPOSITORY
 
-          python3 -m pip install --quiet pynacl requests
-          python3 <<'PY'
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pynacl requests
+          "$RUNNER_TEMP/venv/bin/python" <<'PY'
           import base64
           import os
           import requests
