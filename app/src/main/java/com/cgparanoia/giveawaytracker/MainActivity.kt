@@ -30,7 +30,7 @@ class MainActivity : Activity() {
         }
 
         val startButton = ImageView(this).apply {
-            setImageResource(R.drawable.goblin_start_button)
+            setImageBitmap(assets.open("goblin_start_button.png").use { android.graphics.BitmapFactory.decodeStream(it) })
             contentDescription = "Start Goblin"
             scaleType = ImageView.ScaleType.FIT_CENTER
             isClickable = true
