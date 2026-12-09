@@ -310,16 +310,55 @@ class TikTokNavigationService : AccessibilityService() {
                 fail("Step 3 failed: found Inbox but couldn't tap it")
                 return
             }
-            handler.postDelayed({ startInboxRefresh() }, 450L)
+            handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 550L)
         } else if (inboxNodes.isNotEmpty()) {
-            toast("Inbox is already selected; refreshing before the LIVE search")
-            handler.postDelayed({ startInboxRefresh() }, 200L)
+            toast("Inbox is already selected; checking visible LIVE streams before refreshing")
+            handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 350L)
         } else if (allowLoadWait && attempt < 20) {
             // Only a cold TikTok launch gets extra UI-load retries.
             handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 400L)
         } else {
             fail("Couldn't find TikTok's Inbox page")
         }
+    }
+
+    /**
+     * Check the currently visible Inbox carousel before refreshing. If the requested
+     * creator is already on screen, select it immediately instead of disturbing
+     * the carousel with an unnecessary pull-to-refresh.
+     */
+    private fun checkVisibleTargetBeforeRefresh(attempt: Int = 0) {
+        if (step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before checking visible LIVE streams")
+            return
+        }
+        val root = rootInActiveWindow
+        if (root == null) {
+            if (attempt < 8) {
+                handler.postDelayed({ checkVisibleTargetBeforeRefresh(attempt + 1) }, 150L)
+            } else {
+                fail("Couldn't read the Inbox before checking for $targetName")
+            }
+            return
+        }
+        if (!hasCarouselTarget()) {
+            fail("Set Settings > Targeting > Carousel Swipe Location before navigating")
+            return
+        }
+        val match = findInboxNameBounds(root)
+        if (match != null) {
+            step = Step.VERIFY_LIVE
+            toast("$targetName is already visible; confirming and opening it now…")
+            if (!tapScreenPoint(match.centerX(), match.centerY())) {
+                fail("Found $targetName before refresh, but Android rejected the text tap")
+                return
+            }
+            handler.postDelayed({ verifyLiveOpened() }, 1800L)
+            return
+        }
+        toast("$targetName isn't visible yet; refreshing Inbox before the carousel search…")
+        handler.postDelayed({ startInboxRefresh() }, 100L)
     }
 
     /**
@@ -543,42 +582,104 @@ class TikTokNavigationService : AccessibilityService() {
         }
         val holdStroke = GestureDescription.StrokeDescription(holdPath, 0L, 300L, true)
 
-        // Android requires a continuing stroke to be dispatched in a SECOND
-        // gesture. Combining the original stroke and its continuation in one
-        // builder can be rejected or behave inconsistently on devices.
+        // Android requires the continuing stroke to be dispatched in a second
+        // gesture. The drag is split into short continuations so a soft-scan hit
+        // can stop further travel instead of waiting for the full swipe to finish.
         val holdGesture = GestureDescription.Builder().addStroke(holdStroke).build()
         toast("Swipe test: holding at carousel target…")
         val accepted = dispatchGesture(holdGesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                val dragPath = Path().apply {
-                    moveTo(holdStart + 2f, y.toFloat())
-                    lineTo(endX.toFloat(), y.toFloat())
-                }
-                val dragStroke = holdStroke.continueStroke(dragPath, 0L, speedMs, false)
-                val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
                 softScanPollingActive = true
+                softScanCandidateFound = false
                 handler.removeCallbacks(softScanPollRunnable)
                 handler.postDelayed(softScanPollRunnable, 0L)
-                toast("Swipe test: hold accepted; dragging left with soft scan…")
-                val dragAccepted = dispatchGesture(dragGesture, object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        softScanPollingActive = false
-                        handler.removeCallbacks(softScanPollRunnable)
-                        toast("Swipe test: Android completed the left drag")
-                        // A candidate shortens the settling wait, but the gesture
-                        // is always allowed to complete before fresh verification.
-                        handler.postDelayed(onComplete, if (softScanCandidateFound) 120L else 950L)
-                    }
+                toast("Swipe test: scrolling in short segments with continuous soft scan…")
 
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        softScanPollingActive = false
-                        handler.removeCallbacks(softScanPollRunnable)
-                        fail("Android cancelled the carousel drag after the hold")
-                    }
-                }, handler)
-                if (!dragAccepted) {
-                    fail("Android rejected the carousel drag after the hold")
+                val dragStartX = holdStart + 2f
+                val totalDelta = endX.toFloat() - dragStartX
+                val segmentCount = ((speedMs + 44L) / 45L).toInt().coerceAtLeast(1)
+                val segmentDuration = (speedMs / segmentCount).coerceAtLeast(20L)
+                lateinit var dispatchNextSegment: (
+                    GestureDescription.StrokeDescription, Float, Int
+                ) -> Unit
+
+                fun stopSoftScan() {
+                    softScanPollingActive = false
+                    handler.removeCallbacks(softScanPollRunnable)
                 }
+
+                dispatchNextSegment = { previousStroke, fromX, completedSegments ->
+                    if (step != Step.OPEN_INBOX) {
+                        stopSoftScan()
+                    } else if (softScanCandidateFound) {
+                        // The current segment has completed. Release the continuing
+                        // touch with only a tiny forward movement, then immediately
+                        // re-read the settled Accessibility tree before any tap.
+                        val releaseX = fromX + if (endX < fromX) -2f else 2f
+                        val releasePath = Path().apply {
+                            moveTo(fromX, y.toFloat())
+                            lineTo(releaseX, y.toFloat())
+                        }
+                        val releaseStroke = previousStroke.continueStroke(releasePath, 0L, 20L, false)
+                        val releaseGesture = GestureDescription.Builder().addStroke(releaseStroke).build()
+                        val released = dispatchGesture(releaseGesture, object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                stopSoftScan()
+                                toast("Target spotted mid-scroll; stopping to confirm $targetName…")
+                                handler.postDelayed(onComplete, 90L)
+                            }
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                stopSoftScan()
+                                fail("Android cancelled the scroll stop after spotting $targetName")
+                            }
+                        }, handler)
+                        if (!released) {
+                            stopSoftScan()
+                            fail("Android couldn't stop the carousel after spotting $targetName")
+                        }
+                    } else {
+                        val nextIndex = completedSegments + 1
+                        val nextX = if (nextIndex >= segmentCount) {
+                            endX.toFloat()
+                        } else {
+                            dragStartX + totalDelta * nextIndex / segmentCount
+                        }
+                        val willContinue = nextIndex < segmentCount
+                        val segmentPath = Path().apply {
+                            moveTo(fromX, y.toFloat())
+                            lineTo(nextX, y.toFloat())
+                        }
+                        val segmentStroke = previousStroke.continueStroke(
+                            segmentPath, 0L, segmentDuration, willContinue
+                        )
+                        val segmentGesture = GestureDescription.Builder().addStroke(segmentStroke).build()
+                        val segmentAccepted = dispatchGesture(segmentGesture, object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                if (softScanCandidateFound && !willContinue) {
+                                    stopSoftScan()
+                                    toast("Target spotted as scrolling finished; confirming $targetName…")
+                                    handler.postDelayed(onComplete, 90L)
+                                } else if (willContinue) {
+                                    dispatchNextSegment(segmentStroke, nextX, nextIndex)
+                                } else {
+                                    stopSoftScan()
+                                    toast("Swipe test: Android completed the left drag")
+                                    handler.postDelayed(onComplete, 950L)
+                                }
+                            }
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                stopSoftScan()
+                                fail("Android cancelled a carousel drag segment")
+                            }
+                        }, handler)
+                        if (!segmentAccepted) {
+                            stopSoftScan()
+                            fail("Android rejected a carousel drag segment")
+                        }
+                    }
+                }
+
+                dispatchNextSegment(holdStroke, dragStartX, 0)
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
