@@ -244,10 +244,14 @@ class TikTokNavigationService : AccessibilityService() {
                 fail("Step 3 failed: found Inbox but couldn't tap it")
                 return
             }
-            handler.postDelayed({ scanInboxStreamList(0) }, 3000L)
+            val waitTimeMs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+                .getInt("automation_wait_time_seconds", 3).coerceIn(1, 5) * 1000L
+            handler.postDelayed({ scanInboxStreamList(0) }, waitTimeMs)
         } else if (inboxNodes.isNotEmpty()) {
             toast("Inbox is already selected; looking for the LIVE stream list")
-            handler.postDelayed({ scanInboxStreamList(0) }, 3000L)
+            val waitTimeMs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+                .getInt("automation_wait_time_seconds", 3).coerceIn(1, 5) * 1000L
+            handler.postDelayed({ scanInboxStreamList(0) }, waitTimeMs)
         } else {
             fail("Couldn't find TikTok's Inbox page")
         }
@@ -324,10 +328,14 @@ class TikTokNavigationService : AccessibilityService() {
         }
 
         val y = target.centerY()
-        // Slightly speed up the proven drag while preserving its distance.
-        // Current travel was 67.2% of target width; new travel is 60.48%.
-        val startX = target.left + (target.width() * 0.8024f).toInt()
-        val endX = target.left + (target.width() * 0.1976f).toInt()
+        val automationPrefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+        val speedMs = automationPrefs.getInt("automation_swipe_speed_ms", 170).coerceIn(70, 270).toLong()
+        val distanceScale = automationPrefs.getInt("automation_swipe_distance_percent", 100).coerceIn(70, 130) / 100f
+        // 100% exactly preserves the proven 60.48%-of-target-width swipe.
+        // The slider scales the travel symmetrically around the target center.
+        val halfTravel = 0.3024f * distanceScale
+        val startX = target.left + (target.width() * (0.5f + halfTravel)).toInt()
+        val endX = target.left + (target.width() * (0.5f - halfTravel)).toInt()
         val holdStart = startX.toFloat()
         val holdPath = Path().apply {
             moveTo(holdStart, y.toFloat())
@@ -346,7 +354,7 @@ class TikTokNavigationService : AccessibilityService() {
                     moveTo(holdStart + 2f, y.toFloat())
                     lineTo(endX.toFloat(), y.toFloat())
                 }
-                val dragStroke = holdStroke.continueStroke(dragPath, 0L, 170L, false)
+                val dragStroke = holdStroke.continueStroke(dragPath, 0L, speedMs, false)
                 val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
                 toast("Swipe test: hold accepted; dragging left…")
                 val dragAccepted = dispatchGesture(dragGesture, object : GestureResultCallback() {
