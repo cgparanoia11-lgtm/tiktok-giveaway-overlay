@@ -2,6 +2,8 @@ package com.cgparanoia.giveawaytracker
 
 import android.accessibilityservice.AccessibilityService
 import android.content.BroadcastReceiver
+import android.content.ClipboardManager
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -34,12 +36,17 @@ class TikTokNavigationService : AccessibilityService() {
     // It records a candidate only; fresh post-gesture verification owns all taps.
     private var softScanPollingActive = false
     private var softScanCandidateFound = false
+    // Diagnostic-only capture of accessibility labels exposed in the saved carousel area.
+    private val carouselDiagnosticLines = linkedSetOf<String>()
     private val softScanPollRunnable = object : Runnable {
         override fun run() {
             if (!softScanPollingActive || step != Step.OPEN_INBOX) return
             val root = rootInActiveWindow
+            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE) {
+                recordCarouselDiagnosticSnapshot(root)
+            }
             if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
-                findInboxNameBounds(root) != null) {
+                findInboxNameBounds(root) != null)
                 softScanCandidateFound = true
                 softScanPollingActive = false
                 toast("Possible target spotted during swipe; checking after the carousel settles…")
@@ -106,6 +113,7 @@ class TikTokNavigationService : AccessibilityService() {
 
         handler.removeCallbacksAndMessages(null)
         targetName = requestedName
+        carouselDiagnosticLines.clear()
         lastNavigationRequestAt = now
         step = Step.OPEN_INBOX
         coldLaunchPending = false
@@ -388,6 +396,7 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Set Settings > Targeting > Carousel Swipe Location before navigating")
             return
         }
+        recordCarouselDiagnosticSnapshot(root)
         val match = findInboxNameBounds(root)
         if (match != null) {
             toast("$targetName is already visible; confirming and opening it now…")
@@ -548,7 +557,7 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (attempt >= 30) {
-            fail("Stopped after 30 carousel checks without finding $targetName")
+            failWithCarouselDiagnostics("Stopped after 30 carousel checks without finding $targetName.")
             return
         }
         val beforeSwipe = carouselVisibleNameSignature(root)
@@ -569,14 +578,63 @@ class TikTokNavigationService : AccessibilityService() {
                     if (step != Step.OPEN_INBOX) return@postDelayed
                     val afterRoot = rootInActiveWindow
                     val afterSwipe = if (afterRoot == null) "" else carouselVisibleNameSignature(afterRoot)
+                    if (afterRoot != null) recordCarouselDiagnosticSnapshot(afterRoot)
                     if (beforeSwipe.isNotBlank() && afterSwipe == beforeSwipe) {
-                        fail("Reached the end of the LIVE carousel. $targetName wasn't found; stopped.")
+                        failWithCarouselDiagnostics("Reached the end of the LIVE carousel. $targetName wasn't found.")
                     } else {
                         scanInboxStreamList(attempt + 1)
                     }
                 }, 450L)
             }
         }
+    }
+
+    private fun recordCarouselDiagnosticSnapshot(root: AccessibilityNodeInfo) {
+        if (carouselDiagnosticLines.size >= 100) return
+        val target = carouselTargetRect(root) ?: return
+        findNodes(root) { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            Rect.intersects(bounds, target) && bounds.width() > 0 && bounds.height() > 0 &&
+                (!node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank() ||
+                    !node.hintText.isNullOrBlank())
+        }.forEach { node ->
+            if (carouselDiagnosticLines.size >= 100) return@forEach
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            fun clean(value: CharSequence?): String =
+                value?.toString()?.replace(Regex("\\s+"), " ")?.trim()?.take(100).orEmpty()
+            val fields = listOf(
+                "text=${clean(node.text)}",
+                "desc=${clean(node.contentDescription)}",
+                "hint=${clean(node.hintText)}"
+            ).filterNot { it.endsWith("=") }
+            if (fields.isNotEmpty()) {
+                carouselDiagnosticLines.add(
+                    "bounds=${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}" +
+                        " class=${node.className} clickable=${node.isClickable} " + fields.joinToString(" | ")
+                )
+            }
+        }
+    }
+
+    private fun failWithCarouselDiagnostics(message: String) {
+        val report = buildString {
+            append("Givvy Goblin carousel accessibility diagnostic\n")
+            append("Requested stream: ").append(targetName).append("\n")
+            append("Nodes captured in the saved carousel target area: ")
+                .append(carouselDiagnosticLines.size).append("\n\n")
+            if (carouselDiagnosticLines.isEmpty()) {
+                append("No text, content description, or hint nodes were exposed in the saved carousel area.\n")
+            } else {
+                carouselDiagnosticLines.forEach { append(it).append("\n") }
+            }
+        }
+        runCatching {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Givvy Goblin carousel diagnostic", report))
+        }
+        fail("$message Carousel diagnostic copied to clipboard. Paste it here.")
     }
 
     private fun carouselVisibleNameSignature(root: AccessibilityNodeInfo): String {
@@ -1259,8 +1317,11 @@ class TikTokNavigationService : AccessibilityService() {
         if (softScanPollingActive && step == Step.OPEN_INBOX &&
             event?.packageName?.toString() == TIKTOK_PACKAGE) {
             val root = rootInActiveWindow
+            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE) {
+                recordCarouselDiagnosticSnapshot(root)
+            }
             if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
-                findInboxNameBounds(root) != null) {
+                findInboxNameBounds(root) != null)
                 softScanCandidateFound = true
                 softScanPollingActive = false
                 handler.removeCallbacks(softScanPollRunnable)
