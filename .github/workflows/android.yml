@@ -1,5 +1,5 @@
 name: Build Android APK
-# Build 26 source update: configurable timer highlights and full tracker shutdown.
+# V2 Goblin app identity build: separate package, display name, and launcher icon.
 on:
   workflow_dispatch:
   push:
