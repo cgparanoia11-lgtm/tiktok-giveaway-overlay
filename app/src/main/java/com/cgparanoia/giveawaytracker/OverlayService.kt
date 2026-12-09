@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.provider.Settings
 import android.graphics.PixelFormat
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.os.*
 import android.view.*
 import android.view.Gravity
@@ -38,6 +40,7 @@ class OverlayService : Service() {
  private var panelX=18
  private var panelY=180
  private val settings by lazy { getSharedPreferences("overlay_settings", Context.MODE_PRIVATE) }
+ private var targetingView: View?=null
  private fun saveSetting(key:String,value:Int){ settings.edit().putInt(key,value).apply() }
  private fun loadSettings(){
   opacity=settings.getInt("opacity",opacity).coerceIn(70,255)
@@ -405,7 +408,7 @@ class OverlayService : Service() {
    }
   }
   val tabButtons=mutableMapOf<String,TextView>()
-  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Adjustments")
+  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Adjustments","Targeting")
   tabNames.chunked(2).forEach { pair ->
    val tabRow=LinearLayout(this).apply {
     orientation=LinearLayout.HORIZONTAL
@@ -611,6 +614,22 @@ class OverlayService : Service() {
      body.addView(suggestionColorGroup)
      description("Suggested streams appear in your selected color and bold text. All remaining conflicts retain the regular highlight color until resolved.")
     }
+    "Targeting" -> {
+     heading("Carousel Targeting")
+     description("Set the green box over TikTok's horizontal LIVE carousel in Inbox. Goblin will use this exact area for both carousel scanning and horizontal swipes.")
+     body.addView(solidButton("Carousel Swipe Location") {
+      settingsDialog?.dismiss()
+      showCarouselTargeting()
+     },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(8) })
+     val saved=settings.getBoolean("carousel_target_saved",false)
+     description(if(saved) "A carousel location is saved. You can reopen the box to adjust it." else "No location saved yet. Set and lock the box before using thumbnail navigation.")
+     body.addView(solidButton("Clear Saved Location") {
+      settings.edit().remove("carousel_target_left").remove("carousel_target_top")
+       .remove("carousel_target_right").remove("carousel_target_bottom")
+       .putBoolean("carousel_target_saved",false).apply()
+      renderTab("Targeting")
+     })
+    }
     "Ignore List" -> {
      heading("Ignored Streams")
      description("Streams listed here are hidden from the giveaway overlay.")
@@ -738,6 +757,77 @@ class OverlayService : Service() {
    }
   }
   dialog.show()
+ }
+ private fun showCarouselTargeting() {
+  if(targetingView!=null)return
+  val saved=settings.getBoolean("carousel_target_saved",false)
+  val left=if(saved)settings.getInt("carousel_target_left",700) else 700
+  val top=if(saved)settings.getInt("carousel_target_top",1200) else 1200
+  val right=if(saved)settings.getInt("carousel_target_right",9300) else 9300
+  val bottom=if(saved)settings.getInt("carousel_target_bottom",3000) else 3000
+  val selection=CarouselTargetView(this,left/10000f,top/10000f,right/10000f,bottom/10000f)
+  val frame=FrameLayout(this).apply { setBackgroundColor(0x33000000) }
+  frame.addView(selection,FrameLayout.LayoutParams(-1,-1))
+  val instructions=TextView(this).apply {
+   text="Move the green box over TikTok's top LIVE carousel. Drag inside to move; drag the bottom-right handle to resize."
+   textSize=14f;setTextColor(Color.WHITE);gravity=Gravity.CENTER
+   setPadding(dp(12),dp(10),dp(12),dp(10));background=rounded(0xFF202432.toInt(),245)
+  }
+  frame.addView(instructions,FrameLayout.LayoutParams(-1,dp(76),Gravity.TOP))
+  val controls=LinearLayout(this).apply {
+   orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER
+   setPadding(dp(10),dp(8),dp(10),dp(8));setBackgroundColor(0xEE202432.toInt())
+  }
+  controls.addView(Button(this).apply { text="Cancel";setOnClickListener { closeCarouselTargeting() } },LinearLayout.LayoutParams(0,dp(52),1f).apply { rightMargin=dp(8) })
+  controls.addView(Button(this).apply { text="Lock Location";setOnClickListener {
+   val b=selection.normalizedBounds()
+   settings.edit().putInt("carousel_target_left",b[0]).putInt("carousel_target_top",b[1])
+    .putInt("carousel_target_right",b[2]).putInt("carousel_target_bottom",b[3])
+    .putBoolean("carousel_target_saved",true).apply()
+   Toast.makeText(this@OverlayService,"Carousel location saved",Toast.LENGTH_LONG).show()
+   closeCarouselTargeting()
+  } },LinearLayout.LayoutParams(0,dp(52),1f))
+  frame.addView(controls,FrameLayout.LayoutParams(-1,dp(68),Gravity.BOTTOM))
+  val params=WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.MATCH_PARENT,
+   if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
+   WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT
+  ).apply { gravity=Gravity.TOP or Gravity.START }
+  targetingView=frame
+  try { wm.addView(frame,params) } catch(e:Exception) {
+   targetingView=null
+   Toast.makeText(this,"Couldn't open carousel targeting overlay",Toast.LENGTH_LONG).show()
+  }
+ }
+ private fun closeCarouselTargeting() {
+  targetingView?.let { try{wm.removeView(it)}catch(_:Exception){} }
+  targetingView=null
+ }
+ private inner class CarouselTargetView(context:Context,private var l:Float,private var t:Float,private var r:Float,private var b:Float):View(context) {
+  private val fill=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0x334CAF50 }
+  private val stroke=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0xFF39FF65.toInt();style=Paint.Style.STROKE;strokeWidth=dp(3).toFloat() }
+  private val handle=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0xFF39FF65.toInt();style=Paint.Style.FILL }
+  private var lastX=0f;private var lastY=0f;private var resizing=false
+  override fun onDraw(canvas:Canvas) {
+   super.onDraw(canvas)
+   val rect=android.graphics.RectF(l*width,t*height,r*width,b*height)
+   canvas.drawRect(rect,fill);canvas.drawRect(rect,stroke);canvas.drawCircle(rect.right,rect.bottom,dp(16).toFloat(),handle)
+   val label=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE;textSize=dp(13).toFloat();setShadowLayer(3f,1f,1f,Color.BLACK) }
+   canvas.drawText("CAROUSEL TARGET",rect.left+dp(8),rect.top+dp(24),label)
+  }
+  override fun onTouchEvent(event:android.view.MotionEvent):Boolean {
+   when(event.action) {
+    android.view.MotionEvent.ACTION_DOWN -> { lastX=event.x;lastY=event.y;resizing=kotlin.math.abs(event.x-r*width)<dp(34)&&kotlin.math.abs(event.y-b*height)<dp(34);return true }
+    android.view.MotionEvent.ACTION_MOVE -> {
+     val dx=(event.x-lastX)/width.coerceAtLeast(1);val dy=(event.y-lastY)/height.coerceAtLeast(1)
+     if(resizing){r=(r+dx).coerceIn(l+0.12f,0.99f);b=(b+dy).coerceIn(t+0.06f,0.94f)}
+     else {val bw=r-l;val bh=b-t;l=(l+dx).coerceIn(0f,1f-bw);r=l+bw;t=(t+dy).coerceIn(0f,1f-bh);b=t+bh}
+     lastX=event.x;lastY=event.y;invalidate();return true
+    }
+    android.view.MotionEvent.ACTION_UP -> return true
+   }
+   return true
+  }
+  fun normalizedBounds():IntArray=intArrayOf((l*10000).toInt(),(t*10000).toInt(),(r*10000).toInt(),(b*10000).toInt())
  }
  private fun showInfoDialog() {
   val content=LinearLayout(this).apply {
