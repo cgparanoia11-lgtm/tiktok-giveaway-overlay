@@ -239,15 +239,95 @@ class TikTokNavigationService : AccessibilityService() {
                 fail("Step 3 failed: found Inbox but couldn't tap it")
                 return
             }
-            handler.postDelayed({ openInboxSearch() }, 900L)
+            handler.postDelayed({ scanInboxStreamList(0) }, 900L)
         } else if (inboxNodes.isNotEmpty()) {
-            toast("Step 3/5: Inbox is already selected")
-            handler.postDelayed({ openInboxSearch() }, 650L)
+            toast("Inbox is already selected; looking for the LIVE stream list")
+            handler.postDelayed({ scanInboxStreamList(0) }, 650L)
         } else {
             fail("Couldn't find TikTok's Inbox page")
         }
     }
 
+    /**
+     * Experimental route: use TikTok\'s visible Inbox LIVE list rather than
+     * search/deep links. A candidate must match the requested creator name
+     * and have an image/thumbnail node in the same row before it can be tapped.
+     */
+    private fun scanInboxStreamList(attempt: Int) {
+        if (!isTikTokForeground()) { fail("TikTok left the foreground while opening Inbox"); return }
+        val root = rootInActiveWindow ?: run { fail("Couldn\'t read TikTok\'s Inbox stream list"); return }
+        val match = findInboxRowMatch(root)
+        if (match != null) {
+            if (clickNodeOrParent(match)) {
+                step = Step.VERIFY_LIVE
+                toast("Found $targetName with its stream thumbnail; opening that LIVE…")
+                handler.postDelayed({ verifyLiveOpened() }, 1800L)
+            } else fail("Found $targetName in the LIVE list, but couldn\'t tap its row")
+            return
+        }
+        if (attempt >= 8) { fail("Couldn\'t find $targetName in the visible Inbox LIVE list; stopped without opening another stream"); return }
+        val scroller = findNodes(root) { it.isScrollable }.maxByOrNull {
+            val bounds = Rect(); it.getBoundsInScreen(bounds); bounds.width().toLong() * bounds.height().toLong()
+        }
+        if (scroller == null || !scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+            fail("Couldn\'t find or scroll TikTok\'s Inbox LIVE list for $targetName"); return
+        }
+        toast("Looking for $targetName in the LIVE list (" + (attempt + 1) + "/8)…")
+        handler.postDelayed({ scanInboxStreamList(attempt + 1) }, 650L)
+    }
+
+    /**
+     * Require a matching creator label and an image node within its nearby row.
+     * This prototype checks for the row thumbnail element, not pixel similarity
+     * against Goblin\'s cached thumbnail bitmap.
+     */
+    private fun findInboxRowMatch(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val wanted = normalize(targetName)
+        if (wanted.length < 3) return null
+        val screen = Rect(); root.getBoundsInScreen(screen)
+        val nameNodes = findNodes(root) { node ->
+            val label = nodeText(node); val normalized = normalize(label.removePrefix("@"))
+            val bounds = Rect(); node.getBoundsInScreen(bounds)
+            val matches = normalized == wanted ||
+                (normalized.startsWith(wanted) && normalized.length - wanted.length <= 4) ||
+                (wanted.startsWith(normalized) && normalized.length >= 5)
+            matches && bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.top >= screen.top + (screen.height() * 0.12f).toInt()
+        }
+        for (nameNode in nameNodes) {
+            var row: AccessibilityNodeInfo? = nameNode
+            repeat(7) {
+                val candidate = row ?: return@repeat
+                if (containsInboxThumbnail(candidate) && candidate.isClickable) return candidate
+                row = candidate.parent
+            }
+            row = nameNode.parent
+            repeat(7) {
+                val candidate = row ?: return@repeat
+                if (containsInboxThumbnail(candidate)) {
+                    var clickable: AccessibilityNodeInfo? = candidate
+                    repeat(4) {
+                        val clickCandidate = clickable ?: return@repeat
+                        if (clickCandidate.isClickable) return clickCandidate
+                        clickable = clickCandidate.parent
+                    }
+                }
+                row = candidate.parent
+            }
+        }
+        return null
+    }
+
+    private fun containsInboxThumbnail(node: AccessibilityNodeInfo): Boolean =
+        findNodes(node) { candidate ->
+            val className = candidate.className?.toString().orEmpty()
+            val description = candidate.contentDescription?.toString().orEmpty().lowercase()
+            className.contains("Image", true) || description.contains("thumbnail") ||
+                description.contains("avatar") || description.contains("cover")
+        }.any { candidate ->
+            val bounds = Rect(); candidate.getBoundsInScreen(bounds)
+            bounds.width() >= 20 && bounds.height() >= 20
+        }
     /**
      * Use TikTok's main Inbox search bar, not the small LIVE-row search.
      */
