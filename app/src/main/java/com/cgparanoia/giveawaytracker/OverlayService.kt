@@ -408,7 +408,7 @@ class OverlayService : Service() {
    }
   }
   val tabButtons=mutableMapOf<String,TextView>()
-  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Adjustments","Targeting")
+  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Automation","Adjustments","Targeting")
   tabNames.chunked(2).forEach { pair ->
    val tabRow=LinearLayout(this).apply {
     orientation=LinearLayout.HORIZONTAL
@@ -613,6 +613,16 @@ class OverlayService : Service() {
      }
      body.addView(suggestionColorGroup)
      description("Suggested streams appear in your selected color and bold text. All remaining conflicts retain the regular highlight color until resolved.")
+    }
+    "Automation" -> {
+     heading("Carousel Automation")
+     description("Adjust the timing and movement used when Goblin searches the LIVE carousel. Current defaults are centered on the proven navigation settings.")
+     slider("Wait Time","automation_wait_time_seconds",1,5,3,"s")
+     description("Time Goblin waits after opening Inbox before checking or scrolling the LIVE carousel.")
+     slider("Swipe Speed","automation_swipe_speed_ms",70,270,170,"ms")
+     description("Gesture duration. Lower values swipe faster; higher values swipe slower.")
+     slider("Swipe Distance","automation_swipe_distance_percent",70,130,100,"%")
+     description("Distance relative to the current proven swipe. 100% preserves the existing swipe distance.")
     }
     "Targeting" -> {
      heading("Carousel Targeting")
