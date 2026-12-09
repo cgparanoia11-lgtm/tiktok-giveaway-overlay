@@ -345,20 +345,30 @@ class TikTokNavigationService : AccessibilityService() {
         val inboxNodes = findNodes(root) { node ->
             nodeText(node).equals("Inbox", ignoreCase = true)
         }
-        val inboxButton = inboxNodes.firstOrNull { it.isClickable }
-        if (inboxButton != null) {
-            toast("Step 3/5: Inbox control found; opening it")
-            if (!clickNodeOrParent(inboxButton)) {
-                fail("Step 3 failed: found Inbox but couldn't tap it")
-                return
+        val inboxNode = inboxNodes.firstOrNull()
+        if (inboxNode != null) {
+            // The visible Inbox label is not always itself clickable. Try its
+            // clickable ancestors first, then tap the label's actual screen
+            // bounds as a fallback instead of mistakenly assuming Inbox is
+            // already selected.
+            val tapped = clickNodeOrParent(inboxNode) || run {
+                val bounds = Rect()
+                inboxNode.getBoundsInScreen(bounds)
+                bounds.width() > 0 && bounds.height() > 0 &&
+                    tapScreenPoint(bounds.centerX(), bounds.centerY())
             }
-            handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 550L)
-        } else if (inboxNodes.isNotEmpty()) {
-            toast("Inbox is already selected; checking visible LIVE streams before refreshing")
-            handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 350L)
-        } else if (allowLoadWait && attempt < 60) {
-            // Keep waiting through TikTok's startup frames until Inbox is exposed.
-            handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 400L)
+            if (tapped) {
+                toast("Inbox control found; opening or confirming Inbox")
+                handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 600L)
+            } else if (attempt < 8) {
+                handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 250L)
+            } else {
+                fail("Found TikTok's Inbox label but Android wouldn't activate it")
+            }
+        } else if (attempt < if (allowLoadWait) 60 else 8) {
+            // TikTok may still be changing screens after the initial Back.
+            // Retry briefly rather than failing on a transient accessibility tree.
+            handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 300L)
         } else {
             fail("Couldn't find TikTok's Inbox page")
         }
@@ -548,13 +558,11 @@ class TikTokNavigationService : AccessibilityService() {
             handler.postDelayed({ verifyLiveOpened() }, 1800L)
             return
         }
-        if (attempt >= 30) {
-            fail("Stopped after 30 carousel checks without finding $targetName")
-            return
-        }
+        // Keep searching until the carousel itself stops moving. A fixed
+        // attempt cap can terminate early on creators farther along the row.
         val beforeSwipe = carouselVisibleNameSignature(root)
         softScanCandidateFound = false
-        toast("Stream not visible; soft-scanning during swipe (" + (attempt + 1) + "/30)…")
+        toast("Stream not visible; soft-scanning during swipe (" + (attempt + 1) + ")…")
         swipeInboxCarouselLeft {
             if (step != Step.OPEN_INBOX) return@swipeInboxCarouselLeft
             if (softScanCandidateFound) {
