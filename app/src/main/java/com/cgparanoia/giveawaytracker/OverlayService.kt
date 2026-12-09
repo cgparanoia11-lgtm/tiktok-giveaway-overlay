@@ -387,8 +387,8 @@ class OverlayService : Service() {
     typeface=android.graphics.Typeface.DEFAULT_BOLD
     background=GradientDrawable().apply {
      shape=GradientDrawable.OVAL
-     setColor(0xFF343A43.toInt())
-     setStroke(dp(1),0xFF4CAF50.toInt())
+     setColor(0xFF172019.toInt())
+     setStroke(dp(1),0xFF63F542.toInt())
     }
     contentDescription="Givvy Goblin information"
     setOnClickListener { showInfoDialog() }
@@ -513,9 +513,14 @@ class OverlayService : Service() {
    body.removeAllViews()
    tabButtons.forEach { (name,button) ->
     val isSelected=name==selected
-    button.background=rounded(if(isSelected)0xFF39E52B.toInt() else 0xFF292D2B.toInt(),255)
+    button.background=GradientDrawable().apply {
+     cornerRadius=dp(12).toFloat()
+     setColor(if(isSelected)0xFF39E52B.toInt() else 0xFF1A211B.toInt())
+     setStroke(dp(1),if(isSelected)0xFF39E52B.toInt() else 0xFF345331.toInt())
+    }
     button.alpha=1f
-    if(isSelected) button.setTextColor(Color.BLACK) else button.setTextColor(Color.WHITE)
+    if(isSelected) { button.setTextColor(Color.BLACK); button.typeface=android.graphics.Typeface.DEFAULT_BOLD }
+    else { button.setTextColor(Color.WHITE); button.typeface=android.graphics.Typeface.DEFAULT }
    }
    when(selected) {
     "Goblin Alerts" -> {
