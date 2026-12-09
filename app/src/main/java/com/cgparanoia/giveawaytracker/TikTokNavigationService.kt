@@ -291,7 +291,7 @@ class TikTokNavigationService : AccessibilityService() {
                 } else {
                     scanInboxStreamList(attempt + 1)
                 }
-            }, 550L)
+            }, 450L)
         }
     }
 
@@ -324,7 +324,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
 
         val y = target.centerY()
-        // Keep the proven 375ms drag speed. Shorten the current travel by another 10%.
+        // Slightly speed up the proven drag while preserving its distance.
         // Current travel was 67.2% of target width; new travel is 60.48%.
         val startX = target.left + (target.width() * 0.8024f).toInt()
         val endX = target.left + (target.width() * 0.1976f).toInt()
@@ -346,13 +346,13 @@ class TikTokNavigationService : AccessibilityService() {
                     moveTo(holdStart + 2f, y.toFloat())
                     lineTo(endX.toFloat(), y.toFloat())
                 }
-                val dragStroke = holdStroke.continueStroke(dragPath, 0L, 375L, false)
+                val dragStroke = holdStroke.continueStroke(dragPath, 0L, 340L, false)
                 val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
                 toast("Swipe test: hold accepted; dragging left…")
                 val dragAccepted = dispatchGesture(dragGesture, object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
                         toast("Swipe test: Android completed the left drag")
-                        handler.postDelayed(onComplete, 800L)
+                        handler.postDelayed(onComplete, 950L)
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
@@ -409,7 +409,7 @@ class TikTokNavigationService : AccessibilityService() {
     /** Dispatch a short physical tap at the center of the matched creator-name text. */
     private fun tapScreenPoint(x: Int, y: Int): Boolean {
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 90L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 75L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
