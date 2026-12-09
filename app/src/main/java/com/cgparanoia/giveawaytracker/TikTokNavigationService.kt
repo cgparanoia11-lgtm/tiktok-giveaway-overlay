@@ -23,6 +23,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
     private var lastNavigationRequestAt = 0L
+    // Track app-window transitions without reading content from other apps.
+    private var lastForegroundPackage = ""
     // Keep the original thumbnail request alive while TikTok cold-starts.
     private var coldLaunchPending = false
     private var coldLaunchHandoffStarted = false
@@ -1174,21 +1176,32 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
+        val eventPackage = event?.packageName?.toString().orEmpty()
+        if (event?.eventType == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val wasTikTokForeground = lastForegroundPackage == TIKTOK_PACKAGE
+            val isTikTokForegroundNow = eventPackage == TIKTOK_PACKAGE
+            if (isTikTokForegroundNow && !wasTikTokForeground) {
+                // Tell the still-running capture service that TikTok has returned.
+                // It resets only OCR handoff state; the overlay and timers remain live.
+                sendBroadcast(Intent(ScreenCaptureService.ACTION_TIKTOK_FOREGROUND).setPackage(packageName))
+            }
+            lastForegroundPackage = eventPackage
+        }
         // A cold launch may publish the TikTok window event before its root is
         // readable. Start the same pending navigation from that event; openInbox
         // retries until TikTok's Accessibility tree is ready.
         if (coldLaunchPending && step == Step.OPEN_INBOX &&
-            event?.packageName?.toString() == TIKTOK_PACKAGE &&
-            event.eventType == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            eventPackage == TIKTOK_PACKAGE &&
+            event?.eventType == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             // Start handoff on TikTok's window event; Inbox text can appear later.
             if (isTikTokForeground()) continueColdLaunchIntoInbox()
         }
-        if (refreshObservationActive && event?.packageName?.toString() == TIKTOK_PACKAGE) {
+        if (refreshObservationActive && eventPackage == TIKTOK_PACKAGE) {
             val root = rootInActiveWindow
             if (root != null && isRefreshIndicatorVisible(root)) refreshIndicatorSeen = true
         }
-        // Quietly capture an exposed @handle while the user browses TikTok.
-        captureVisibleIdentity()
+        // Never inspect other apps' content; identity capture is TikTok-only.
+        if (eventPackage == TIKTOK_PACKAGE) captureVisibleIdentity()
     }
 
     override fun onInterrupt() {
