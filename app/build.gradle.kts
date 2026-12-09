@@ -21,8 +21,8 @@ android {
         applicationId = "com.cgparanoia.givvygoblin.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "2.1.1"
+        versionCode = 44
+        versionName = "2.1.2"
     }
 
     signingConfigs {
