@@ -719,7 +719,7 @@ class OverlayService : Service() {
   fun applyOptionTextColor(view:View) {
    // Preserve black text on ordinary buttons and choices; alert controls are white.
    if(view is TextView) {
-    if(view.tag=="settingsHeaderTitle") view.setTextColor(0xFF4CAF50.toInt())
+    if(view.tag=="settingsHeaderTitle") view.setTextColor(0xFF63F542.toInt())
     else if(view.tag=="alertWhiteText") view.setTextColor(Color.WHITE)
     else if(view.tag=="testButtonBlackText" || view is Button || view is CompoundButton) view.setTextColor(Color.BLACK)
     else view.setTextColor(Color.WHITE)
