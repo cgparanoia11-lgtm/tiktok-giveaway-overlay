@@ -885,15 +885,19 @@ class OverlayService : Service() {
     // Use the full row width: move thumbnail and name 4dp closer to the left edge.
     setPadding(0,dp(verticalPadding),0,dp(verticalPadding))
    }
-   entry.thumbnail?.let { image ->
-    line.addView(ImageView(this).apply {
-     setImageDrawable(BitmapDrawable(resources,image))
-     scaleType=ImageView.ScaleType.CENTER_CROP
-     background=GradientDrawable().apply { shape=GradientDrawable.OVAL; setColor(Color.DKGRAY) }
-     clipToOutline=true
-     contentDescription="Thumbnail for ${entry.name}"
-    },LinearLayout.LayoutParams(dp(30),dp(30)).apply { rightMargin=dp(6) })
+   // The thumbnail is the only tap target for opening this creator's LIVE.
+   // Keep a placeholder hit target when OCR has not produced a thumbnail yet.
+   val thumbnailView=ImageView(this).apply {
+    entry.thumbnail?.let { setImageDrawable(BitmapDrawable(resources,it)) }
+    scaleType=ImageView.ScaleType.CENTER_CROP
+    background=GradientDrawable().apply { shape=GradientDrawable.OVAL; setColor(Color.DKGRAY) }
+    clipToOutline=true
+    contentDescription="Open ${entry.name}'s TikTok LIVE"
+    isClickable=true
+    isFocusable=true
+    setOnClickListener { openStreamInTikTok(entry.name) }
    }
+   line.addView(thumbnailView,LinearLayout.LayoutParams(dp(30),dp(30)).apply { rightMargin=dp(6) })
    val nameView=TextView(this).apply {
     text=entry.name
     textSize=overlayTextSize
@@ -901,13 +905,9 @@ class OverlayService : Service() {
     maxLines=1
     ellipsize=android.text.TextUtils.TruncateAt.END
    }
-   nameView.contentDescription="Open TikTok channel ${entry.name}"
-   nameView.setOnClickListener { openStreamInTikTok(entry.name) }
+   nameView.contentDescription="Hold to ignore ${entry.name}"
+   nameView.isLongClickable=true
    nameView.setOnLongClickListener { showIgnoreConfirmation(entry.name); true }
-   line.isClickable=true
-   line.isFocusable=true
-   line.setOnClickListener { openStreamInTikTok(entry.name) }
-   line.setOnLongClickListener { showIgnoreConfirmation(entry.name); true }
    line.addView(nameView,LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
    line.addView(TextView(this).apply {
     text=fmt(entry.millis)
@@ -964,6 +964,11 @@ class OverlayService : Service() {
    openAccessibilitySettings()
    return
   }
+  if(!TikTokNavigationService.isConnected) {
+   Toast.makeText(this,"Goblin navigation isn't connected. Turn its Accessibility service off and back on, then try again.",Toast.LENGTH_LONG).show()
+   return
+  }
+  Toast.makeText(this,"Goblin received the thumbnail tap. Switching to $channel…",Toast.LENGTH_LONG).show()
   val request=Intent(TikTokNavigationService.ACTION_NAVIGATE)
    .setPackage(packageName)
    .putExtra(TikTokNavigationService.EXTRA_NAME,channel)
