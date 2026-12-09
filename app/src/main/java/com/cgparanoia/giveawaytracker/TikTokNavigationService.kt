@@ -41,13 +41,14 @@ class TikTokNavigationService : AccessibilityService() {
                 toast("No stream name is available")
                 return
             }
-            toast("Navigation request received: $name")
+            toast("Goblin navigation received: $name")
             beginNavigation(name)
         }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        isConnected = true
         val filter = IntentFilter(ACTION_NAVIGATE)
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             registerReceiver(requestReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -578,6 +579,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        isConnected = false
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
@@ -585,6 +587,10 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     companion object {
+        @Volatile
+        var isConnected: Boolean = false
+            private set
+
         const val ACTION_NAVIGATE = "com.cgparanoia.giveawaytracker.NAVIGATE_TIKTOK_STREAM"
         const val ACTION_CAPTURE_IDENTITY = "com.cgparanoia.giveawaytracker.CAPTURE_STREAM_IDENTITY"
         const val EXTRA_NAME = "stream_name"
