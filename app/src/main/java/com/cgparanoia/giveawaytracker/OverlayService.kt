@@ -73,6 +73,14 @@ class OverlayService : Service() {
  private var targetingView: View?=null
  private fun saveSetting(key:String,value:Int){ settings.edit().putInt(key,value).apply() }
  private fun loadSettings(){
+  // One-time migration: the previous default was 100%. Make the newly approved
+  // 75% swipe distance the default while preserving existing custom choices.
+  if(!settings.getBoolean("automation_swipe_distance_default_migrated",false)) {
+   val savedDistance=settings.getInt("automation_swipe_distance_percent",100)
+   val migratedDistance=if(savedDistance==100) 75 else savedDistance.coerceIn(45,105)
+   settings.edit().putInt("automation_swipe_distance_percent",migratedDistance)
+    .putBoolean("automation_swipe_distance_default_migrated",true).apply()
+  }
   opacity=settings.getInt("opacity",opacity).coerceIn(70,255)
   panelWidth=settings.getInt("panel_width",panelWidth).coerceIn(160,440)
   panelHeight=settings.getInt("panel_height",panelHeight).coerceIn(180,660)
@@ -686,8 +694,26 @@ class OverlayService : Service() {
      description("Fallback wait if TikTok's refresh indicator isn't exposed to Accessibility. A detected refresh skips this wait.")
      slider("Swipe Speed","automation_swipe_speed_ms",70,270,170,"ms")
      description("Gesture duration. Lower values swipe faster; higher values swipe slower.")
-     slider("Swipe Distance","automation_swipe_distance_percent",70,130,100,"%")
-     description("Distance relative to the current proven swipe. 100% preserves the existing swipe distance.")
+     slider("Swipe Distance","automation_swipe_distance_percent",45,105,75,"%")
+     description("75% is the slider midpoint and default: 25% shorter than the previous swipe. Changes save immediately and apply to the next swipe.")
+     body.addView(solidButton("Default Settings") {
+      val confirm=AlertDialog.Builder(this@OverlayService)
+       .setTitle("Restore automation defaults?")
+       .setMessage("This resets Wait Time, Swipe Speed, and Swipe Distance to their defaults.")
+       .setNegativeButton("Cancel",null)
+       .setPositiveButton("Restore") { _,_ ->
+        settings.edit()
+         .putInt("automation_wait_time_seconds",3)
+         .putInt("automation_swipe_speed_ms",170)
+         .putInt("automation_swipe_distance_percent",75)
+         .putBoolean("automation_swipe_distance_default_migrated",true)
+         .apply()
+        renderTab("Automation")
+       }
+       .create()
+      confirm.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+      confirm.show()
+     })
     }
     "Targeting" -> {
      heading("Carousel Targeting")
