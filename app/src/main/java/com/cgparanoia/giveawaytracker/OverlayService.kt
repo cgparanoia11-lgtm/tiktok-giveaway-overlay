@@ -438,18 +438,18 @@ class OverlayService : Service() {
    pair.forEach { label ->
     val button=solidButton(label) { renderTab(label) }
     val params=LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f).apply {
-     leftMargin=dp(3)
-     rightMargin=dp(3)
-     topMargin=dp(2)
-     bottomMargin=dp(2)
+     leftMargin=dp(4)
+     rightMargin=dp(4)
+     topMargin=dp(3)
+     bottomMargin=dp(3)
     }
     tabRow.addView(button,params)
     tabButtons[label]=button
    }
    tabs.addView(tabRow,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
-  fun heading(value:String) { body.addView(TextView(this).apply { text=value; textSize=17f; setTextColor(Color.WHITE); setPadding(0,dp(10),0,dp(4)) }) }
-  fun description(value:String) { body.addView(TextView(this).apply { text=value; textSize=12f; setTextColor(0xFFBBBBBB.toInt()); setPadding(0,dp(2),0,dp(4)) }) }
+  fun heading(value:String) { body.addView(TextView(this).apply { text=value; textSize=16f; typeface=android.graphics.Typeface.DEFAULT_BOLD; setTextColor(0xFF72F34F.toInt()); setPadding(0,dp(12),0,dp(5)) }) }
+  fun description(value:String) { body.addView(TextView(this).apply { text=value; textSize=12f; setTextColor(0xFFB7C3B7.toInt()); setPadding(0,dp(2),0,dp(6)) }) }
   fun toggle(label:String,key:String,initial:Boolean) {
    body.addView(Switch(this).apply { text=label; tag="alertWhiteText"; setTextColor(Color.WHITE); isChecked=settings.getBoolean(key,initial); setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply(); if(key=="colored_threshold_enabled") refresh() } })
   }
@@ -737,9 +737,9 @@ class OverlayService : Service() {
    val headerColor=0xFF0B130B.toInt()
    // Android's AlertDialog has a separate title-template strip above the title.
    // Color every header layer (and the status-bar strip) so no white sliver remains.
-   window?.statusBarColor=headerColor
-   window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xFF202432.toInt()))
-   decor?.setBackgroundColor(0xFF202432.toInt())
+   window?.statusBarColor=0xFF070907.toInt()
+   window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xFF070907.toInt()))
+   decor?.setBackgroundColor(0xFF070907.toInt())
    val topPanelId=resources.getIdentifier("topPanel","id","android")
    decor?.findViewById<View>(topPanelId)?.setBackgroundColor(headerColor)
    val titleTemplateId=resources.getIdentifier("title_template","id","android")
