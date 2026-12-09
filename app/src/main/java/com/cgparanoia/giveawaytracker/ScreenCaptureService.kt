@@ -59,11 +59,34 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    private val tikTokForegroundReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_TIKTOK_FOREGROUND) return
+            // A new TikTok foreground session is a clean recognition boundary.
+            // Keep the overlay/timers alive, but discard stale OCR identity and
+            // timer state so the first LIVE after a cold reopen can be learned.
+            recentNames.clear()
+            stableName = ""
+            pendingNameKey = ""
+            pendingNameCount = 0
+            lastSentName = ""
+            lastSentSeconds = -1
+            lastThumbnailName = ""
+            lastClearTimerSeconds = -1
+            lastClearTimerAt = 0L
+            pendingEntryName = ""
+            pendingEntrySince = 0L
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         val filter = IntentFilter(ACTION_MANUAL_ADD_REQUEST)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(manualAddReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(manualAddReceiver, filter)
+        val foregroundFilter = IntentFilter(ACTION_TIKTOK_FOREGROUND)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(tikTokForegroundReceiver, foregroundFilter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(tikTokForegroundReceiver, foregroundFilter)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -404,10 +427,11 @@ class ScreenCaptureService : Service() {
         val manager=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(NotificationChannel(CHANNEL_ID,"Giveaway auto-detection",NotificationManager.IMPORTANCE_LOW))
     }}
-    override fun onDestroy(){try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
+    override fun onDestroy(){try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};try{unregisterReceiver(tikTokForegroundReceiver)}catch(_:Exception){};virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
     override fun onBind(intent:Intent?):IBinder?=null
     companion object{
         const val ACTION_TIMER_DETECTED="com.cgparanoia.giveawaytracker.TIMER_DETECTED"
+        const val ACTION_TIKTOK_FOREGROUND="com.cgparanoia.giveawaytracker.TIKTOK_FOREGROUND"
         const val ACTION_MANUAL_ADD_REQUEST="com.cgparanoia.giveawaytracker.MANUAL_ADD_REQUEST"
         const val ACTION_MANUAL_ADD_RESULT="com.cgparanoia.giveawaytracker.MANUAL_ADD_RESULT"
         const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
