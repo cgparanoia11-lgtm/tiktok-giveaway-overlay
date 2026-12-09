@@ -672,7 +672,8 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (attempt >= 30) {
-            fail("Stopped after 30 carousel checks without finding $targetName")
+            toast("$targetName wasn't found in the LIVE carousel; switching to Inbox search…")
+            openInboxSearch()
             return
         }
         val beforeSwipe = carouselVisibleNameSignature(root)
@@ -694,7 +695,8 @@ class TikTokNavigationService : AccessibilityService() {
                     val afterRoot = rootInActiveWindow
                     val afterSwipe = if (afterRoot == null) "" else carouselVisibleNameSignature(afterRoot)
                     if (beforeSwipe.isNotBlank() && afterSwipe == beforeSwipe) {
-                        fail("Reached the end of the LIVE carousel. $targetName wasn't found; stopped.")
+                        toast("Reached the end of the LIVE carousel; searching Inbox for $targetName…")
+                        openInboxSearch()
                     } else {
                         scanInboxStreamList(attempt + 1)
                     }
