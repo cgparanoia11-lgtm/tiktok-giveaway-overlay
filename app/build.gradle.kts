@@ -3,6 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val signingStoreFile = System.getenv("V2_GOBLIN_KEYSTORE_PATH")
+val signingStorePassword = System.getenv("V2_GOBLIN_STORE_PASSWORD")
+val signingKeyAlias = System.getenv("V2_GOBLIN_KEY_ALIAS")
+val signingKeyPassword = System.getenv("V2_GOBLIN_KEY_PASSWORD")
+
 android {
     namespace = "com.cgparanoia.giveawaytracker"
     compileSdk = 35
@@ -12,12 +17,30 @@ android {
     }
 
     defaultConfig {
-        // Separate package ID lets V2 Goblin install alongside the original app.
+        // Keep this ID unchanged so future APKs install as updates.
         applicationId = "com.cgparanoia.givvygoblin.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "2.1"
+        versionCode = 43
+        versionName = "2.1.1"
+    }
+
+    signingConfigs {
+        create("v2GoblinRelease") {
+            if (!signingStoreFile.isNullOrBlank()) {
+                storeFile = file(signingStoreFile)
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("v2GoblinRelease")
+            isMinifyEnabled = false
+        }
     }
 
     compileOptions {
