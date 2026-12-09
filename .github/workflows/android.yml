@@ -1,6 +1,6 @@
 name: Build Android APK
 # V2 Goblin uses a persistent signing key so builds install as in-place updates.
-# Diagnostic build trigger: corrected carousel accessibility capture brace.
+# Diagnostic build trigger: corrected carousel accessibility event scope.
 on:
   workflow_dispatch:
   pull_request:
