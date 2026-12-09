@@ -1,0 +1,47 @@
+name: Build Givvy Goblin Inbox Experiment
+on:
+  push:
+    branches: [ v2-inbox-list-match-experiment ]
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to build
+        required: true
+        default: v2-inbox-list-match-experiment
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.branch || github.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Prepare permanent V2 Goblin signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.V2_GOBLIN_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.V2_GOBLIN_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.V2_GOBLIN_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.V2_GOBLIN_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::V2 Goblin signing secrets are not configured."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/v2-goblin-release.jks"
+          echo "V2_GOBLIN_KEYSTORE_PATH=$RUNNER_TEMP/v2-goblin-release.jks" >> "$GITHUB_ENV"
+          echo "V2_GOBLIN_STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "V2_GOBLIN_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "V2_GOBLIN_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+      - name: Build signed V2 Goblin APK
+        run: gradle assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v2-goblin-inbox-experiment-apk
+          path: app/build/outputs/apk/release/app-release.apk
