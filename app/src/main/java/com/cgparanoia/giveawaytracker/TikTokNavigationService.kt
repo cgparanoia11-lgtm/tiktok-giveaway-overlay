@@ -174,8 +174,86 @@ class TikTokNavigationService : AccessibilityService() {
         if (!coldLaunchPending || coldLaunchHandoffStarted || step != Step.OPEN_INBOX) return
         coldLaunchHandoffStarted = true
         coldLaunchPending = false
-        toast("TikTok opened; continuing the selected stream automatically…")
-        handler.postDelayed({ openInbox(allowLoadWait = true) }, 650L)
+        toast("TikTok opened; checking the current screen before continuing…")
+        handler.postDelayed({ routeForegroundTikTokAfterHandoff() }, 650L)
+    }
+
+    /**
+     * A launch intent can restore TikTok to a LIVE room that was already open
+     * in the background. Check that room before routing to Inbox so a tap on
+     * the current creator does not unnecessarily leave the correct LIVE.
+     */
+    private fun routeForegroundTikTokAfterHandoff() {
+        if (step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            openInbox(allowLoadWait = true)
+            return
+        }
+
+        val root = rootInActiveWindow
+        if (root == null) {
+            openInbox(allowLoadWait = true)
+            return
+        }
+
+        if (isInsideTikTokLive()) {
+            val wanted = normalize(targetName)
+            val labels = findNodes(root) { true }.map { nodeText(it) }
+            val currentChannelMatches = wanted.length >= 4 && labels.any { label ->
+                val normalized = normalize(label.removePrefix("@"))
+                normalized == wanted || normalized.startsWith(wanted) ||
+                    (normalized.length >= 5 && normalized.contains(wanted))
+            }
+
+            if (currentChannelMatches) {
+                step = Step.IDLE
+                toast("Already in $targetName's LIVE; staying in the current channel.")
+                return
+            }
+
+            toast("Current LIVE doesn't match $targetName; returning to Inbox…")
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                fail("Android wouldn't back out of the current LIVE before searching for $targetName")
+                return
+            }
+            handler.postDelayed({ waitForInboxAfterBackgroundLive(0) }, 300L)
+            return
+        }
+
+        // TikTok was closed, or it resumed somewhere other than a LIVE room.
+        // Keep the established Inbox navigation and search sequence.
+        openInbox(allowLoadWait = true)
+    }
+
+    /**
+     * Wait for the Back transition to leave the old LIVE before opening Inbox.
+     * Never issue repeated Back presses: one tap must not accidentally exit
+     * TikTok or walk through unrelated screens.
+     */
+    private fun waitForInboxAfterBackgroundLive(attempt: Int) {
+        if (step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            if (attempt < 20) {
+                handler.postDelayed({ waitForInboxAfterBackgroundLive(attempt + 1) }, 250L)
+            } else {
+                fail("TikTok left the foreground while returning from the previous LIVE")
+            }
+            return
+        }
+
+        val root = rootInActiveWindow
+        if (root == null || isInsideTikTokLive()) {
+            if (attempt < 20) {
+                handler.postDelayed({ waitForInboxAfterBackgroundLive(attempt + 1) }, 250L)
+            } else {
+                fail("TikTok didn't finish leaving the previous LIVE; please try the thumbnail again")
+            }
+            return
+        }
+
+        // The LIVE has been left. The existing Inbox handler selects the Inbox
+        // tab if needed, then runs the normal visible-stream/search automation.
+        openInbox(allowLoadWait = true)
     }
 
     private fun beginSearchNavigation(alreadyBackedOut: Boolean = false) {
