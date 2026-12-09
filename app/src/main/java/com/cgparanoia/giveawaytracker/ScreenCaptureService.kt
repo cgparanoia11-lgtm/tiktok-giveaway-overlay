@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -49,6 +51,20 @@ class ScreenCaptureService : Service() {
     // Hold a newly detected streamer until its own countdown is readable.
     private var pendingEntryName = ""
     private var pendingEntrySince = 0L
+    // Timestamp the request so only a screen frame captured after the tap can answer it.
+    @Volatile private var manualAddRequestedAt = 0L
+    private val manualAddReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            manualAddRequestedAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter(ACTION_MANUAL_ADD_REQUEST)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(manualAddReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(manualAddReceiver, filter)
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
@@ -80,6 +96,7 @@ class ScreenCaptureService : Service() {
             val now=SystemClock.elapsedRealtime()
             if(processing||now-lastScanAt<900L){reader.acquireLatestImage()?.close();return@setOnImageAvailableListener}
             val image=reader.acquireLatestImage()?:return@setOnImageAvailableListener
+            val capturedAt=SystemClock.elapsedRealtime()
             processing=true;lastScanAt=now
             val bitmap=imageToBitmap(image);image.close()
             if(bitmap==null){processing=false;return@setOnImageAvailableListener}
@@ -92,7 +109,7 @@ class ScreenCaptureService : Service() {
                     val thumbnailKey = normalizeChannelName(name)
                     val thumbnailAlreadyCached = thumbnailKey.isNotBlank() &&
                         getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
-                            .contains("thumbnail_$thumbnailKey")
+                            .contains("thumbnail_v4_$thumbnailKey")
                     val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank() &&
                         thumbnailKey != lastThumbnailName && !thumbnailAlreadyCached)
                         createStreamerThumbnail(bitmap, result, candidate, width, height) else null
@@ -137,6 +154,17 @@ class ScreenCaptureService : Service() {
                         isNewEntry -> detectedSeconds
                         else -> detectedSeconds ?: estimateOccludedTimer(now)
                     }
+                    // Manual add is answered from a newly captured frame and the same
+                    // stabilized-name / channel-confirmation checks used by auto detection.
+                    val requestedAt=manualAddRequestedAt
+                    if(requestedAt!=0L && requestedAt<=capturedAt) {
+                        manualAddRequestedAt=0L
+                        val manualSeconds=if(nameConfirmedForThisFrame && !candidateIsDifferentChannel) seconds ?: -1 else -1
+                        val response=Intent(ACTION_MANUAL_ADD_RESULT).setPackage(packageName)
+                            .putExtra(EXTRA_STREAMER,if(manualSeconds>0) name else "")
+                            .putExtra(EXTRA_SECONDS,manualSeconds)
+                        sendBroadcast(response)
+                    }
                     if(seconds!=null && name.isNotBlank() &&
                         (seconds!=lastSentSeconds || name!=lastSentName)) {
                         lastSentSeconds=seconds
@@ -174,7 +202,9 @@ class ScreenCaptureService : Service() {
     // names such as poketok and pokewheel must remain distinct.
     private fun namesLikelySameChannel(first:String,second:String):Boolean {
         if(first==second)return true
-        if(first.length<7 || second.length<7)return false
+        // Short creator names still need OCR tolerance; the one-edit limit below
+        // keeps unrelated names such as PokeTower and PokeTok separate.
+        if(first.length<5 || second.length<5)return false
         if(kotlin.math.abs(first.length-second.length)>1)return false
         var previous=IntArray(second.length+1){it}
         for(i in first.indices) {
@@ -198,28 +228,56 @@ class ScreenCaptureService : Service() {
         while(recentNames.size>8) recentNames.removeFirst()
 
         fun key(value:String):String = value.lowercase().filter { it.isLetterOrDigit() }
-        val groups=recentNames.groupBy { key(it) }.filterKeys { it.length>=5 }
-        val winner=groups.entries.sortedWith(
-            compareByDescending<Map.Entry<String,List<String>>> { it.value.size }
-                .thenByDescending { entry -> entry.value.maxOfOrNull { it.length } ?: 0 }
+        // Cluster near-identical OCR readings (one edit apart) so a creator name
+        // that ML Kit alternates between, e.g. a clean read and one mistyped
+        // character can still stabilize. This is deliberately NOT prefix
+        // matching: materially different names such as PokeTower/PokeTok stay
+        // in separate clusters.
+        val clusters=mutableListOf<MutableList<String>>()
+        recentNames.filter { key(it).length>=5 }.forEach { reading ->
+            val readingKey=key(reading)
+            val cluster=clusters.firstOrNull { existing ->
+                existing.any { namesLikelySameChannel(key(it),readingKey) }
+            }
+            if(cluster==null) clusters.add(mutableListOf(reading))
+            else cluster.add(reading)
+        }
+        val winner=clusters.sortedWith(
+            compareByDescending<MutableList<String>> { it.size }
+                .thenByDescending { cluster ->
+                    cluster.groupingBy { key(it) }.eachCount().values.maxOrNull() ?: 0
+                }
         ).firstOrNull() ?: return stableName
-        val proposed=winner.value.maxByOrNull { it.length }.orEmpty()
+        // Choose the most frequently read spelling. On a tie, prefer the
+        // shorter spelling so a one-character OCR prefix cannot become canonical.
+        val spellingCounts=winner.groupingBy { key(it) }.eachCount()
+        val winnerKey=spellingCounts.entries.sortedWith(
+            compareByDescending<Map.Entry<String,Int>> { it.value }
+                .thenBy { it.key.length }
+        ).first().key
+        val proposed=winner.first { key(it)==winnerKey }
 
         if(stableName.isBlank()) {
-            if(winner.value.size>=2 || recentNames.size>=4) {
+            // Do not promote a one-off screen-text fragment just because several
+            // scans have occurred. Require the exact normalized candidate to be
+            // independently read in at least three frames before accepting a
+            // first channel name. Near-match clustering remains useful after a
+            // channel has already been established.
+            val exactReadCount=spellingCounts[winnerKey] ?: 0
+            if(exactReadCount>=3) {
                 stableName=proposed
                 pendingNameKey=""
                 pendingNameCount=0
             }
         } else {
             val currentKey=key(stableName)
-            if(winner.key==currentKey) {
-                if(proposed.length>stableName.length) stableName=proposed
+            if(namesLikelySameChannel(winnerKey,currentKey)) {
+                stableName=proposed
                 pendingNameKey=""
                 pendingNameCount=0
             } else {
-                if(winner.key==pendingNameKey) pendingNameCount++ else {
-                    pendingNameKey=winner.key
+                if(winnerKey==pendingNameKey) pendingNameCount++ else {
+                    pendingNameKey=winnerKey
                     pendingNameCount=1
                 }
                 if(pendingNameCount>=3) {
@@ -275,12 +333,16 @@ class ScreenCaptureService : Service() {
             block.lines.mapNotNull { line ->
                 val b=line.boundingBox ?: return@mapNotNull null
                 if(b.top>height*0.23f || b.left>width*0.55f) return@mapNotNull null
-                if(b.width()>width*0.72f || b.height()>height*0.10f) return@mapNotNull null
+                if(b.width()>width*0.55f || b.height()>height*0.10f) return@mapNotNull null
 
                 val raw=line.text.trim().replace(Regex("""\s+""")," ")
+                // TikTok/OCR can pick up a separate stray initial just before
+                // the actual handle (for example "R goated"). Drop only an
+                // isolated one-letter leading token; preserve normal usernames.
                 val value=raw.replace(controlWords,"").trim().trimEnd('·','|','-','—',':')
+                    .replace(Regex("""^[A-Za-z]\s+(?=[A-Za-z0-9]{4,})"""),"").trim()
                 val compact=value.filter { it.isLetterOrDigit() }
-                if(value.length !in 4..64 || compact.length<4) return@mapNotNull null
+                if(value.length !in 4..32 || compact.length<4) return@mapNotNull null
                 if(value.contains(Regex("""\d{1,2}[:：]\d{2}""")) || value.uppercase() in excluded) return@mapNotNull null
                 if(value.count { it.isLetter() }<4) return@mapNotNull null
                 if(value.split(" ").any { it.uppercase() in excluded }) return@mapNotNull null
@@ -312,11 +374,20 @@ class ScreenCaptureService : Service() {
             kotlin.math.abs(normalizeChannelName(item.text).length - wanted.length)
         } ?: return null
         val bounds = line.boundingBox ?: return null
-        val side = ((bounds.height() * 1.65f) + (7f * resources.displayMetrics.density)).toInt().coerceIn(48, 112)
-        val margin = (side * 0.12f).toInt()
-        val left = (bounds.left - side - margin - (side * 0.32f).toInt() - (6f * resources.displayMetrics.density).toInt() + (1f * resources.displayMetrics.density).toInt() + (2f * resources.displayMetrics.density).toInt() + (2f * resources.displayMetrics.density).toInt()).coerceAtLeast(0)
-        val top = (bounds.centerY() - side / 2 + (side * 0.32f).toInt() + (1.5f * resources.displayMetrics.density).toInt()).coerceAtLeast(0)
-        if (bounds.left < side / 2 || left + side > screen.width || top + side > screen.height) return null
+        // TikTok's header avatar is left of the creator name, but its center
+        // sits noticeably LOWER than the OCR text-line center. Use the text
+        // height to estimate the avatar diameter and apply that measured
+        // vertical relationship instead of centering the crop on the text.
+        val density = resources.displayMetrics.density
+        val lineHeight = bounds.height().toFloat()
+        val side = maxOf(lineHeight * 2.4f, 40f * density)
+            .toInt().coerceIn((40f * density).toInt(), (72f * density).toInt())
+        val gap = (6f * density).toInt()
+        val offset = (2f * density).toInt()
+        val left = bounds.left - side - gap + offset
+        val avatarCenterY = bounds.centerY() + lineHeight * 0.45f
+        val top = (avatarCenterY - side / 2f).toInt() + offset
+        if (left < 0 || top < 0 || left + side > screen.width || top + side > screen.height) return null
         val crop = Bitmap.createBitmap(screen, left, top, side, side)
         val output = java.io.ByteArrayOutputStream()
         crop.compress(Bitmap.CompressFormat.JPEG, 78, output)
@@ -331,10 +402,12 @@ class ScreenCaptureService : Service() {
         val manager=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(NotificationChannel(CHANNEL_ID,"Giveaway auto-detection",NotificationManager.IMPORTANCE_LOW))
     }}
-    override fun onDestroy(){virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
+    override fun onDestroy(){try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
     override fun onBind(intent:Intent?):IBinder?=null
     companion object{
         const val ACTION_TIMER_DETECTED="com.cgparanoia.giveawaytracker.TIMER_DETECTED"
+        const val ACTION_MANUAL_ADD_REQUEST="com.cgparanoia.giveawaytracker.MANUAL_ADD_REQUEST"
+        const val ACTION_MANUAL_ADD_RESULT="com.cgparanoia.giveawaytracker.MANUAL_ADD_RESULT"
         const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
         const val EXTRA_RESULT_CODE="capture_result_code"
         const val EXTRA_DATA="capture_data"
