@@ -402,8 +402,8 @@ class TikTokNavigationService : AccessibilityService() {
         if (match != null) {
             step = Step.VERIFY_LIVE
             toast("$targetName is already visible; confirming and opening it now…")
-            if (!tapScreenPoint(match.centerX(), match.centerY())) {
-                fail("Found $targetName before refresh, but Android rejected the text tap")
+            if (!tapCarouselNameText()) {
+                fail("Found $targetName before refresh, but couldn't tap its text inside the carousel selection box")
                 return
             }
             handler.postDelayed({ verifyLiveOpened() }, 1800L)
@@ -551,8 +551,8 @@ class TikTokNavigationService : AccessibilityService() {
         if (match != null) {
             step = Step.VERIFY_LIVE
             toast("Found creator name $targetName; tapping the text…")
-            if (!tapScreenPoint(match.centerX(), match.centerY())) {
-                fail("Found $targetName, but Android rejected the text tap")
+            if (!tapCarouselNameText()) {
+                fail("Found $targetName, but couldn't tap its text inside the carousel selection box")
                 return
             }
             handler.postDelayed({ verifyLiveOpened() }, 1800L)
@@ -760,18 +760,39 @@ class TikTokNavigationService : AccessibilityService() {
             val label = normalize(nodeText(node).removePrefix("@"))
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
-            label == wanted && bounds.width() > 0 && bounds.height() > 0 &&
+            node.isVisibleToUser && label == wanted &&
+                bounds.width() > 0 && bounds.height() > 0 &&
                 Rect.intersects(bounds, target)
         }
+        // Return only the portion of the exact text node that lies inside the
+        // user's saved carousel selection box. The eventual tap is therefore
+        // constrained to that box even if TikTok reports oversized text bounds.
         return matches.mapNotNull { node ->
-            val bounds = Rect()
-            node.getBoundsInScreen(bounds)
-            bounds.takeIf { it.width() > 0 && it.height() > 0 }
+            val visibleTextBounds = Rect()
+            node.getBoundsInScreen(visibleTextBounds)
+            if (!visibleTextBounds.intersect(target)) null else
+                visibleTextBounds.takeIf { it.width() > 0 && it.height() > 0 }
         }.minByOrNull { bounds ->
-            // Prefer the most central exact-name label if TikTok exposes duplicates.
+            // Prefer the most central visible exact-name label if TikTok exposes duplicates.
             kotlin.math.abs(bounds.centerX() - target.centerX()) +
                 kotlin.math.abs(bounds.centerY() - target.centerY())
         }
+    }
+
+    /**
+     * Re-read the carousel immediately before tapping. Search for the exact
+     * creator-name text again, clip its bounds to the saved selection box, and
+     * tap the center of that clipped text region only.
+     */
+    private fun tapCarouselNameText(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return false
+        val target = carouselTargetRect(root) ?: return false
+        val visibleTextBounds = findInboxNameBounds(root) ?: return false
+        val tapX = visibleTextBounds.centerX()
+        val tapY = visibleTextBounds.centerY()
+        if (!target.contains(tapX, tapY)) return false
+        return tapScreenPoint(tapX, tapY)
     }
 
     /** Dispatch a short physical tap at the center of the matched creator-name text. */
