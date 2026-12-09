@@ -390,13 +390,8 @@ class TikTokNavigationService : AccessibilityService() {
         }
         val match = findInboxNameBounds(root)
         if (match != null) {
-            step = Step.VERIFY_LIVE
             toast("$targetName is already visible; confirming and opening it now…")
-            if (!tapScreenPoint(match.centerX(), match.centerY())) {
-                fail("Found $targetName before refresh, but Android rejected the text tap")
-                return
-            }
-            handler.postDelayed({ verifyLiveOpened() }, 1800L)
+            tapCarouselName(match, 0)
             return
         }
         toast("$targetName isn't visible yet; refreshing Inbox before the carousel search…")
@@ -532,20 +527,24 @@ class TikTokNavigationService : AccessibilityService() {
      * search/deep links. A candidate must match the requested creator name
      * and have an image/thumbnail node in the same row before it can be tapped.
      */
-    private fun scanInboxStreamList(attempt: Int) {
+    private fun scanInboxStreamList(attempt: Int, settleRetry: Int = 0) {
         if (step != Step.OPEN_INBOX) return
         if (!isTikTokForeground()) { fail("TikTok left the foreground while opening Inbox"); return }
         val root = rootInActiveWindow ?: run { fail("Couldn't read TikTok's Inbox LIVE carousel"); return }
         if (!hasCarouselTarget()) { fail("Set Settings > Targeting > Carousel Swipe Location before navigating"); return }
         val match = findInboxNameBounds(root)
         if (match != null) {
-            step = Step.VERIFY_LIVE
             toast("Found creator name $targetName; tapping the text…")
-            if (!tapScreenPoint(match.centerX(), match.centerY())) {
-                fail("Found $targetName, but Android rejected the text tap")
-                return
-            }
-            handler.postDelayed({ verifyLiveOpened() }, 1800L)
+            tapCarouselName(match, 0)
+            return
+        }
+        // TikTok sometimes updates the carousel's Accessibility tree a beat
+        // after the visual swipe settles. Re-read fresh trees before deciding
+        // the item was missed; this does not loosen exact-name matching.
+        if (settleRetry < 2) {
+            handler.postDelayed({
+                if (step == Step.OPEN_INBOX) scanInboxStreamList(attempt, settleRetry + 1)
+            }, 180L)
             return
         }
         if (attempt >= 30) {
@@ -764,6 +763,73 @@ class TikTokNavigationService : AccessibilityService() {
             kotlin.math.abs(bounds.centerX() - target.centerX()) +
                 kotlin.math.abs(bounds.centerY() - target.centerY())
         }
+    }
+
+    /**
+     * Tap only a freshly matched exact creator label. After the first tap,
+     * verify the destination; if the same label is still visible, retry once.
+     * If the screen is transitioning, allow one extra verification window
+     * before giving up. This avoids blind repeated taps or broad card clicks.
+     */
+    private fun tapCarouselName(bounds: Rect, retry: Int) {
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before opening $targetName")
+            return
+        }
+        step = Step.VERIFY_LIVE
+        if (!tapScreenPoint(bounds.centerX(), bounds.centerY())) {
+            if (retry == 0) {
+                handler.postDelayed({
+                    val freshRoot = rootInActiveWindow
+                    val freshMatch = if (freshRoot != null && isTikTokForeground())
+                        findInboxNameBounds(freshRoot) else null
+                    if (freshMatch != null) tapCarouselName(freshMatch, 1)
+                    else fail("Found $targetName, but Android rejected the text tap")
+                }, 250L)
+            } else {
+                fail("Found $targetName, but Android rejected the retry tap")
+            }
+            return
+        }
+        handler.postDelayed({ verifyCarouselTap(retry) }, 1800L)
+    }
+
+    private fun verifyCarouselTap(retry: Int) {
+        if (step != Step.VERIFY_LIVE) return
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground; couldn't confirm $targetName opened")
+            return
+        }
+        val root = rootInActiveWindow
+        if (root != null) {
+            val labels = findNodes(root) { true }.map { nodeText(it).lowercase() }
+            val allText = labels.joinToString(" ")
+            val wanted = normalize(targetName)
+            val nameVisible = labels.any { normalize(it.removePrefix("@")).contains(wanted) }
+            val liveSignals = listOf("comment", "gift", "share", "send", "viewer")
+                .count { signal -> allText.contains(signal) }
+            if (nameVisible && liveSignals >= 2) {
+                step = Step.IDLE
+                toast("You're in $targetName's LIVE. Givvy Goblin timers are still running.")
+                return
+            }
+            if (retry == 0) {
+                val stillOnCarousel = findInboxNameBounds(root)
+                if (stillOnCarousel != null) {
+                    toast("Tap didn't open $targetName yet; retrying the exact text once…")
+                    handler.postDelayed({ tapCarouselName(stillOnCarousel, 1) }, 250L)
+                    return
+                }
+                // The label may disappear while TikTok is opening the room.
+                // Give the transition one more short verification window.
+                handler.postDelayed({ verifyCarouselTap(1) }, 800L)
+                return
+            }
+        } else if (retry == 0) {
+            handler.postDelayed({ verifyCarouselTap(1) }, 800L)
+            return
+        }
+        fail("TikTok was opened, but I couldn't verify $targetName's LIVE. Check the screen before continuing.")
     }
 
     /** Dispatch a short physical tap at the center of the matched creator-name text. */
