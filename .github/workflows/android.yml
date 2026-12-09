@@ -1,7 +1,8 @@
 name: Build Android APK
-# V2 Goblin build: identity capture and direct LIVE navigation.
+# V2 Goblin build: identity capture, direct LIVE navigation, and PR validation.
 on:
   workflow_dispatch:
+  pull_request:
   push:
     branches: [ main, v1.1, v2, v2-merge-v11, v2-click-to-live, v2-goblin-identity, v2-capture-stream-identity ]
 jobs:
