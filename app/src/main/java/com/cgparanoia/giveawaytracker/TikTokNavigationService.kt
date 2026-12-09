@@ -599,9 +599,9 @@ class TikTokNavigationService : AccessibilityService() {
                 val totalDelta = endX.toFloat() - dragStartX
                 val segmentCount = ((speedMs + 44L) / 45L).toInt().coerceAtLeast(1)
                 val segmentDuration = (speedMs / segmentCount).coerceAtLeast(20L)
-                lateinit var dispatchNextSegment: (
+                var dispatchNextSegment: ((
                     GestureDescription.StrokeDescription, Float, Int
-                ) -> Unit
+                ) -> Unit)? = null
 
                 fun stopSoftScan() {
                     softScanPollingActive = false
@@ -660,7 +660,7 @@ class TikTokNavigationService : AccessibilityService() {
                                     toast("Target spotted as scrolling finished; confirming $targetName…")
                                     handler.postDelayed(onComplete, 90L)
                                 } else if (willContinue) {
-                                    dispatchNextSegment(segmentStroke, nextX, nextIndex)
+                                    dispatchNextSegment?.invoke(segmentStroke, nextX, nextIndex)
                                 } else {
                                     stopSoftScan()
                                     toast("Swipe test: Android completed the left drag")
@@ -679,7 +679,7 @@ class TikTokNavigationService : AccessibilityService() {
                     }
                 }
 
-                dispatchNextSegment(holdStroke, dragStartX, 0)
+                dispatchNextSegment?.invoke(holdStroke, dragStartX, 0)
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
