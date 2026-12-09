@@ -127,6 +127,7 @@ class OverlayService : Service() {
     }
     val entry=Entry(name,seconds*1000L,thumbnail=loadThumbnail(key))
     active.add(entry)
+    requestStreamIdentity(name)
     maybeFireAlert(entry,Long.MAX_VALUE,entry.millis,true)
     maybeFireCriticalAlert(entry,Long.MAX_VALUE,entry.millis,true)
    }
@@ -162,6 +163,7 @@ class OverlayService : Service() {
     } else {
      val newEntry=Entry(label,seconds*1000L,thumbnail=thumbnail ?: loadThumbnail(nameKey))
      active.add(newEntry)
+     requestStreamIdentity(label)
      maybeFireAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
      maybeFireCriticalAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
     }
@@ -267,6 +269,11 @@ class OverlayService : Service() {
   val vibrationEnabled=settings.getBoolean("critical_vibration_enabled",true)
   if(soundEnabled) playCriticalAlertSound()
   if(vibrationEnabled) vibrateCriticalAlert()
+ }
+ private fun requestStreamIdentity(name:String) {
+  val value=name.trim()
+  if(value.isBlank())return
+  sendBroadcast(Intent(TikTokNavigationService.ACTION_CAPTURE_IDENTITY).setPackage(packageName).putExtra(TikTokNavigationService.EXTRA_NAME,value))
  }
  private fun namesReferToSameChannel(first:String,second:String):Boolean {
   // Distinct creator names must always have independent rows. OCR name
