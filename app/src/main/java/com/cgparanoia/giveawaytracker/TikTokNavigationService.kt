@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
+import android.graphics.Path
+import android.accessibilityservice.GestureDescription
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -65,13 +67,15 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         targetName = name.replace(Regex("[.…]+\\s*$"), "").trim()
         if (targetName.isBlank()) { fail("The stream name only contained an ellipsis"); return }
-        val savedHandle = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
-            .getString(identityPreferenceKey(targetName), null)?.trim()?.removePrefix("@").orEmpty()
-        if (savedHandle.matches(Regex("[A-Za-z0-9._]{2,24}"))) {
-            openSavedLive(savedHandle)
-        } else {
-            beginSearchNavigation()
+        // Experimental build deliberately bypasses saved LIVE links and search.
+        // Always return to Inbox and locate the stream in the top LIVE carousel.
+        step = Step.OPEN_INBOX
+        toast("Returning to TikTok Inbox to find $targetName…")
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+            fail("Android wouldn't perform Back before opening TikTok Inbox")
+            return
         }
+        handler.postDelayed({ openInbox() }, 850L)
     }
 
     private fun beginSearchNavigation(alreadyBackedOut: Boolean = false) {
@@ -239,10 +243,10 @@ class TikTokNavigationService : AccessibilityService() {
                 fail("Step 3 failed: found Inbox but couldn't tap it")
                 return
             }
-            handler.postDelayed({ scanInboxStreamList(0) }, 900L)
+            handler.postDelayed({ scanInboxStreamList(0) }, 4000L)
         } else if (inboxNodes.isNotEmpty()) {
             toast("Inbox is already selected; looking for the LIVE stream list")
-            handler.postDelayed({ scanInboxStreamList(0) }, 650L)
+            handler.postDelayed({ scanInboxStreamList(0) }, 4000L)
         } else {
             fail("Couldn't find TikTok's Inbox page")
         }
@@ -255,25 +259,52 @@ class TikTokNavigationService : AccessibilityService() {
      */
     private fun scanInboxStreamList(attempt: Int) {
         if (!isTikTokForeground()) { fail("TikTok left the foreground while opening Inbox"); return }
-        val root = rootInActiveWindow ?: run { fail("Couldn\'t read TikTok\'s Inbox stream list"); return }
+        val root = rootInActiveWindow ?: run { fail("Couldn't read TikTok's Inbox LIVE carousel"); return }
         val match = findInboxRowMatch(root)
         if (match != null) {
             if (clickNodeOrParent(match)) {
                 step = Step.VERIFY_LIVE
-                toast("Found $targetName with its stream thumbnail; opening that LIVE…")
+                toast("Found $targetName in the top LIVE carousel; opening…")
                 handler.postDelayed({ verifyLiveOpened() }, 1800L)
-            } else fail("Found $targetName in the LIVE list, but couldn\'t tap its row")
+            } else fail("Found $targetName in the LIVE carousel, but couldn't tap its stream")
             return
         }
-        if (attempt >= 8) { fail("Couldn\'t find $targetName in the visible Inbox LIVE list; stopped without opening another stream"); return }
-        val scroller = findNodes(root) { it.isScrollable }.maxByOrNull {
-            val bounds = Rect(); it.getBoundsInScreen(bounds); bounds.width().toLong() * bounds.height().toLong()
+        if (attempt >= 12) {
+            fail("Couldn't find $targetName in the top LIVE carousel; stopped without opening another stream")
+            return
         }
-        if (scroller == null || !scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
-            fail("Couldn\'t find or scroll TikTok\'s Inbox LIVE list for $targetName"); return
+        toast("Swiping left through LIVE streams (" + (attempt + 1) + "/12)…")
+        swipeInboxCarouselLeft {
+            handler.postDelayed({ scanInboxStreamList(attempt + 1) }, 550L)
         }
-        toast("Looking for $targetName in the LIVE list (" + (attempt + 1) + "/8)…")
-        handler.postDelayed({ scanInboxStreamList(attempt + 1) }, 650L)
+    }
+
+    /**
+     * Swipe left across the top LIVE carousel (the red-circled strip in the
+     * user's screenshot). This reveals additional stream cards from the right.
+     */
+    private fun swipeInboxCarouselLeft(onComplete: () -> Unit) {
+        val root = rootInActiveWindow ?: run { fail("Inbox disappeared before scrolling the LIVE carousel"); return }
+        val bounds = Rect()
+        root.getBoundsInScreen(bounds)
+        val y = bounds.top + (bounds.height() * 0.19f).toInt()
+        val startX = bounds.left + (bounds.width() * 0.88f).toInt()
+        val endX = bounds.left + (bounds.width() * 0.18f).toInt()
+        val path = Path().apply {
+            moveTo(startX.toFloat(), y.toFloat())
+            lineTo(endX.toFloat(), y.toFloat())
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 380L))
+            .build()
+        if (!dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) { onComplete() }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                fail("TikTok cancelled the horizontal LIVE carousel swipe")
+            }
+        }, handler)) {
+            fail("Couldn't perform a horizontal swipe on TikTok's LIVE carousel")
+        }
     }
 
     /**
