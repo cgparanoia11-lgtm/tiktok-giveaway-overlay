@@ -5,8 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.provider.Settings
 import android.content.IntentFilter
+import android.provider.Settings
 import android.graphics.PixelFormat
 import android.os.*
 import android.view.*
@@ -28,6 +28,7 @@ class OverlayService : Service() {
  private var panelParams:WindowManager.LayoutParams?=null
  private var bubbleParams:WindowManager.LayoutParams?=null
  private var expanded=false
+ private var settingsDialog:AlertDialog?=null
  private var opacity=210
  private var panelWidth=300
  private var panelHeight=420
@@ -49,17 +50,34 @@ class OverlayService : Service() {
   panelY=settings.getInt("panel_y",panelY).coerceAtLeast(0)
  }
  private val active=mutableListOf<Entry>()
+ // A manually removed stream is suppressed from automatic re-adds briefly.
+ private val removedStreamCooldowns=mutableMapOf<String,Long>()
+ private val removedStreamCooldownMs=10_000L
  private val ignoredNames by lazy {
   settings.getStringSet("ignored_streams", emptySet())?.toMutableSet() ?: mutableSetOf()
  }
  private var ticker:CountDownTimer?=null
+ private val manualAddHandler=Handler(Looper.getMainLooper())
+ private var manualAddPending=false
+ private val manualAddTimeout=Runnable {
+  if(manualAddPending) {
+   manualAddPending=false
+   Toast.makeText(this,"Manual add timed out. Make sure automatic timer detection is running.",Toast.LENGTH_LONG).show()
+  }
+ }
  private var lastAlertAt=0L
- private val alertCooldownMs=30_000L
- data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var lastObservedMillis:Long=millis)
+ private val alertCooldownMs=45_000L
+ private fun canFireAlertNow():Boolean {
+  val now=SystemClock.elapsedRealtime()
+  if(lastAlertAt!=0L && now-lastAlertAt<alertCooldownMs)return false
+  lastAlertAt=now
+  return true
+ }
+ data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var deadlineElapsedRealtime:Long=SystemClock.elapsedRealtime()+millis)
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun loadThumbnail(key:String):Bitmap? {
   return try {
-   val encoded=settings.getString("thumbnail_$key",null) ?: return null
+   val encoded=settings.getString("thumbnail_v4_$key",null) ?: return null
    val bytes=Base64.decode(encoded,Base64.NO_WRAP)
    BitmapFactory.decodeByteArray(bytes,0,bytes.size)
   } catch(_:Exception){null}
@@ -72,9 +90,9 @@ class OverlayService : Service() {
    while(keys.size>100) {
     val oldest=keys.first()
     keys.remove(oldest)
-    settings.edit().remove("thumbnail_$oldest").apply()
+    settings.edit().remove("thumbnail_v3_$oldest").apply()
    }
-   settings.edit().putString("thumbnail_$key",encoded).putStringSet("thumbnail_cache_keys",keys).apply()
+   settings.edit().putString("thumbnail_v4_$key",encoded).putStringSet("thumbnail_cache_keys",keys).apply()
   } catch(_:Exception){}
  }
  private fun ignoreStream(name:String) {
@@ -87,12 +105,47 @@ class OverlayService : Service() {
   refresh()
  }
 
+ private val manualAddReceiver = object : BroadcastReceiver() {
+  override fun onReceive(context:Context?, intent:Intent?) {
+   manualAddPending=false
+   manualAddHandler.removeCallbacks(manualAddTimeout)
+   val name=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
+   val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
+   if(name.isBlank() || seconds<=0) {
+    Toast.makeText(this@OverlayService,"Couldn't confirm this channel and giveaway timer. Keep the Live visible and try again.",Toast.LENGTH_LONG).show()
+    return
+   }
+   val existing=active.firstOrNull { namesReferToSameChannel(it.name,name) }
+   if(existing!=null) {
+    // Keep the first accepted countdown as the source of truth. Repeated OCR
+    // frames must not reset or jump the timer.
+   } else {
+    val key=normalizedName(name)
+    if(key in ignoredNames) {
+     Toast.makeText(this@OverlayService,"That channel is on your Ignore List.",Toast.LENGTH_SHORT).show()
+     return
+    }
+    val entry=Entry(name,seconds*1000L,thumbnail=loadThumbnail(key))
+    active.add(entry)
+    maybeFireAlert(entry,Long.MAX_VALUE,entry.millis,true)
+    maybeFireCriticalAlert(entry,Long.MAX_VALUE,entry.millis,true)
+   }
+   Toast.makeText(this@OverlayService,"Added $name",Toast.LENGTH_SHORT).show()
+   refresh()
+  }
+ }
  private val timerReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
    val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
    val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
    val nameKey=normalizedName(detectedName)
    if(nameKey.isNotBlank() && nameKey in ignoredNames)return
+   if(nameKey.isNotBlank()) {
+    val blockedUntil=removedStreamCooldowns[nameKey] ?: 0L
+    val now=SystemClock.elapsedRealtime()
+    if(now<blockedUntil)return
+    if(blockedUntil!=0L)removedStreamCooldowns.remove(nameKey)
+   }
    val thumbnailBytes=intent?.getByteArrayExtra(ScreenCaptureService.EXTRA_THUMBNAIL)
    if(thumbnailBytes!=null && nameKey.isNotBlank())saveThumbnail(nameKey,thumbnailBytes)
    val thumbnail=thumbnailBytes?.let { BitmapFactory.decodeByteArray(it,0,it.size) }
@@ -103,18 +156,14 @@ class OverlayService : Service() {
     val label=detectedName
     val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
     if(existing!=null) {
-     // OCR may refresh the overlay's countdown, but alerts are evaluated
-     // against the overlay value before and after this update.
-     val previousMillis=existing.millis
-     val newMillis=seconds*1000L
-     existing.millis=newMillis
-     existing.lastObservedMillis=newMillis
+     // The first accepted scan owns this giveaway's countdown. Ignore later OCR
+     // timer readings so recognition jitter cannot reset or change it.
      if(thumbnail!=null)existing.thumbnail=thumbnail
-     maybeFireAlert(existing,previousMillis,newMillis,false)
     } else {
      val newEntry=Entry(label,seconds*1000L,thumbnail=thumbnail ?: loadThumbnail(nameKey))
      active.add(newEntry)
      maybeFireAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
+     maybeFireCriticalAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
     }
     refresh()
    }
@@ -125,7 +174,7 @@ class OverlayService : Service() {
  // channel name. Treat a short trailing addition as the same channel,
  // while requiring a substantial exact prefix to avoid merging unrelated users.
  private fun maybeFireAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
-  val thresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,30)*1000L
+  val thresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
   val crossed=(isNewEntry && newMillis<=thresholdMs) || (previousMillis>thresholdMs && newMillis<=thresholdMs)
   if(!crossed || entry.alertFired)return
   // Suppressed alerts are not queued; this giveaway can alert only once.
@@ -133,75 +182,104 @@ class OverlayService : Service() {
   val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
   if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled))return
-  val now=SystemClock.elapsedRealtime()
-  if(lastAlertAt!=0L && now-lastAlertAt<alertCooldownMs)return
-  lastAlertAt=now
-  playConfiguredAlert(soundEnabled,vibrationEnabled)
+  if(!canFireAlertNow())return
+  if(soundEnabled) playMainAlertSound()
+  if(vibrationEnabled) vibrateMainAlert()
  }
-
- private fun playConfiguredAlert(soundEnabled:Boolean,vibrationEnabled:Boolean) {
-  if(soundEnabled) {
-   try {
-    val tone=ToneGenerator(AudioManager.STREAM_ALARM,80)
-    val toneChoice=settings.getInt("alert_tone_choice",0).coerceIn(0,2)
-    val toneType=when(toneChoice) {
-     1 -> ToneGenerator.TONE_PROP_ACK
-     2 -> ToneGenerator.TONE_DTMF_0
-     else -> ToneGenerator.TONE_PROP_BEEP
+ private fun maybeFireCriticalAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
+  if(!settings.getBoolean("critical_timer_enabled",false) || entry.criticalAlertFired)return
+  val thresholdMs=settings.getInt("critical_timer_seconds",5).coerceIn(5,10)*1000L
+  val crossed=(isNewEntry && newMillis<=thresholdMs) || (previousMillis>thresholdMs && newMillis<=thresholdMs)
+  if(!crossed)return
+  entry.criticalAlertFired=true
+  if(settings.getBoolean("alerts_muted",false))return
+  if(!settings.getBoolean("critical_sound_enabled",true) &&
+     !settings.getBoolean("critical_vibration_enabled",true))return
+  if(!canFireAlertNow())return
+  playCriticalAlert()
+ }
+ private fun playMainAlertSound() {
+  val volume=settings.getInt("main_sound_volume",80).coerceIn(0,100)
+  if(volume==0)return
+  val duration=800
+  val style=settings.getInt("main_sound_style",0).coerceIn(0,2)
+  try {
+   val tone=ToneGenerator(AudioManager.STREAM_ALARM,volume)
+   when(style) {
+    1 -> {
+     val first=(duration/2).coerceAtLeast(200)
+     tone.startTone(ToneGenerator.TONE_PROP_BEEP,first)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.startTone(ToneGenerator.TONE_PROP_BEEP,(duration-first).coerceAtLeast(200))}catch(_:Exception){} },(first+100).toLong())
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+700).toLong())
     }
-    val duration=settings.getInt("alert_sound_duration_ms",500).coerceIn(100,1500)
-    tone.startTone(toneType,duration)
-    Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },duration.toLong()+200L)
-   } catch(_:Exception){}
-  }
-  if(vibrationEnabled) {
-   try {
-    val vibrator=getSystemService(android.os.Vibrator::class.java)
-    val duration=settings.getInt("alert_vibration_duration_ms",400).coerceIn(100,1500).toLong()
-    if(vibrator==null) throw IllegalStateException("Vibrator service unavailable")
-    vibrator.vibrate(VibrationEffect.createOneShot(duration,VibrationEffect.DEFAULT_AMPLITUDE))
-   } catch(error:Exception){ android.util.Log.e("GivvyGoblin","Alert vibration failed",error) }
-  }
+    2 -> {
+     tone.startTone(ToneGenerator.TONE_PROP_PROMPT,duration)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
+    }
+    else -> {
+     tone.startTone(ToneGenerator.TONE_PROP_BEEP,duration)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
+    }
+   }
+  } catch(_:Exception){}
  }
-
- private fun testConfiguredAlert() {
-  val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
-  val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
-  if(!soundEnabled && !vibrationEnabled) {
-   Toast.makeText(this,"Turn on sound or vibration to test alerts",Toast.LENGTH_SHORT).show()
-   return
-  }
-  // Manual preview bypasses mute and cooldown, but respects individual switches.
-  Toast.makeText(this,"Test alert started",Toast.LENGTH_SHORT).show()
-  playConfiguredAlert(soundEnabled,vibrationEnabled)
+ private fun playCriticalAlertSound() {
+  val volume=settings.getInt("critical_sound_volume",90).coerceIn(0,100)
+  if(volume==0)return
+  val duration=800
+  val style=settings.getInt("critical_sound_style",0).coerceIn(0,2)
+  try {
+   val tone=ToneGenerator(AudioManager.STREAM_ALARM,volume)
+   when(style) {
+    1 -> {
+     val first=(duration/2).coerceAtLeast(200)
+     tone.startTone(ToneGenerator.TONE_PROP_BEEP,first)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.startTone(ToneGenerator.TONE_PROP_BEEP,(duration-first).coerceAtLeast(200))}catch(_:Exception){} },(first+100).toLong())
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+700).toLong())
+    }
+    2 -> {
+     tone.startTone(ToneGenerator.TONE_PROP_PROMPT,duration)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
+    }
+    else -> {
+     tone.startTone(ToneGenerator.TONE_PROP_BEEP,duration)
+     Handler(Looper.getMainLooper()).postDelayed({ try{tone.release()}catch(_:Exception){} },(duration+200).toLong())
+    }
+   }
+  } catch(_:Exception){}
+ }
+ private fun vibrateMainAlert() {
+  val duration=settings.getInt("main_vibration_duration_ms",300).coerceIn(100,1500).toLong()
+  try {
+   val vibrator=getSystemService(android.os.Vibrator::class.java)
+   vibrator?.vibrate(VibrationEffect.createOneShot(duration,VibrationEffect.DEFAULT_AMPLITUDE))
+  } catch(_:Exception){}
+ }
+ private fun vibrateCriticalAlert() {
+  val duration=settings.getInt("critical_vibration_duration_ms",500).coerceIn(100,1500).toLong()
+  try {
+   val vibrator=getSystemService(android.os.Vibrator::class.java)
+   vibrator?.vibrate(VibrationEffect.createOneShot(duration,VibrationEffect.DEFAULT_AMPLITUDE))
+  } catch(_:Exception){}
+ }
+ private fun playCriticalAlert() {
+  val soundEnabled=settings.getBoolean("critical_sound_enabled",true)
+  val vibrationEnabled=settings.getBoolean("critical_vibration_enabled",true)
+  if(soundEnabled) playCriticalAlertSound()
+  if(vibrationEnabled) vibrateCriticalAlert()
  }
  private fun namesReferToSameChannel(first:String,second:String):Boolean {
-  val a=first.lowercase().filter { it.isLetterOrDigit() }
-  val b=second.lowercase().filter { it.isLetterOrDigit() }
-  if(a==b)return true
-  // Merge only a one-character OCR slip on longer names. Avoid prefix-based
-  // matching, which can accidentally merge different creators.
-  if(a.length<7 || b.length<7 || kotlin.math.abs(a.length-b.length)>1)return false
-  var previous=IntArray(b.length+1){it}
-  for(i in a.indices) {
-   val current=IntArray(b.length+1)
-   current[0]=i+1
-   var rowMin=current[0]
-   for(j in b.indices) {
-    val cost=if(a[i]==b[j])0 else 1
-    current[j+1]=minOf(current[j]+1,previous[j+1]+1,previous[j]+cost)
-    rowMin=minOf(rowMin,current[j+1])
-   }
-   if(rowMin>1)return false
-   previous=current
-  }
-  return previous[b.length]<=1
+  // Distinct creator names must always have independent rows. OCR name
+  // stabilization happens upstream; the overlay never fuzzy-merges channels.
+  return normalizedName(first)==normalizedName(second)
  }
 
  override fun onCreate(){ super.onCreate(); loadSettings(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
-  if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Givvy Goblin v1.0 running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
+  val manualFilter=IntentFilter(ScreenCaptureService.ACTION_MANUAL_ADD_RESULT)
+  if(Build.VERSION.SDK_INT>=33) registerReceiver(manualAddReceiver,manualFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(manualAddReceiver,manualFilter)
+  if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Givvy Goblin running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
   val b=TextView(this).apply {
    val appIcon=packageManager.getApplicationIcon(packageName)
    appIcon.setBounds(0,0,dp(30),dp(30))
@@ -209,7 +287,7 @@ class OverlayService : Service() {
    gravity=Gravity.CENTER
    setPadding(dp(12),dp(8),dp(12),dp(8))
    setCompoundDrawables(appIcon,null,null,null)
-   contentDescription="Open Givvy Goblin v1.0"
+   contentDescription="Open Givvy Goblin"
    background=rounded(0xFF4055AA.toInt(),opacity)
   }
   bubble=b; bubbleParams=lp(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT).apply{x=bubbleX;y=bubbleY}; wm.addView(b,bubbleParams)
@@ -247,158 +325,447 @@ class OverlayService : Service() {
   } }
  }
  private fun expand(){ if(expanded)return; expanded=true
-  val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),dp(10),dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
-  val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.END; setPadding(0,0,0,dp(3)) }
+  val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),0,dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
+  val toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(0,0,0,dp(3)) }
+  val addCurrent=TextView(this).apply { text="+"; textSize=25f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(9),0,dp(9),0); contentDescription="Manually add current channel"; setOnClickListener {
+   if(manualAddPending)return@setOnClickListener
+   manualAddPending=true
+   Toast.makeText(this@OverlayService,"Checking current channel…",Toast.LENGTH_SHORT).show()
+   manualAddHandler.removeCallbacks(manualAddTimeout)
+   manualAddHandler.postDelayed(manualAddTimeout,3500L)
+   sendBroadcast(Intent(ScreenCaptureService.ACTION_MANUAL_ADD_REQUEST).setPackage(packageName))
+  } }
   val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
-  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
+  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(addCurrent); toolbar.addView(View(this),LinearLayout.LayoutParams(0,1,1f)); toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
   panel=box; wm.addView(box,params); bubble?.visibility=View.GONE; attachDrag(toolbar,params); refresh()
  }
  private fun showSettings(){
-  val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(8),dp(18),dp(4)) }
-  content.addView(TextView(this).apply {
-   text="Choose a settings category"
-   textSize=14f
-   setPadding(0,0,0,dp(8))
-  })
-  content.addView(Button(this).apply {
-   text="Goblin Alerts"
-   setOnClickListener { showAlertSettingsDialog() }
-  })
-  content.addView(Button(this).apply {
-   text="Overlay Size & Appearance"
-   setOnClickListener { showOverlaySizeDialog() }
-  })
-  content.addView(Button(this).apply {
-   text="Ignored Streams (${ignoredNames.size})"
-   setOnClickListener { showIgnoredStreamsDialog() }
-  })
-  content.addView(Button(this).apply {
-   text="TikTok Navigation"
-   setOnClickListener { openAccessibilitySettings() }
-  })
-  val dialog=AlertDialog.Builder(this)
-   .setTitle("Givvy Goblin v1.0 Options")
-   .setView(content)
-   .setNegativeButton("Done",null)
-   .setPositiveButton("Close tracker"){_,_->stopSelf()}
-   .create()
-  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
-  dialog.show()
- }
- private fun showOverlaySizeDialog(){
-  val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(8),dp(18),dp(4)) }
-  content.addView(TextView(this).apply { text="Text size"; setPadding(0,dp(8),0,0) })
-  content.addView(SeekBar(this).apply {
-   max=14; progress=(overlayTextSize.toInt()-10).coerceIn(0,14)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){overlayTextSize=(10+v).toFloat();saveSetting("text_size",overlayTextSize.toInt());refresh()}}
-    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  val widthLabel=TextView(this).apply { text="Window width: ${panelWidth} dp"; setPadding(0,dp(8),0,0) }
-  content.addView(widthLabel)
-  content.addView(SeekBar(this).apply {
-   max=100; progress=((panelWidth-160)*100/280).coerceIn(0,100)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelWidth=160+v*280/100;saveSetting("panel_width",panelWidth);widthLabel.text="Window width: ${panelWidth} dp";panelParams?.let{it.width=dp(panelWidth);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
-    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  val heightLabel=TextView(this).apply { text="Window height: ${panelHeight} dp"; setPadding(0,dp(8),0,0) }
-  content.addView(heightLabel)
-  content.addView(SeekBar(this).apply {
-   max=100; progress=((panelHeight-180)*100/480).coerceIn(0,100)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){panelHeight=180+v*480/100;saveSetting("panel_height",panelHeight);heightLabel.text="Window height: ${panelHeight} dp";panelParams?.let{it.height=dp(panelHeight);try{panel?.let{view->wm.updateViewLayout(view,it)} }catch(_:Exception){}}}}
-    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  content.addView(TextView(this).apply { text="Transparency"; setPadding(0,dp(8),0,0) })
-  content.addView(SeekBar(this).apply {
-   max=100;progress=((opacity-70)*100/185).coerceIn(0,100)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-    override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean){if(user){opacity=70+v*185/100;saveSetting("opacity",opacity);panel?.background=rounded(0xFF202432.toInt(),opacity);bubble?.background=rounded(0xFF4055AA.toInt(),opacity)}}
-    override fun onStartTrackingTouch(seek:SeekBar?){};override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  val scroll=ScrollView(this).apply { addView(content) }
-  val dialog=AlertDialog.Builder(this).setTitle("Overlay Size & Appearance").setView(scroll).setPositiveButton("Done",null).create()
-  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
-  dialog.show()
- }
- private fun showAlertSettingsDialog(){
-  val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(8),dp(18),dp(4)) }
-  val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
-  val selectedThreshold=settings.getInt("alert_threshold_seconds",20).coerceIn(10,30)
-  listOf(30,20,10).forEach { seconds ->
-   val option=RadioButton(this).apply { text="${seconds}s"; id=View.generateViewId(); isChecked=seconds==selectedThreshold }
-   thresholdGroup.addView(option)
-   option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("alert_threshold_seconds",seconds).apply() }
+  val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(4)); setBackgroundColor(0xFF202432.toInt()) }
+  val settingsHeader=FrameLayout(this).apply {
+   setBackgroundColor(0xFF151923.toInt())
+   val title=TextView(this@OverlayService).apply {
+    text="Givvy Goblin Settings"
+    textSize=20f
+    tag="settingsHeaderTitle"
+    setTextColor(0xFF4CAF50.toInt())
+    gravity=Gravity.CENTER
+   }
+   addView(title,FrameLayout.LayoutParams(-1,dp(48)))
+   val info=TextView(this@OverlayService).apply {
+    text="i"
+    textSize=16f
+    setTextColor(Color.WHITE)
+    gravity=Gravity.CENTER
+    typeface=android.graphics.Typeface.DEFAULT_BOLD
+    background=GradientDrawable().apply {
+     shape=GradientDrawable.OVAL
+     setColor(0xFF343A43.toInt())
+     setStroke(dp(1),0xFF4CAF50.toInt())
+    }
+    contentDescription="Givvy Goblin information"
+    setOnClickListener { showInfoDialog() }
+   }
+   addView(info,FrameLayout.LayoutParams(dp(30),dp(30),Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin=dp(8) })
   }
-  content.addView(TextView(this).apply { text="Alert when a giveaway reaches"; setPadding(0,dp(4),0,0) })
-  content.addView(thresholdGroup)
-  content.addView(Switch(this).apply {
-   text="Sound"
-   isChecked=settings.getBoolean("alert_sound_enabled",true)
-   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alert_sound_enabled",checked).apply() }
-  })
-  content.addView(Switch(this).apply {
-   text="Vibration"
-   isChecked=settings.getBoolean("alert_vibration_enabled",true)
-   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alert_vibration_enabled",checked).apply() }
-  })
-  content.addView(Switch(this).apply {
-   text="Mute all alerts"
-   isChecked=settings.getBoolean("alerts_muted",false)
-   setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean("alerts_muted",checked).apply() }
-  })
-  content.addView(TextView(this).apply { text="Alert tone"; setPadding(0,dp(6),0,0) })
-  val toneOptions=listOf("Classic beep","Two-tone chime","High-pitched beep")
-  content.addView(Spinner(this).apply {
-   adapter=ArrayAdapter(this@OverlayService,android.R.layout.simple_spinner_dropdown_item,toneOptions)
-   setSelection(settings.getInt("alert_tone_choice",0).coerceIn(0,2))
-   onItemSelectedListener=object:AdapterView.OnItemSelectedListener {
-    override fun onNothingSelected(parent:AdapterView<*>?){}
-    override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long) {
-     settings.edit().putInt("alert_tone_choice",position).apply()
+  val tabs=LinearLayout(this).apply {
+   orientation=LinearLayout.VERTICAL
+   setBackgroundColor(0xFF151923.toInt())
+   setPadding(dp(3),dp(5),dp(3),dp(5))
+  }
+  val body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(6),dp(10),dp(6),dp(6)); setBackgroundColor(0xFF202432.toInt()) }
+  val scroll=ScrollView(this).apply { setBackgroundColor(0xFF202432.toInt()); addView(body) }
+  root.addView(settingsHeader,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+  root.addView(tabs)
+  root.addView(scroll,LinearLayout.LayoutParams(-1,dp(430)))
+  lateinit var renderTab:(String)->Unit
+  fun solidButton(label:String, selected:Boolean=false, onClick:()->Unit):TextView {
+   return TextView(this).apply {
+    text=label
+    textSize=12f
+    setTextColor(Color.WHITE)
+    gravity=Gravity.CENTER
+    setPadding(dp(5),dp(6),dp(5),dp(6))
+    minHeight=dp(50)
+    maxLines=2
+    includeFontPadding=true
+    background=rounded(if(selected)0xFF596579.toInt() else 0xFF343A43.toInt(),255)
+    isClickable=true
+    isFocusable=true
+    setOnClickListener { onClick() }
+   }
+  }
+  val tabButtons=mutableMapOf<String,TextView>()
+  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Adjustments")
+  tabNames.chunked(2).forEach { pair ->
+   val tabRow=LinearLayout(this).apply {
+    orientation=LinearLayout.HORIZONTAL
+    gravity=Gravity.CENTER
+   }
+   pair.forEach { label ->
+    val button=solidButton(label) { renderTab(label) }
+    val params=LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f).apply {
+     leftMargin=dp(3)
+     rightMargin=dp(3)
+     topMargin=dp(2)
+     bottomMargin=dp(2)
+    }
+    tabRow.addView(button,params)
+    tabButtons[label]=button
+   }
+   tabs.addView(tabRow,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+  }
+  fun heading(value:String) { body.addView(TextView(this).apply { text=value; textSize=17f; setTextColor(Color.WHITE); setPadding(0,dp(10),0,dp(4)) }) }
+  fun description(value:String) { body.addView(TextView(this).apply { text=value; textSize=12f; setTextColor(0xFFBBBBBB.toInt()); setPadding(0,dp(2),0,dp(4)) }) }
+  fun toggle(label:String,key:String,initial:Boolean) {
+   body.addView(Switch(this).apply { text=label; tag="alertWhiteText"; setTextColor(Color.WHITE); isChecked=settings.getBoolean(key,initial); setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply(); if(key=="colored_threshold_enabled") refresh() } })
+  }
+  fun slider(label:String,key:String,minValue:Int,maxValue:Int,initial:Int,suffix:String) {
+   fun shown(number:Int):String = when(key) {
+    "main_vibration_duration_ms","critical_vibration_duration_ms" -> String.format("%.1f s",number/1000f)
+    "opacity" -> (number*100/255).toString()+"%"
+    else -> number.toString()+suffix
+   }
+   // Put the setting name on its own full-width line above the slider.
+   // This avoids the label collapsing or disappearing in the narrow overlay settings dialog.
+   val title=TextView(this).apply {
+    text=label
+    textSize=14f
+    setTextColor(Color.WHITE)
+    setPadding(0,dp(5),0,0)
+   }
+   val value=TextView(this).apply {
+    text=shown(settings.getInt(key,initial).coerceIn(minValue,maxValue))
+    textSize=13f
+    setTextColor(0xFFFFD36A.toInt())
+    gravity=Gravity.END
+   }
+   body.addView(title,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+   body.addView(SeekBar(this).apply {
+    max=maxValue-minValue
+    progress=settings.getInt(key,initial).coerceIn(minValue,maxValue)-minValue
+    contentDescription=label
+    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+     override fun onProgressChanged(seek:SeekBar?,v:Int,user:Boolean) {
+      if(user) {
+       val selected=minValue+v
+       settings.edit().putInt(key,selected).apply()
+       value.text=shown(selected)
+       when(key) {
+        "text_size" -> { overlayTextSize=selected.toFloat(); refresh() }
+        "panel_width" -> {
+         panelWidth=selected
+         panelParams?.let { params -> params.width=dp(panelWidth); try{panel?.let{wm.updateViewLayout(it,params)}}catch(_:Exception){} }
+        }
+        "panel_height" -> {
+         panelHeight=selected
+         panelParams?.let { params -> params.height=dp(panelHeight); try{panel?.let{wm.updateViewLayout(it,params)}}catch(_:Exception){} }
+        }
+        "opacity" -> {
+         opacity=selected
+         panel?.background=rounded(0xFF202432.toInt(),opacity)
+         bubble?.background=rounded(0xFF4055AA.toInt(),opacity)
+        }
+        "competing_timer_threshold_seconds" -> refresh()
+       }
+      }
+     }
+     override fun onStartTrackingTouch(seek:SeekBar?){}
+     override fun onStopTrackingTouch(seek:SeekBar?){}
+    })
+   })
+   body.addView(value,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+  }
+  renderTab = { selected ->
+   body.removeAllViews()
+   tabButtons.forEach { (name,button) ->
+    val isSelected=name==selected
+    button.background=rounded(if(isSelected)0xFF596579.toInt() else 0xFF343A43.toInt(),255)
+    button.alpha=if(isSelected)1f else 0.82f
+   }
+   when(selected) {
+    "Goblin Alerts" -> {
+     toggle("Mute all alerts","alerts_muted",false)
+     heading("Main Alert")
+     description("Choose when the main alert triggers and how it sounds.")
+     val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
+     val threshold=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
+     listOf(45,30,20,10).forEach { seconds ->
+      val option=RadioButton(this).apply { text=seconds.toString()+"s"; tag="alertWhiteText"; setTextColor(Color.WHITE); id=View.generateViewId(); isChecked=seconds==threshold }
+      thresholdGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked -> if(checked) { settings.edit().putInt("alert_threshold_seconds",seconds).apply(); refresh() } }
+     }
+     body.addView(TextView(this).apply { text="Alert when a giveaway reaches"; setTextColor(Color.WHITE) })
+     body.addView(thresholdGroup)
+     toggle("Colored threshold","colored_threshold_enabled",true)
+     toggle("Main alert sound","alert_sound_enabled",true)
+     toggle("Main alert vibration","alert_vibration_enabled",true)
+     body.addView(TextView(this).apply { text="Main alert sound style"; setTextColor(Color.WHITE); setPadding(0,dp(6),0,0) })
+     val styleGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
+     val style=settings.getInt("main_sound_style",0).coerceIn(0,2)
+     listOf("Beep","Double Beep","High Beep").forEachIndexed { index,label ->
+      val option=RadioButton(this).apply { text=label; tag="alertWhiteText"; setTextColor(Color.WHITE); id=View.generateViewId(); isChecked=index==style }
+      styleGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("main_sound_style",index).apply() }
+     }
+     body.addView(styleGroup)
+     slider("Main alert vibration length","main_vibration_duration_ms",100,1500,300,"")
+     slider("Main alert sound volume","main_sound_volume",0,100,80,"%")
+     body.addView(solidButton("Test Main") {
+      if(settings.getBoolean("alert_sound_enabled",true)) playMainAlertSound()
+      if(settings.getBoolean("alert_vibration_enabled",true)) vibrateMainAlert()
+      Toast.makeText(this@OverlayService,"Testing main alert",Toast.LENGTH_SHORT).show()
+     },LinearLayout.LayoutParams(dp(150),dp(44)).apply {
+      gravity=Gravity.CENTER_HORIZONTAL
+      topMargin=dp(6)
+     })
+     heading("Critical Alert")
+     toggle("Enable critical timer alert","critical_timer_enabled",false)
+     val criticalGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
+     val criticalSeconds=settings.getInt("critical_timer_seconds",5).coerceIn(5,10)
+     listOf(5,10).forEach { seconds ->
+      val option=RadioButton(this).apply { text=seconds.toString()+"s"; tag="alertWhiteText"; id=View.generateViewId(); isChecked=seconds==criticalSeconds }
+      criticalGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("critical_timer_seconds",seconds).apply() }
+     }
+     body.addView(TextView(this).apply { text="Critical alert before giveaway ends"; setTextColor(Color.WHITE) })
+     body.addView(criticalGroup)
+     toggle("Critical alert sound","critical_sound_enabled",true)
+     toggle("Critical alert vibration","critical_vibration_enabled",true)
+     body.addView(TextView(this).apply { text="Critical alert sound style"; setTextColor(Color.WHITE); setPadding(0,dp(6),0,0) })
+     val criticalStyleGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
+     val criticalStyle=settings.getInt("critical_sound_style",0).coerceIn(0,2)
+     listOf("Beep","Double Beep","High Beep").forEachIndexed { index,label ->
+      val option=RadioButton(this).apply { text=label; tag="alertWhiteText"; id=View.generateViewId(); isChecked=index==criticalStyle }
+      criticalStyleGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked -> if(checked)settings.edit().putInt("critical_sound_style",index).apply() }
+     }
+     body.addView(criticalStyleGroup)
+     slider("Critical alert vibration length","critical_vibration_duration_ms",100,1500,500,"")
+     slider("Critical alert sound volume","critical_sound_volume",0,100,90,"%")
+     body.addView(solidButton("Test Critical") {
+      if(settings.getBoolean("critical_sound_enabled",true)) playCriticalAlertSound()
+      if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert()
+      Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show()
+     },LinearLayout.LayoutParams(dp(150),dp(44)).apply {
+      gravity=Gravity.CENTER_HORIZONTAL
+      topMargin=dp(6)
+     })
+    }
+    "Timer Options" -> {
+     heading("Competing Timer Highlight")
+     description("Highlight countdowns when another active giveaway is within your selected time window.")
+     slider("Competing timer threshold","competing_timer_threshold_seconds",10,50,30,"s")
+     heading("Highlight color")
+     val colorGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
+     val selectedColor=settings.getInt("competing_timer_color",0).coerceIn(0,2)
+     listOf("● Yellow","● Purple","● Green").forEachIndexed { index,label ->
+      val option=RadioButton(this).apply {
+       text=label
+       tag="alertWhiteText"
+       setTextColor(Color.WHITE)
+       id=View.generateViewId()
+       isChecked=index==selectedColor
+      }
+      colorGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked ->
+       if(checked) {
+        settings.edit().putInt("competing_timer_color",index).apply()
+        refresh()
+       }
+      }
+     }
+     body.addView(colorGroup)
+     description("Every timer with at least one other timer inside this threshold is highlighted. When that is no longer true, its countdown returns to white.")
+     heading("Smart Conflict Resolution")
+     description("Only suggest removals inside a connected conflict block of 3 or more timers. Separate pairs do not trigger suggestions.")
+     toggle("Enable Smart Conflict Resolution","smart_conflict_resolution_enabled",true)
+     heading("Suggested removal color")
+     val suggestionColorGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
+     val selectedSuggestionColor=settings.getInt("smart_conflict_suggestion_color",0).coerceIn(0,2)
+     listOf("● Red","● Orange","● Blue").forEachIndexed { index,label ->
+      val option=RadioButton(this).apply {
+       text=label
+       tag="alertWhiteText"
+       setTextColor(Color.WHITE)
+       id=View.generateViewId()
+       isChecked=index==selectedSuggestionColor
+      }
+      suggestionColorGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked ->
+       if(checked) {
+        settings.edit().putInt("smart_conflict_suggestion_color",index).apply()
+        refresh()
+       }
+      }
+     }
+     body.addView(suggestionColorGroup)
+     description("Suggested streams appear in your selected color and bold text. All remaining conflicts retain the regular highlight color until resolved.")
+    }
+    "Ignore List" -> {
+     heading("Ignored Streams")
+     description("Streams listed here are hidden from the giveaway overlay.")
+     val names=ignoredNames.toList().sorted()
+     if(names.isEmpty())description("No ignored streams yet.")
+     names.forEach { key ->
+      val line=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+      val displayName=settings.getString("ignored_display_"+key,key) ?: key
+      line.addView(TextView(this).apply { text=displayName; setTextColor(Color.WHITE) },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+      line.addView(solidButton("Remove") { ignoredNames.remove(key); settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).remove("ignored_display_"+key).apply(); renderTab("Ignore List") })
+      body.addView(line)
+     }
+    }
+    "Adjustments" -> {
+     heading("Overlay Adjustments")
+     slider("Overlay text size","text_size",10,24,overlayTextSize.toInt()," sp")
+     slider("Overlay window width","panel_width",160,440,panelWidth," dp")
+     slider("Overlay window height","panel_height",180,660,panelHeight," dp")
+     heading("Appearance")
+     slider("Panel opacity","opacity",70,255,opacity,"")
+     body.addView(solidButton("Default Settings") {
+      val confirm=AlertDialog.Builder(this@OverlayService)
+       .setTitle("Restore default adjustments?")
+       .setMessage("This will reset only the Overlay Adjustments settings to their defaults.")
+       .setNegativeButton("Cancel",null)
+       .setPositiveButton("Restore") { _,_ ->
+        overlayTextSize=15f
+        panelWidth=300
+        panelHeight=420
+        opacity=210
+        settings.edit()
+         .putInt("text_size",15)
+         .putInt("panel_width",300)
+         .putInt("panel_height",420)
+         .putInt("opacity",210)
+         .apply()
+        panel?.background=rounded(0xFF202432.toInt(),opacity)
+        bubble?.background=rounded(0xFF4055AA.toInt(),opacity)
+        panelParams?.let { params ->
+         params.width=dp(panelWidth)
+         params.height=dp(panelHeight)
+         try{panel?.let{wm.updateViewLayout(it,params)}}catch(_:Exception){}
+        }
+        refresh()
+        renderTab("Adjustments")
+       }
+       .create()
+      confirm.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+      confirm.show()
+     })
     }
    }
-  })
-  val soundDurationLabel=TextView(this).apply { text="Sound length: ${"%.1f".format(settings.getInt("alert_sound_duration_ms",500)/1000f)}s"; setPadding(0,dp(6),0,0) }
-  content.addView(soundDurationLabel)
-  content.addView(SeekBar(this).apply {
-   max=14; progress=((settings.getInt("alert_sound_duration_ms",500).coerceIn(100,1500)-100)/100).coerceIn(0,14)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
-    override fun onProgressChanged(seek:SeekBar?,value:Int,user:Boolean) {
-     if(user) { val duration=100+value*100; settings.edit().putInt("alert_sound_duration_ms",duration).apply(); soundDurationLabel.text="Sound length: ${"%.1f".format(duration/1000f)}s" }
-    }
-    override fun onStartTrackingTouch(seek:SeekBar?){}
-    override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  val vibrationDurationLabel=TextView(this).apply { text="Vibration length: ${"%.1f".format(settings.getInt("alert_vibration_duration_ms",400)/1000f)}s"; setPadding(0,dp(6),0,0) }
-  content.addView(vibrationDurationLabel)
-  content.addView(SeekBar(this).apply {
-   max=14; progress=((settings.getInt("alert_vibration_duration_ms",400).coerceIn(100,1500)-100)/100).coerceIn(0,14)
-   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
-    override fun onProgressChanged(seek:SeekBar?,value:Int,user:Boolean) {
-     if(user) { val duration=100+value*100; settings.edit().putInt("alert_vibration_duration_ms",duration).apply(); vibrationDurationLabel.text="Vibration length: ${"%.1f".format(duration/1000f)}s" }
-    }
-    override fun onStartTrackingTouch(seek:SeekBar?){}
-    override fun onStopTrackingTouch(seek:SeekBar?){}
-   })
-  })
-  content.addView(Button(this).apply {
-   text="Test Alert"
-   setOnClickListener { testConfiguredAlert() }
-  })
-  content.addView(TextView(this).apply { text="30-second cooldown · no delayed alerts"; textSize=12f; setPadding(0,0,0,dp(6)) })
-  val scroll=ScrollView(this).apply { addView(content) }
-  val dialog=AlertDialog.Builder(this).setTitle("Goblin Alerts").setView(scroll).setPositiveButton("Done",null).create()
+  }
+  renderTab("Goblin Alerts")
+  fun applyOptionTextColor(view:View) {
+   // Preserve black text on ordinary buttons and choices; alert controls are white.
+   if(view is TextView) {
+    if(view.tag=="settingsHeaderTitle") view.setTextColor(0xFF4CAF50.toInt())
+    else if(view.tag=="alertWhiteText") view.setTextColor(Color.WHITE)
+    else if(view.tag=="testButtonBlackText" || view is Button || view is CompoundButton) view.setTextColor(Color.BLACK)
+    else view.setTextColor(Color.WHITE)
+   }
+   if(view is ViewGroup) for(index in 0 until view.childCount) applyOptionTextColor(view.getChildAt(index))
+  }
+  applyOptionTextColor(root)
+  val dialog=AlertDialog.Builder(this).setView(root).setNegativeButton("Done",null).setPositiveButton("Close tracker",null).create()
+  settingsDialog=dialog
+  dialog.setOnDismissListener { if(settingsDialog===dialog) settingsDialog=null }
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
+  dialog.setOnShowListener {
+   val window=dialog.window
+   val decor=window?.decorView
+   val headerColor=0xFF151923.toInt()
+   // Android's AlertDialog has a separate title-template strip above the title.
+   // Color every header layer (and the status-bar strip) so no white sliver remains.
+   window?.statusBarColor=headerColor
+   window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xFF202432.toInt()))
+   decor?.setBackgroundColor(0xFF202432.toInt())
+   val topPanelId=resources.getIdentifier("topPanel","id","android")
+   decor?.findViewById<View>(topPanelId)?.setBackgroundColor(headerColor)
+   val titleTemplateId=resources.getIdentifier("title_template","id","android")
+   decor?.findViewById<View>(titleTemplateId)?.setBackgroundColor(headerColor)
+   val titleDividerId=resources.getIdentifier("titleDivider","id","android")
+   decor?.findViewById<View>(titleDividerId)?.setBackgroundColor(headerColor)
+   val titleId=resources.getIdentifier("alertTitle","id","android")
+   decor?.findViewById<TextView>(titleId)?.visibility=View.GONE
+   val buttonPanelId=resources.getIdentifier("buttonPanel","id","android")
+   decor?.findViewById<View>(buttonPanelId)?.setBackgroundColor(headerColor)
+   decor?.let { applyOptionTextColor(it) }
+   dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.WHITE)
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+    setTextColor(0xFFFF5252.toInt())
+    setOnClickListener {
+     // Overlay-service dialogs must use the application-overlay window type.
+     // Build and configure the window before show() adds it to WindowManager.
+     val confirmDialog=AlertDialog.Builder(this@OverlayService)
+      .setTitle("Close Givvy Goblin?")
+      .setMessage("This will close the tracker and stop its countdowns. You can start it again from the app.")
+      .setNegativeButton("Cancel",null)
+      .setPositiveButton("Close tracker",null)
+      .create()
+     confirmDialog.window?.setType(
+      if(Build.VERSION.SDK_INT>=26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+      else WindowManager.LayoutParams.TYPE_PHONE
+     )
+     confirmDialog.setOnShowListener {
+      confirmDialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.apply {
+       setTextColor(Color.WHITE)
+       setOnClickListener { confirmDialog.dismiss() }
+      }
+      confirmDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+       setTextColor(0xFFFF5252.toInt())
+       setOnClickListener {
+        confirmDialog.dismiss()
+        // Stop screen capture first so MediaProjection, VirtualDisplay, and its foreground service are released.
+        stopService(Intent(this@OverlayService, ScreenCaptureService::class.java))
+        // Close the parent Settings window as well as the confirmation dialog.
+        settingsDialog?.dismiss()
+        stopSelf()
+       }
+      }
+     }
+     confirmDialog.show()
+    }
+   }
+  }
+  dialog.show()
+ }
+ private fun showInfoDialog() {
+  val content=LinearLayout(this).apply {
+   orientation=LinearLayout.VERTICAL
+   setPadding(dp(18),dp(12),dp(18),dp(12))
+   setBackgroundColor(0xFF202432.toInt())
+  }
+  fun infoLine(label:String,value:String) {
+   content.addView(TextView(this).apply {
+    text=label
+    textSize=12f
+    setTextColor(0xFFBBBBBB.toInt())
+    setPadding(0,dp(6),0,0)
+   })
+   content.addView(TextView(this).apply {
+    text=value
+    textSize=16f
+    setTextColor(Color.WHITE)
+   })
+  }
+  infoLine("App","Givvy Goblin")
+  infoLine("Version",BuildConfig.VERSION_NAME)
+  infoLine("Build",BuildConfig.VERSION_CODE.toString())
+  content.addView(TextView(this).apply {
+   text="Taking over the world, one givvy at a time"
+   textSize=12f
+   setTextColor(0xFFBBBBBB.toInt())
+   setPadding(0,dp(14),0,0)
+  })
+  val dialog=AlertDialog.Builder(this)
+   .setTitle("About Givvy Goblin")
+   .setView(content)
+   .setPositiveButton("Done",null)
+   .create()
+  dialog.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
  private fun showIgnoreConfirmation(name:String) {
@@ -439,15 +806,77 @@ class OverlayService : Service() {
  }
  private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false; bubble?.let { b -> val appIcon=packageManager.getApplicationIcon(packageName); appIcon.setBounds(0,0,dp(30),dp(30)); b.text=""; b.setCompoundDrawables(appIcon,null,null,null); b.contentDescription="Open Givvy Goblin"; b.visibility=View.VISIBLE } }
  private fun refresh(){
+  // Derive remaining time from a monotonic deadline so the display stays
+  // accurate through minimization, UI pauses, and delayed ticker callbacks.
+  val now=SystemClock.elapsedRealtime()
+  active.forEach { it.millis=(it.deadlineElapsedRealtime-now).coerceAtLeast(0L) }
   val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return
   rows.removeAllViews()
+  // A timer competes when any other active timer is within the saved threshold.
+  // Recomputed on every refresh so removals and countdown ticks update immediately.
+  val competingThresholdMs=settings.getInt("competing_timer_threshold_seconds",30).coerceIn(10,50)*1000L
+  val alertThresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
+  val competingColor=when(settings.getInt("competing_timer_color",0).coerceIn(0,2)) {
+   1 -> 0xFFB388FF.toInt()
+   2 -> 0xFF00C853.toInt()
+   else -> 0xFFFFFF00.toInt()
+  }
+  val suggestionColor=when(settings.getInt("smart_conflict_suggestion_color",0).coerceIn(0,2)) {
+   1 -> 0xFFFF9800.toInt()
+   2 -> 0xFF40C4FF.toInt()
+   else -> 0xFFFF5252.toInt()
+  }
+  // Build conflict blocks as connected components: timers belong to the same
+  // block when they are linked by one or more within-threshold conflicts.
+  // This allows a 3-timer chain (A conflicts with B, B with C) to qualify,
+  // while three separate pairs remain three blocks of only two.
+  val unvisited=active.toMutableSet()
+  val qualifyingBlocks=mutableListOf<List<Entry>>()
+  while(unvisited.isNotEmpty()) {
+   val seed=unvisited.first()
+   unvisited.remove(seed)
+   val component=mutableListOf<Entry>()
+   val queue=ArrayDeque<Entry>()
+   queue.add(seed)
+   while(queue.isNotEmpty()) {
+    val current=queue.removeFirst()
+    component.add(current)
+    val neighbors=unvisited.filter { other ->
+     kotlin.math.abs(current.millis-other.millis)<=competingThresholdMs
+    }
+    neighbors.forEach { neighbor ->
+     unvisited.remove(neighbor)
+     queue.add(neighbor)
+    }
+   }
+   if(component.size>=3) qualifyingBlocks.add(component)
+  }
+  // Keep the same greedy removal-selection behavior as the original resolver:
+  // retain the soonest non-conflicting timers and suggest the rest for removal.
+  // Apply it independently inside each qualifying block only.
+  val suggestedRemovals=mutableSetOf<Entry>()
+  if(settings.getBoolean("smart_conflict_resolution_enabled",true)) {
+   qualifyingBlocks.forEach { block ->
+    val keptForResolution=mutableListOf<Entry>()
+    block.sortedWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() }).forEach { candidate ->
+     if(keptForResolution.none { kept ->
+       kotlin.math.abs(candidate.millis-kept.millis)<=competingThresholdMs
+      }) {
+      keptForResolution.add(candidate)
+     } else {
+      suggestedRemovals.add(candidate)
+     }
+    }
+   }
+  }
   // Soonest giveaway first; each channel gets its own fixed row.
   active.sortedBy { it.millis }.forEach { entry ->
    val line=LinearLayout(this).apply {
     orientation=LinearLayout.HORIZONTAL
     gravity=Gravity.CENTER_VERTICAL
     val verticalPadding = if(overlayTextSize <= 10f) 0 else 2
-    setPadding(dp(4),dp(verticalPadding),dp(4),dp(verticalPadding))
+    // Use the full row width: move thumbnail and name 4dp closer to the left edge.
+    setPadding(0,dp(verticalPadding),0,dp(verticalPadding))
    }
    entry.thumbnail?.let { image ->
     line.addView(ImageView(this).apply {
@@ -476,18 +905,32 @@ class OverlayService : Service() {
    line.addView(TextView(this).apply {
     text=fmt(entry.millis)
     textSize=overlayTextSize+1f
-    setTextColor(Color.WHITE)
-    gravity=Gravity.END
-   })
+    val hasCompetitor=active.any { other -> other !== entry && kotlin.math.abs(entry.millis-other.millis)<=competingThresholdMs }
+    val suggestedForRemoval=suggestedRemovals.any { it===entry }
+    val atOrBelowAlertThreshold=settings.getBoolean("colored_threshold_enabled",true) && entry.millis<=alertThresholdMs
+    setTextColor(when {
+     atOrBelowAlertThreshold -> 0xFF00C853.toInt()
+     suggestedForRemoval -> suggestionColor
+     hasCompetitor -> competingColor
+     else -> Color.WHITE
+    })
+    val isHighlighted=atOrBelowAlertThreshold || suggestedForRemoval || hasCompetitor
+    setTypeface(null,if(isHighlighted)android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+    gravity=Gravity.END or Gravity.CENTER_VERTICAL
+   },LinearLayout.LayoutParams(dp(54),WindowManager.LayoutParams.WRAP_CONTENT))
    line.addView(TextView(this).apply {
     text="×"
     textSize=20f
     setTextColor(Color.WHITE)
     gravity=Gravity.CENTER
-    setPadding(dp(10),0,dp(4),0)
     contentDescription="Remove ${entry.name}"
-    setOnClickListener { active.remove(entry); refresh() }
-   })
+    setOnClickListener {
+     val key=normalizedName(entry.name)
+     if(key.isNotBlank())removedStreamCooldowns[key]=SystemClock.elapsedRealtime()+removedStreamCooldownMs
+     active.remove(entry)
+     refresh()
+    }
+   },LinearLayout.LayoutParams(dp(32),dp(34)))
    rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
  }
@@ -514,8 +957,6 @@ class OverlayService : Service() {
    openAccessibilitySettings()
    return
   }
-  // Send the recognized stream name to the accessibility controller. It
-  // navigates TikTok's own Inbox LIVE list; no profile URL or browser is used.
   val request=Intent(TikTokNavigationService.ACTION_NAVIGATE)
    .setPackage(packageName)
    .putExtra(TikTokNavigationService.EXTRA_NAME,channel)
@@ -526,11 +967,13 @@ class OverlayService : Service() {
   override fun onTick(m:Long){
    // This ticker owns the visible overlay countdown. Alert checks run here,
    // so they continue even when the panel is collapsed/minimized.
+   val now=SystemClock.elapsedRealtime()
    active.forEach { entry ->
     val previousMillis=entry.millis
-    val nextMillis=(previousMillis-1000L).coerceAtLeast(0L)
+    val nextMillis=(entry.deadlineElapsedRealtime-now).coerceAtLeast(0L)
     entry.millis=nextMillis
     maybeFireAlert(entry,previousMillis,nextMillis,false)
+    maybeFireCriticalAlert(entry,previousMillis,nextMillis,false)
    }
    // Remove completed channels immediately; no expired rows are retained.
    active.removeAll{it.millis<=0}
@@ -538,6 +981,6 @@ class OverlayService : Service() {
   }
   override fun onFinish(){}
  }.start()}
- override fun onDestroy(){ticker?.cancel();try{unregisterReceiver(timerReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
