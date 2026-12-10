@@ -843,8 +843,7 @@ class TikTokNavigationService : AccessibilityService() {
             if (monitorAutoOpenPending && monitorTimerTapAttempted &&
                 !monitorSendCommentConfirmed &&
                 monitorSendCommentCheckAfterElapsedRealtime > 0L) {
-                pendingHudExpiryClosures[key] = closeRunnable
-                handler.postDelayed(closeRunnable, 1000L)
+                handler.postDelayed({ scheduleGiveawayWindowClose(channel) }, 1000L)
                 return@Runnable
             }
 
