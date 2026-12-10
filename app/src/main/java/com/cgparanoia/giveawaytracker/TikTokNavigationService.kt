@@ -358,7 +358,7 @@ class TikTokNavigationService : AccessibilityService() {
     private fun onFetchTransferDetected(name: String, pinkBagDetected: Boolean) {
         // Screen-capture timer broadcasts can continue briefly after Fetch stops.
         // Ignore late events so they cannot restart navigation or spam notices.
-        if (!fetchRunning) return
+        if (!fetchRunning || isMonitorSendCommentCheckActive()) return
         if (hudAlreadyContains(name)) {
             toast("$name is already in the HUD. Skipping the giveaway scan and moving on…")
             advanceFetchToNextLive()
@@ -376,7 +376,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun onFetchStreamAdded(name: String, alreadyPresent: Boolean) {
-        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || isMonitorSendCommentCheckActive()) return
         val key = normalize(name)
         if (key.isBlank()) return
         val isNew = fetchedStreamNames.add(key)
@@ -579,6 +579,14 @@ class TikTokNavigationService : AccessibilityService() {
     // the HUD receipt workflow run. A confident existing-HUD match takes
     // navigation control immediately; advanceFetchToNextLive is the single
     // guarded transition, so a timer/receipt callback cannot cause a second swipe.
+    // While Monitor is verifying the giveaway panel and its Send comment button,
+    // Fetch must not let duplicate-HUD detection take control of navigation.
+    // This gate ends when Send comment is confirmed or Monitor takes the no-button path.
+    private fun isMonitorSendCommentCheckActive(): Boolean =
+        monitorAutoOpenPending &&
+            (monitorTimerTapInProgress || monitorTimerTapAttempted) &&
+            !monitorSendCommentConfirmed
+
     private fun startFetchHudDuplicateWatch() {
         cancelFetchHudDuplicateWatch()
         fetchHudDuplicateCandidateKey = ""
@@ -588,6 +596,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun confirmFetchDuplicate(key: String, displayName: String) {
+        if (isMonitorSendCommentCheckActive()) return
         if (key == fetchHudDuplicateCandidateKey) fetchHudDuplicateCandidateCount++
         else {
             fetchHudDuplicateCandidateKey = key
@@ -620,7 +629,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun onFetchDuplicateCandidate(name: String, thumbnailBytes: ByteArray?) {
-        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || name.isBlank() || thumbnailBytes == null) return
+        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || isMonitorSendCommentCheckActive() || name.isBlank() || thumbnailBytes == null) return
         val currentName = normalize(name)
         if (currentName.length < 4) return
         val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
@@ -649,6 +658,10 @@ class TikTokNavigationService : AccessibilityService() {
             if (!fetchHudDuplicateWatchActive) return
             if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) {
                 cancelFetchHudDuplicateWatch()
+                return
+            }
+            if (isMonitorSendCommentCheckActive()) {
+                handler.postDelayed(this, 250L)
                 return
             }
             val duplicateName = findVisibleHudDuplicate()
@@ -2209,8 +2222,9 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun continueFetchWhenSendCommentIsMissing() {
-        if (!monitorAutoOpenPending || fetchRunning) return
-        android.util.Log.i("GivvyMonitor", "Send comment button not visible after panel settle; continuing directly to Fetch")
+        if (!monitorAutoOpenPending) return
+        val fetchWasAlreadyRunning = fetchRunning
+        android.util.Log.i("GivvyMonitor", "Send comment button not visible after panel settle; continuing Fetch")
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
         monitorAutoOpenPending = false
@@ -2223,11 +2237,13 @@ class TikTokNavigationService : AccessibilityService() {
         monitorSendCommentAttempted = false
         monitorSendCommentInProgress = false
         monitorSendCommentConfirmed = false
-        step = Step.IDLE
+        if (!fetchWasAlreadyRunning) step = Step.IDLE
         toast("Send comment button wasn't found. Continuing to Fetch…")
-        handler.postDelayed({
-            if (!fetchRunning && step == Step.IDLE) beginFetch()
-        }, 250L)
+        if (!fetchWasAlreadyRunning) {
+            handler.postDelayed({
+                if (!fetchRunning && step == Step.IDLE) beginFetch()
+            }, 250L)
+        }
     }
 
     private fun confirmMonitorGiveawayWindow(root: AccessibilityNodeInfo) {
