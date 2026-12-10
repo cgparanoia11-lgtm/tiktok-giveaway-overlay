@@ -509,7 +509,7 @@ class OverlayService : Service() {
      return@setOnClickListener
     }
     monitorEnabledUi=!monitorEnabledUi
-    settings.edit().putBoolean("monitor_enabled",monitorEnabledUi).apply()
+    this@OverlayService.settings.edit().putBoolean("monitor_enabled",monitorEnabledUi).apply()
     applyMonitorButtonAppearance()
     GoblinNotice.show(this@OverlayService, if(monitorEnabledUi)"Monitor enabled — watching for main alarms." else "Monitor disabled.", Toast.LENGTH_SHORT)
    }
