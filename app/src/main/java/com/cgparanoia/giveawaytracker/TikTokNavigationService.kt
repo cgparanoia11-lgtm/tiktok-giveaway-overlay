@@ -28,6 +28,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorDeadlineElapsedRealtime = 0L
     private var monitorLastTimerTapAt = 0L
     private var monitorTimerTapAttempted = false
+    private var monitorTimerTapCompletedAt = 0L
     // One submission attempt per Monitor-selected giveaway window.
     private var monitorSendCommentAttempted = false
     // One-shot diagnostics for the current Monitor run.
@@ -53,6 +54,14 @@ class TikTokNavigationService : AccessibilityService() {
                 root.packageName?.toString() == TIKTOK_PACKAGE &&
                 isMonitorCommentWindowVisible(root)) {
                 confirmMonitorGiveawayWindow(root)
+                return
+            }
+            // Give TikTok a short opportunity to expose the Send comment control
+            // after the giveaway target opens. If it never appears, skip the
+            // optional comment action and return to normal HUD monitoring.
+            if (monitorTimerTapAttempted && monitorTimerTapCompletedAt > 0L &&
+                now - monitorTimerTapCompletedAt >= 2500L) {
+                finishMonitorAttempt("Giveaway target opened, but no Send comment button appeared. Skipping comment and continuing HUD monitoring.")
                 return
             }
             handler.postDelayed(this, 180L)
@@ -128,6 +137,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorDeadlineElapsedRealtime = intent.getLongExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L)
             monitorLastTimerTapAt = 0L
             monitorTimerTapAttempted = false
+            monitorTimerTapCompletedAt = 0L
             monitorSendCommentAttempted = false
             monitorCountdownDiagnosticShown = false
             monitorTapDiagnosticShown = false
@@ -769,6 +779,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorDeadlineElapsedRealtime = deadlineElapsedRealtime
         monitorLastTimerTapAt = 0L
         monitorTimerTapAttempted = false
+        monitorTimerTapCompletedAt = 0L
         monitorSendCommentAttempted = false
         monitorCountdownDiagnosticShown = false
         monitorTapDiagnosticShown = false
@@ -2075,7 +2086,8 @@ class TikTokNavigationService : AccessibilityService() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
                 monitorTimerTapAttempted = true
-                android.util.Log.i("GivvyMonitor", "tap dispatched; waiting for Send comment panel")
+                monitorTimerTapCompletedAt = android.os.SystemClock.elapsedRealtime()
+                android.util.Log.i("GivvyMonitor", "tap dispatched; checking for optional Send comment control")
                 toast("Monitor tap completed. Checking for the giveaway window…")
                 handler.removeCallbacks(monitorVerifyRunnable)
                 handler.post(monitorVerifyRunnable)
@@ -2165,6 +2177,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
         monitorTimerTapAttempted = false
+        monitorTimerTapCompletedAt = 0L
         step = Step.IDLE
         toast(message)
     }
