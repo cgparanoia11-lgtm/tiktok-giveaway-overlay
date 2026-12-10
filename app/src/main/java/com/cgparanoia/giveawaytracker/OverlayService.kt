@@ -409,7 +409,8 @@ class OverlayService : Service() {
    manualAddHandler.postDelayed(manualAddTimeout,3500L)
    sendBroadcast(Intent(ScreenCaptureService.ACTION_MANUAL_ADD_REQUEST).setPackage(packageName))
   } }
-  val fetch=TextView(this).apply {
+  // Keep the Fetch pill visually compact, but give it a full-size 48dp touch target.
+  val fetchVisual=TextView(this).apply {
    text="Fetch"; textSize=6.5f; gravity=Gravity.CENTER
    typeface=android.graphics.Typeface.create("sans-serif-black",android.graphics.Typeface.BOLD)
    setTextColor(0xFF17300B.toInt()); setPadding(dp(6),dp(3),dp(6),dp(3))
@@ -417,21 +418,32 @@ class OverlayService : Service() {
     intArrayOf(0xFFD5FF85.toInt(),0xFF8FF52D.toInt(),0xFF4DAD16.toInt())).apply {
     cornerRadius=dp(5).toFloat(); setStroke(dp(1),0xFFCCFF8A.toInt())
    }
-   elevation=dp(1).toFloat(); contentDescription="Start Fetch automation"
+   isClickable=false
+   isFocusable=false
+  }
+  val fetch=FrameLayout(this).apply {
+   contentDescription="Start Fetch automation"
+   minimumWidth=dp(48)
+   minimumHeight=dp(48)
+   isClickable=true
+   isFocusable=true
+   addView(fetchVisual,FrameLayout.LayoutParams(
+    WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,Gravity.CENTER))
    setOnClickListener {
     if(!TikTokNavigationService.isConnected) {
      Toast.makeText(this@OverlayService,"Enable Givvy Goblin's TikTok navigation Accessibility service to use Fetch.",Toast.LENGTH_LONG).show()
      return@setOnClickListener
     }
+    Toast.makeText(this@OverlayService,"Fetch requested…",Toast.LENGTH_SHORT).show()
     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName))
    }
   }
   val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
-  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(addCurrent); toolbar.addView(fetch); val dragHandle=View(this).apply { contentDescription="Drag toolbar to move overlay" }; toolbar.addView(dragHandle,LinearLayout.LayoutParams(0,1,1f)); toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
+  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; val dragHandleLeft=View(this).apply { contentDescription="Drag left blank toolbar space to move overlay"; minimumHeight=dp(48) }; val dragHandleRight=View(this).apply { contentDescription="Drag right blank toolbar space to move overlay"; minimumHeight=dp(48) }; toolbar.addView(addCurrent); toolbar.addView(dragHandleLeft,LinearLayout.LayoutParams(0,dp(48),1f)); toolbar.addView(fetch,LinearLayout.LayoutParams(dp(48),dp(48))); toolbar.addView(dragHandleRight,LinearLayout.LayoutParams(0,dp(48),1f)); toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-  panel=box; wm.addView(box,params); bubble?.visibility=View.GONE; attachDrag(dragHandle,params); refresh()
+  panel=box; wm.addView(box,params); bubble?.visibility=View.GONE; attachDrag(dragHandleLeft,params); attachDrag(dragHandleRight,params); refresh()
  }
  private fun showSettings(){
   val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(8)); setBackgroundColor(0xFF0B0911.toInt()) }
