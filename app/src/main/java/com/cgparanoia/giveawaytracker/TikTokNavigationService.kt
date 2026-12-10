@@ -170,7 +170,23 @@ class TikTokNavigationService : AccessibilityService() {
         val timeout = Runnable {
             fetchTimerTimeout = null
             if (fetchRunning && step == Step.FETCH_WAIT_TIMER) {
-                toast("No giveaway timer found within 7 seconds. Skipping this LIVE…")
+                toast("No giveaway timer found within 7 seconds. Swiping to the next channel…")
+                advanceFetchToNextLive()
+            }
+        }
+        fetchTimerTimeout = timeout
+        handler.postDelayed(timeout, 7_000L)
+    }
+
+    // A channel gets up to 7 seconds to open as a LIVE. If it does not,
+    // Fetch still advances with the same upward swipe instead of stopping.
+    private fun startFetchLiveOpenTimeout() {
+        cancelFetchTimerTimeout()
+        val timeout = Runnable {
+            fetchTimerTimeout = null
+            if (fetchRunning && (step == Step.FETCH_VERIFY_LIVE ||
+                    step == Step.FETCH_SETTLING_NEXT_LIVE)) {
+                toast("No LIVE opened within 7 seconds. Swiping to the next channel…")
                 advanceFetchToNextLive()
             }
         }
@@ -197,7 +213,9 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun advanceFetchToNextLive() {
-        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        if (!fetchRunning || step !in setOf(
+                Step.FETCH_WAIT_TIMER, Step.FETCH_VERIFY_LIVE, Step.FETCH_SETTLING_NEXT_LIVE
+            )) return
         cancelFetchTimerTimeout()
         if (!isTikTokForeground()) {
             stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
@@ -247,6 +265,7 @@ class TikTokNavigationService : AccessibilityService() {
                 // Keep OCR broadcasts gated while TikTok transitions to the next
                 // LIVE. Only begin the 7-second scan after the new LIVE view is ready.
                 step = Step.FETCH_SETTLING_NEXT_LIVE
+                startFetchLiveOpenTimeout()
                 handler.postDelayed({ verifyNextFetchLive() }, 1400L)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
@@ -276,13 +295,14 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
+            cancelFetchTimerTimeout()
             step = Step.FETCH_WAIT_TIMER
             toast("Next LIVE is ready. Scanning for a giveaway timer (7 seconds)…")
             startFetchTimerTimeout()
-        } else if (attempt < 25) {
-            handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 400L)
         } else {
-            stopFetch("The swipe completed, but the next LIVE could not be verified. Fetch stopped; your HUD entries are preserved.")
+            // Keep checking during the 7-second LIVE-open window. Its timeout
+            // owns the fallback and will trigger the upward swipe automatically.
+            handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 400L)
         }
     }
 
@@ -293,13 +313,14 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
+            cancelFetchTimerTimeout()
             step = Step.FETCH_WAIT_TIMER
             toast("LIVE opened. Scanning for a giveaway timer (7 seconds)…")
             startFetchTimerTimeout()
-        } else if (attempt < 18) {
-            handler.postDelayed({ verifyFetchLiveOpened(attempt + 1) }, 450L)
         } else {
-            stopFetch("The first Inbox item did not open a verified LIVE. Fetch stopped safely.")
+            // A non-LIVE Inbox item is not a fatal error. The 7-second
+            // live-open timeout will advance to the next channel by swiping.
+            handler.postDelayed({ verifyFetchLiveOpened(attempt + 1) }, 400L)
         }
     }
 
@@ -360,6 +381,7 @@ class TikTokNavigationService : AccessibilityService() {
         step = Step.FETCH_VERIFY_LIVE
         val accepted = dispatchGesture(tap, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
+                startFetchLiveOpenTimeout()
                 handler.postDelayed({ verifyFetchLiveOpened() }, 1500L)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
