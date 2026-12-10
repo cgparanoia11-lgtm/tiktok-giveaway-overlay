@@ -1222,6 +1222,10 @@ class OverlayService : Service() {
  }
  private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false; bubble?.let { b -> val appIcon=packageManager.getApplicationIcon(packageName); appIcon.setBounds(0,0,dp(30),dp(30)); b.text=""; b.setCompoundDrawables(appIcon,null,null,null); b.contentDescription="Open Givvy Goblin"; b.visibility=View.VISIBLE } }
  private fun refresh(){
+  // Keep a normalized snapshot available to Fetch so it can skip channels
+  // already represented in the HUD before waiting for a new overlay receipt.
+  settings.edit().putStringSet("active_hud_names",
+   active.map { normalizedName(it.name) }.filter { it.isNotBlank() }.toSet()).apply()
   // Derive remaining time from a monotonic deadline so the display stays
   // accurate through minimization, UI pauses, and delayed ticker callbacks.
   val now=SystemClock.elapsedRealtime()
