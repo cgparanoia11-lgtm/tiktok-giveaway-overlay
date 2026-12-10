@@ -1993,6 +1993,7 @@ class TikTokNavigationService : AccessibilityService() {
         coldLaunchHandoffStarted = false
         fetchRunning = false
         publishFetchState(false)
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit().putBoolean("tiktok_live_active", false).apply()
         step = Step.IDLE
     }
 
@@ -2001,6 +2002,7 @@ class TikTokNavigationService : AccessibilityService() {
         isConnected = false
         fetchRunning = false
         publishFetchState(false)
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit().putBoolean("tiktok_live_active", false).apply()
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(fetchControlReceiver) } catch (_: Exception) {}
