@@ -1,4 +1,5 @@
 name: Build Android APK
+# Build 370: add an early HUD-name duplicate check before giveaway verification.
 # Build 366: pink giveaway bag detection with up to five seconds for HUD receipt.
 # V2 Goblin uses a persistent signing key so builds install as in-place updates.
 on:
