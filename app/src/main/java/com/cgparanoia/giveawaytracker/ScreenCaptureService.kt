@@ -104,15 +104,19 @@ class ScreenCaptureService : Service() {
                 .addOnSuccessListener { result ->
                     val now=SystemClock.elapsedRealtime()
                     val detectedSeconds=findGiveawayTime(result,width,height)
-                    val candidate=findStreamerName(result,width,height)
-                    val name=stabilizeStreamerName(candidate)
+                    val streamTarget=streamTargetRect(width,height)
+                    val candidate=findStreamerName(result,width,height,streamTarget)
+                    val name=if(streamTarget!=null && candidate.isBlank()) {
+                        resetStreamerNameStabilizer()
+                        ""
+                    } else stabilizeStreamerName(candidate)
                     val thumbnailKey = normalizeChannelName(name)
                     val thumbnailAlreadyCached = thumbnailKey.isNotBlank() &&
                         getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
                             .contains("thumbnail_v4_$thumbnailKey")
                     val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank() &&
                         thumbnailKey != lastThumbnailName && !thumbnailAlreadyCached)
-                        createStreamerThumbnail(bitmap, result, candidate, width, height) else null
+                        createStreamerThumbnail(bitmap, result, candidate, width, height, streamTarget) else null
                     val candidateKey=normalizeChannelName(candidate)
                     val stableKey=normalizeChannelName(name)
 
@@ -320,7 +324,35 @@ class ScreenCaptureService : Service() {
         return candidates.minWithOrNull(compareBy<Triple<Int,Int,Int>> { it.first }.thenBy { it.second })?.third
     }
 
-    private fun findStreamerName(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):String {
+    private fun streamTargetRect(width:Int,height:Int):android.graphics.Rect? {
+        val prefs=getSharedPreferences("overlay_settings",Context.MODE_PRIVATE)
+        if(!prefs.getBoolean("stream_target_saved",false))return null
+        val left=prefs.getInt("stream_target_left",0)/10000f
+        val top=prefs.getInt("stream_target_top",0)/10000f
+        val right=prefs.getInt("stream_target_right",10000)/10000f
+        val bottom=prefs.getInt("stream_target_bottom",10000)/10000f
+        val rect=android.graphics.Rect(
+            (left*width).toInt().coerceIn(0,width),
+            (top*height).toInt().coerceIn(0,height),
+            (right*width).toInt().coerceIn(0,width),
+            (bottom*height).toInt().coerceIn(0,height)
+        )
+        return rect.takeIf { it.width()>0 && it.height()>0 }
+    }
+
+    private fun resetStreamerNameStabilizer() {
+        recentNames.clear()
+        stableName=""
+        pendingNameKey=""
+        pendingNameCount=0
+    }
+
+    private fun findStreamerName(
+        result:com.google.mlkit.vision.text.Text,
+        width:Int,
+        height:Int,
+        target:android.graphics.Rect?=null
+    ):String {
         val excluded=setOf(
             "LIVE","FOLLOWING","FOR YOU","TIKTOK","SHARE","GIFT",
             "COMMENTS","SUBSCRIBE","FOLLOW","VIEWER","VIEWERS","TOP","RANK",
@@ -334,7 +366,8 @@ class ScreenCaptureService : Service() {
         val candidates=result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val b=line.boundingBox ?: return@mapNotNull null
-                if(b.top>height*0.23f || b.left>width*0.55f) return@mapNotNull null
+                if(target!=null && !target.contains(b.centerX(),b.centerY())) return@mapNotNull null
+                if(target==null && (b.top>height*0.23f || b.left>width*0.55f)) return@mapNotNull null
                 if(b.width()>width*0.55f || b.height()>height*0.10f) return@mapNotNull null
 
                 val raw=line.text.trim().replace(Regex("""\s+""")," ")
@@ -363,7 +396,8 @@ class ScreenCaptureService : Service() {
         result: com.google.mlkit.vision.text.Text,
         candidate: String,
         width: Int,
-        height: Int
+        height: Int,
+        target: android.graphics.Rect? = null
     ): ByteArray? {
       return try {
         val wanted = normalizeChannelName(candidate)
@@ -390,6 +424,8 @@ class ScreenCaptureService : Service() {
         val avatarCenterY = bounds.centerY() + lineHeight * 0.45f
         val top = (avatarCenterY - side / 2f).toInt() + offset
         if (left < 0 || top < 0 || left + side > screen.width || top + side > screen.height) return null
+        if (target != null && (left < target.left || top < target.top ||
+            left + side > target.right || top + side > target.bottom)) return null
         val crop = Bitmap.createBitmap(screen, left, top, side, side)
         val output = java.io.ByteArrayOutputStream()
         crop.compress(Bitmap.CompressFormat.JPEG, 78, output)
