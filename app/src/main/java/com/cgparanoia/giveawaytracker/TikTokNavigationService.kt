@@ -1639,7 +1639,6 @@ class TikTokNavigationService : AccessibilityService() {
         const val ACTION_FETCH_STATE_CHANGED = "com.cgparanoia.giveawaytracker.FETCH_STATE_CHANGED"
         const val EXTRA_FETCH_RUNNING = "fetch_running"
         const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
-        const val ACTION_FETCH_STOP_THRESHOLD_ALARM = "com.cgparanoia.giveawaytracker.FETCH_STOP_THRESHOLD_ALARM"
         const val EXTRA_FETCH_STREAM_NAME = "fetch_stream_name"
         const val ACTION_CAPTURE_IDENTITY = "com.cgparanoia.giveawaytracker.CAPTURE_STREAM_IDENTITY"
         const val EXTRA_NAME = "stream_name"
