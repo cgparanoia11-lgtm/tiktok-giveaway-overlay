@@ -134,7 +134,6 @@ class TikTokNavigationService : AccessibilityService() {
             monitorTimerTapAttempted = false
             monitorGiveawayTapLocked = false
             monitorSendCommentAttempted = false
-        monitorSendCommentInProgress = false
             monitorSendCommentInProgress = false
             monitorCountdownDiagnosticShown = false
             monitorTapDiagnosticShown = false
@@ -778,6 +777,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorTimerTapAttempted = false
         monitorGiveawayTapLocked = false
         monitorSendCommentAttempted = false
+        monitorSendCommentInProgress = false
         monitorCountdownDiagnosticShown = false
         monitorTapDiagnosticShown = false
         handler.removeCallbacks(monitorVerifyRunnable)
