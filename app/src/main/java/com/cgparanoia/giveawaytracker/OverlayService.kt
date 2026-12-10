@@ -430,10 +430,12 @@ class OverlayService : Service() {
   applyFetchButtonAppearance()
   val fetch=FrameLayout(this).apply {
    contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
-   minimumWidth=dp(48)
-   minimumHeight=dp(48)
+   minimumWidth=dp(53)
+   minimumHeight=dp(53)
    isClickable=true
    isFocusable=true
+   fetchVisual.scaleX=1.1f
+   fetchVisual.scaleY=1.1f
    addView(fetchVisual,FrameLayout.LayoutParams(
     WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,Gravity.CENTER))
    // Keep the entire 48dp Fetch surface clickable and visibly press the artwork
