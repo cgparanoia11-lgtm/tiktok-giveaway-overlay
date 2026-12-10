@@ -290,16 +290,21 @@ class OverlayService : Service() {
   // that is actually allowed to play, and lasts threshold + five seconds.
   if(!canFireMainAlertNow())return
 
-  // Monitor follows accepted main alarms only; critical alarms never reach this path.
-  if(settings.getBoolean("monitor_enabled",false)) openStreamInTikTok(
+  // If Fetch is active and configured to stop at this threshold, let its
+  // threshold handoff start Monitor itself. Avoid launching two navigation
+  // sequences for the same accepted main alarm.
+  val fetchThresholdHandoff=settings.getBoolean("fetch_threshold_enabled",false) &&
+   settings.getBoolean("fetch_running",fetchRunningUi)
+  // Outside an active Fetch handoff, Monitor follows accepted main alarms.
+  if(settings.getBoolean("monitor_enabled",false) && !fetchThresholdHandoff) openStreamInTikTok(
    entry.name,monitorAutoOpen=true,monitorDeadlineElapsedRealtime=entry.deadlineElapsedRealtime
   )
-  // Only interrupt an active Fetch when the main threshold alert actually fires.
-  if(settings.getBoolean("fetch_threshold_enabled",false) &&
-     settings.getBoolean("fetch_running",fetchRunningUi)) {
+  // Fetch stops and transfers this exact HUD target to Monitor.
+  if(fetchThresholdHandoff) {
    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_THRESHOLD_ALERT)
     .setPackage(packageName)
-    .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_STREAM_NAME,entry.name))
+    .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_STREAM_NAME,entry.name)
+    .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_DEADLINE,entry.deadlineElapsedRealtime))
   }
   if(soundEnabled) playMainAlertSound()
   if(vibrationEnabled) vibrateMainAlert()

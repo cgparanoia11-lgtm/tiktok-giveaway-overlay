@@ -28,6 +28,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorDeadlineElapsedRealtime = 0L
     private var monitorLastTimerTapAt = 0L
     private var monitorTimerTapAttempted = false
+    // One submission attempt per Monitor-selected giveaway window.
+    private var monitorSendCommentAttempted = false
     private val pendingHudExpiryClosures = mutableMapOf<String, Runnable>()
     private val monitorVerifyRunnable = object : Runnable {
         override fun run() {
@@ -41,7 +43,7 @@ class TikTokNavigationService : AccessibilityService() {
             if (monitorTimerTapAttempted && root != null &&
                 root.packageName?.toString() == TIKTOK_PACKAGE &&
                 isMonitorCommentWindowVisible(root)) {
-                finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
+                confirmMonitorGiveawayWindow(root)
                 return
             }
             handler.postDelayed(this, 180L)
@@ -117,6 +119,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorDeadlineElapsedRealtime = intent.getLongExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L)
             monitorLastTimerTapAt = 0L
             monitorTimerTapAttempted = false
+            monitorSendCommentAttempted = false
             handler.removeCallbacks(monitorVerifyRunnable)
             toast("Goblin navigation received: $name")
             beginNavigation(name)
@@ -151,7 +154,8 @@ class TikTokNavigationService : AccessibilityService() {
                     stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
                 ACTION_FETCH_THRESHOLD_ALERT -> onFetchThresholdAlert(
-                    intent.getStringExtra(EXTRA_FETCH_THRESHOLD_STREAM_NAME).orEmpty()
+                    intent.getStringExtra(EXTRA_FETCH_THRESHOLD_STREAM_NAME).orEmpty(),
+                    intent.getLongExtra(EXTRA_FETCH_THRESHOLD_DEADLINE, 0L)
                 )
                 ACTION_HUD_TIMER_EXPIRED -> scheduleGiveawayWindowClose(
                     intent.getStringExtra(EXTRA_HUD_EXPIRED_STREAM_NAME).orEmpty()
@@ -738,25 +742,35 @@ class TikTokNavigationService : AccessibilityService() {
         else toast("Opening the LIVE stream just left of carousel center: ${first.second}")
     }
 
-    private fun onFetchThresholdAlert(name: String) {
+    private fun onFetchThresholdAlert(name: String, deadlineElapsedRealtime: Long) {
         if (!fetchRunning) return
         val channel = name.trim().removePrefix("@").trim()
         if (channel.isBlank()) return
 
-        // If the visible LIVE room already matches the alerting HUD entry, stop
-        // Fetch without backing out or starting another navigation sequence.
+        // Stop Fetch first, then hand its exact threshold-triggering HUD entry
+        // directly into Monitor's normal LIVE-verification/giveaway-entry flow.
         val alreadyOnTarget = isCurrentTikTokLive(channel)
-        stopFetch("Fetch stopped by threshold alert for $channel.", returnToInbox = false)
+        stopFetch("Fetch stopped by threshold alert for $channel. Monitor taking over…", returnToInbox = false)
+
+        monitorAutoOpenPending = true
+        monitorTimerTapInProgress = false
+        monitorDeadlineElapsedRealtime = deadlineElapsedRealtime
+        monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
+        monitorSendCommentAttempted = false
+        handler.removeCallbacks(monitorVerifyRunnable)
+
         if (alreadyOnTarget) {
-            toast("Already on $channel's LIVE. Fetch ended; no navigation needed.")
+            onMonitorNavigationLiveConfirmed("Fetch ended on the target LIVE. Monitor is taking over…")
             return
         }
 
-        // Let the stop state publish before handing the target to the existing
-        // thumbnail/carousel navigation flow. beginNavigation handles leaving
-        // the current LIVE when necessary.
+        // Allow the Fetch stopped state to publish before Monitor starts its
+        // existing target-channel navigation sequence.
         handler.postDelayed({
-            if (!fetchRunning && step == Step.IDLE) beginNavigation(channel)
+            if (!fetchRunning && monitorAutoOpenPending && step == Step.IDLE) {
+                beginNavigation(channel)
+            }
         }, 250L)
     }
 
@@ -1975,7 +1989,7 @@ class TikTokNavigationService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != TIKTOK_PACKAGE) return
         if (monitorTimerTapAttempted && isMonitorCommentWindowVisible(root)) {
-            finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
+            confirmMonitorGiveawayWindow(root)
             return
         }
         val left = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_LEFT, -1)
@@ -2025,6 +2039,56 @@ class TikTokNavigationService : AccessibilityService() {
             }
         }, handler)
         if (!accepted) monitorTimerTapInProgress = false
+    }
+
+    private fun confirmMonitorGiveawayWindow(root: AccessibilityNodeInfo) {
+        if (!monitorAutoOpenPending) return
+        if (clickMonitorSendCommentOnce(root)) {
+            finishMonitorAttempt("Giveaway window confirmed. Send comment tapped once; waiting for the HUD timer to expire.")
+        } else {
+            finishMonitorAttempt("Giveaway window confirmed, but Android could not activate Send comment. No repeat tap was attempted.")
+        }
+    }
+
+    private fun clickMonitorSendCommentOnce(root: AccessibilityNodeInfo): Boolean {
+        if (monitorSendCommentAttempted) return false
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return false
+
+        val button = findNodes(root) { node ->
+            if (!node.isVisibleToUser) return@findNodes false
+            val labels = listOfNotNull(
+                node.text?.toString(),
+                node.contentDescription?.toString(),
+                node.hintText?.toString()
+            )
+            if (labels.none { normalize(it).contains("sendcomment") }) return@findNodes false
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() >= screen.top + (screen.height() * 0.45f).toInt()
+        }.firstOrNull() ?: return false
+
+        // Mark before invoking Accessibility so a second event cannot submit twice.
+        monitorSendCommentAttempted = true
+        var current: AccessibilityNodeInfo? = button
+        repeat(7) {
+            val candidate = current ?: return@repeat
+            val bounds = Rect()
+            candidate.getBoundsInScreen(bounds)
+            val area = bounds.width().toLong() * bounds.height().toLong()
+            val screenArea = screen.width().toLong() * screen.height().toLong()
+            if (candidate.isVisibleToUser && candidate.isEnabled && candidate.isClickable &&
+                bounds.width() > 0 && bounds.height() > 0 && area < screenArea * 0.18 &&
+                candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                android.util.Log.i("GivvyMonitor", "Send comment activated once through Accessibility")
+                return true
+            }
+            current = candidate.parent
+        }
+        android.util.Log.w("GivvyMonitor", "Send comment was identified but no safe clickable Accessibility node was available")
+        return false
     }
 
     private fun isMonitorCommentWindowVisible(root: AccessibilityNodeInfo): Boolean {
@@ -2209,7 +2273,7 @@ class TikTokNavigationService : AccessibilityService() {
             val monitorRoot = rootInActiveWindow
             if (monitorRoot != null && monitorRoot.packageName?.toString() == TIKTOK_PACKAGE &&
                 isMonitorCommentWindowVisible(monitorRoot)) {
-                finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
+                confirmMonitorGiveawayWindow(monitorRoot)
             }
         }
         // A cold launch may publish the TikTok window event before its root is
@@ -2276,6 +2340,7 @@ class TikTokNavigationService : AccessibilityService() {
         const val ACTION_FETCH_STOP = "com.cgparanoia.giveawaytracker.STOP_FETCH_AUTOMATION"
         const val ACTION_FETCH_THRESHOLD_ALERT = "com.cgparanoia.giveawaytracker.FETCH_THRESHOLD_ALERT"
         const val EXTRA_FETCH_THRESHOLD_STREAM_NAME = "fetch_threshold_stream_name"
+        const val EXTRA_FETCH_THRESHOLD_DEADLINE = "fetch_threshold_deadline_elapsed_realtime"
         const val ACTION_FETCH_STATE_CHANGED = "com.cgparanoia.giveawaytracker.FETCH_STATE_CHANGED"
         const val EXTRA_FETCH_RUNNING = "fetch_running"
         const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
