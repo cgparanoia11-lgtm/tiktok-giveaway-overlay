@@ -935,26 +935,66 @@ class OverlayService : Service() {
   val selection=CarouselTargetView(this,left/10000f,top/10000f,right/10000f,bottom/10000f,"STREAM NAME + THUMBNAIL")
   val frame=FrameLayout(this).apply { setBackgroundColor(0x33000000) }
   frame.addView(selection,FrameLayout.LayoutParams(-1,-1))
-  val instructions=TextView(this).apply {
-   text="Place the green box around BOTH the stream name and its thumbnail. Drag inside to move; drag the bottom-right handle to resize. Goblin will ignore stream-identification text and thumbnail areas outside this box."
-   textSize=14f;setTextColor(Color.WHITE);gravity=Gravity.CENTER
-   setPadding(dp(12),dp(10),dp(12),dp(10));background=rounded(0xFF202432.toInt(),245)
-  }
-  frame.addView(instructions,FrameLayout.LayoutParams(-1,dp(84),Gravity.TOP))
+
+  // Keep the targeting guidance and actions together in a Settings-styled footer.
   val controls=LinearLayout(this).apply {
-   orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER
-   setPadding(dp(10),dp(8),dp(10),dp(8));setBackgroundColor(0xEE202432.toInt())
+   orientation=LinearLayout.VERTICAL
+   gravity=Gravity.CENTER
+   setPadding(dp(12),dp(10),dp(12),dp(12))
+   background=GradientDrawable().apply {
+    cornerRadius=dp(15).toFloat()
+    setColor(0xFF100D18.toInt())
+    setStroke(dp(1),0xFF563A70.toInt())
+   }
+   elevation=dp(4).toFloat()
   }
-  controls.addView(Button(this).apply { text="Cancel";setOnClickListener { closeCarouselTargeting() } },LinearLayout.LayoutParams(0,dp(52),1f).apply { rightMargin=dp(8) })
-  controls.addView(Button(this).apply { text="Lock Stream Area";setOnClickListener {
+  controls.addView(TextView(this).apply {
+   text="Place the green box around BOTH the stream name and its thumbnail. Drag inside to move; drag the bottom-right handle to resize. Goblin ignores identification text and thumbnail areas outside this box."
+   textSize=12f
+   setTextColor(0xFFBDB1D0.toInt())
+   gravity=Gravity.CENTER
+   setPadding(dp(4),dp(2),dp(4),dp(10))
+  },LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+
+  val buttonRow=LinearLayout(this).apply {
+   orientation=LinearLayout.HORIZONTAL
+   gravity=Gravity.CENTER
+  }
+  fun targetingButton(label:String,selected:Boolean,onClick:()->Unit):TextView {
+   return TextView(this).apply {
+    text=label
+    textSize=12f
+    setTextColor(if(selected)0xFFB8FF42.toInt() else 0xFFE9E1F5.toInt())
+    typeface=android.graphics.Typeface.DEFAULT_BOLD
+    gravity=Gravity.CENTER
+    setPadding(dp(5),dp(7),dp(5),dp(7))
+    minHeight=dp(48)
+    maxLines=2
+    elevation=dp(2).toFloat()
+    background=GradientDrawable().apply {
+     cornerRadius=dp(12).toFloat()
+     setColor(if(selected)0xFF302044.toInt() else 0xFF111018.toInt())
+     setStroke(dp(1),if(selected)0xFF9CFF36.toInt() else 0xFF563A70.toInt())
+    }
+    isClickable=true
+    isFocusable=true
+    setOnClickListener { onClick() }
+   }
+  }
+  buttonRow.addView(targetingButton("Cancel",false) {
+   closeCarouselTargeting()
+  },LinearLayout.LayoutParams(0,dp(48),1f).apply { rightMargin=dp(8) })
+  buttonRow.addView(targetingButton("Lock Stream Area",true) {
    val b=selection.normalizedBounds()
    settings.edit().putInt("stream_target_left",b[0]).putInt("stream_target_top",b[1])
     .putInt("stream_target_right",b[2]).putInt("stream_target_bottom",b[3])
     .putBoolean("stream_target_saved",true).apply()
    Toast.makeText(this@OverlayService,"Stream targeting area saved",Toast.LENGTH_LONG).show()
    closeCarouselTargeting()
-  } },LinearLayout.LayoutParams(0,dp(52),1f))
-  frame.addView(controls,FrameLayout.LayoutParams(-1,dp(68),Gravity.BOTTOM))
+  },LinearLayout.LayoutParams(0,dp(48),1f))
+  controls.addView(buttonRow,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+  frame.addView(controls,FrameLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT,Gravity.BOTTOM))
+
   val params=WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.MATCH_PARENT,
    if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT
