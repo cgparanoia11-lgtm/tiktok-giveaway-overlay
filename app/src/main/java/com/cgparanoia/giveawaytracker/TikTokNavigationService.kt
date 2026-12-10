@@ -35,6 +35,9 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorSendCommentAttempted = false
     private var monitorSendCommentInProgress = false
     private var monitorSendCommentConfirmed = false
+    // Give TikTok a brief moment to render the post-tap panel before a missing
+    // Send comment button is treated as a negative result.
+    private var monitorSendCommentCheckAfterElapsedRealtime = 0L
     // One-shot diagnostics for the current Monitor run.
     private var monitorCountdownDiagnosticShown = false
     private var monitorTapDiagnosticShown = false
@@ -55,10 +58,16 @@ class TikTokNavigationService : AccessibilityService() {
             }
             val root = rootInActiveWindow
             if (monitorTimerTapAttempted && root != null &&
-                root.packageName?.toString() == TIKTOK_PACKAGE &&
-                isMonitorCommentWindowVisible(root)) {
-                confirmMonitorGiveawayWindow(root)
-                return
+                root.packageName?.toString() == TIKTOK_PACKAGE) {
+                if (findMonitorSendCommentButton(root) != null) {
+                    confirmMonitorGiveawayWindow(root)
+                    return
+                }
+                if (monitorSendCommentCheckAfterElapsedRealtime > 0L &&
+                    now >= monitorSendCommentCheckAfterElapsedRealtime) {
+                    continueFetchWhenSendCommentIsMissing()
+                    return
+                }
             }
             handler.postDelayed(this, 180L)
         }
@@ -141,6 +150,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorSendCommentAttempted = false
             monitorSendCommentInProgress = false
             monitorSendCommentConfirmed = false
+            monitorSendCommentCheckAfterElapsedRealtime = 0L
             monitorCountdownDiagnosticShown = false
             monitorTapDiagnosticShown = false
             handler.removeCallbacks(monitorVerifyRunnable)
@@ -2179,7 +2189,9 @@ class TikTokNavigationService : AccessibilityService() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
                 monitorTimerTapAttempted = true
-                android.util.Log.i("GivvyMonitor", "tap dispatched; waiting for Send comment panel")
+                monitorSendCommentCheckAfterElapsedRealtime =
+                    android.os.SystemClock.elapsedRealtime() + 900L
+                android.util.Log.i("GivvyMonitor", "tap dispatched; checking for Send comment button")
                 toast("Monitor tap completed. Checking for the giveaway window…")
                 handler.removeCallbacks(monitorVerifyRunnable)
                 handler.post(monitorVerifyRunnable)
@@ -2194,6 +2206,28 @@ class TikTokNavigationService : AccessibilityService() {
             monitorTimerTapInProgress = false
             toast("Android rejected Monitor's target tap gesture.")
         }
+    }
+
+    private fun continueFetchWhenSendCommentIsMissing() {
+        if (!monitorAutoOpenPending || fetchRunning) return
+        android.util.Log.i("GivvyMonitor", "Send comment button not visible after panel settle; continuing directly to Fetch")
+        handler.removeCallbacks(monitorVerifyRunnable)
+        handler.removeCallbacks(monitorTargetWatchRunnable)
+        monitorAutoOpenPending = false
+        monitorSendCommentCheckAfterElapsedRealtime = 0L
+        monitorTimerTapInProgress = false
+        monitorDeadlineElapsedRealtime = 0L
+        monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
+        monitorGiveawayTapLocked = false
+        monitorSendCommentAttempted = false
+        monitorSendCommentInProgress = false
+        monitorSendCommentConfirmed = false
+        step = Step.IDLE
+        toast("Send comment button wasn't found. Continuing to Fetch…")
+        handler.postDelayed({
+            if (!fetchRunning && step == Step.IDLE) beginFetch()
+        }, 250L)
     }
 
     private fun confirmMonitorGiveawayWindow(root: AccessibilityNodeInfo) {
