@@ -341,36 +341,48 @@ class TikTokNavigationService : AccessibilityService() {
             }
             return
         }
-        toast("Step 2/5: TikTok is open; checking for Inbox")
-        val inboxNodes = findNodes(root) { node ->
+
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        val inboxLabels = findNodes(root) { node ->
             nodeText(node).equals("Inbox", ignoreCase = true)
         }
-        val inboxNode = inboxNodes.firstOrNull()
-        if (inboxNode != null) {
-            // The visible Inbox label is not always itself clickable. Try its
-            // clickable ancestors first, then tap the label's actual screen
-            // bounds as a fallback instead of mistakenly assuming Inbox is
-            // already selected.
-            val tapped = clickNodeOrParent(inboxNode) || run {
-                val bounds = Rect()
-                inboxNode.getBoundsInScreen(bounds)
-                bounds.width() > 0 && bounds.height() > 0 &&
-                    tapScreenPoint(bounds.centerX(), bounds.centerY())
-            }
-            if (tapped) {
-                toast("Inbox control found; opening or confirming Inbox")
-                handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 600L)
-            } else if (attempt < 8) {
-                handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 250L)
-            } else {
-                fail("Found TikTok's Inbox label but Android wouldn't activate it")
-            }
-        } else if (attempt < if (allowLoadWait) 60 else 8) {
-            // TikTok may still be changing screens after the initial Back.
-            // Retry briefly rather than failing on a transient accessibility tree.
+        // TikTok exposes an "Inbox" heading at the top of the Inbox page.
+        // That heading is NOT a navigation control. If it is in the top
+        // portion of the screen, we are already in the correct window:
+        // continue to carousel scanning without clicking or tapping it.
+        val inboxHeadingVisible = inboxLabels.any { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() <= screen.top + (screen.height() * 0.30f).toInt()
+        }
+        if (inboxHeadingVisible) {
+            toast("Inbox window is already open; going straight to carousel scan")
+            handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 350L)
+            return
+        }
+
+        // Only use the actual bottom navigation Inbox tab when the Inbox
+        // heading is absent. Never click a top-of-screen Inbox text node.
+        val inboxTab = inboxLabels.firstOrNull { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() >= screen.top + (screen.height() * 0.65f).toInt()
+        }
+        if (inboxTab != null && clickNodeOrParent(inboxTab)) {
+            toast("Opened TikTok's Inbox tab; waiting for its carousel")
+            handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 650L)
+            return
+        }
+
+        if (attempt < if (allowLoadWait) 60 else 8) {
+            // TikTok may still be changing screens after the initial Back,
+            // or the bottom navigation may not yet be exposed to Accessibility.
             handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 300L)
         } else {
-            fail("Couldn't find TikTok's Inbox page")
+            fail("Couldn't reach TikTok's Inbox window without activating its heading")
         }
     }
 
