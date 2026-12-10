@@ -184,15 +184,14 @@ class OverlayService : Service() {
  }
  private fun applyMonitorButtonAppearance() {
   val label=monitorStatusView ?: return
-  label.text="Monitor"
-  label.setTextColor(0xFF17300B.toInt())
+  label.text="Cancel"
+  label.setTextColor(0xFFFFFFFF.toInt())
   label.alpha=1f
-  monitorButtonView?.contentDescription=if(monitorEnabledUi)"Monitor ON — main alarm navigation enabled" else "Monitor OFF — tap to enable"
+  monitorButtonView?.contentDescription="Cancel all automation; HUD timers will continue"
   label.background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-   if(monitorEnabledUi) intArrayOf(0xFFFF8A80.toInt(),0xFFE53935.toInt(),0xFFB71C1C.toInt())
-   else intArrayOf(0xFFD5FF85.toInt(),0xFF8FF52D.toInt(),0xFF4DAD16.toInt())).apply {
+   intArrayOf(0xFFFF8A80.toInt(),0xFFE53935.toInt(),0xFFB71C1C.toInt())).apply {
    cornerRadius=dp(5).toFloat()
-   setStroke(dp(1),if(monitorEnabledUi)0xFFFFB3AE.toInt() else 0xFFCCFF8A.toInt())
+   setStroke(dp(1),0xFFFFB3AE.toInt())
   }
  }
  private fun applyFetchButtonAppearance() {
@@ -504,24 +503,23 @@ class OverlayService : Service() {
    }
   }
   val monitorLabel=TextView(this).apply {
-   text="Monitor"; textSize=8f; maxLines=1; isSingleLine=true; includeFontPadding=false
+   text="Cancel"; textSize=8f; maxLines=1; isSingleLine=true; includeFontPadding=false
    typeface=android.graphics.Typeface.create("sans-serif-black",android.graphics.Typeface.BOLD)
    gravity=Gravity.CENTER; setPadding(0,0,0,0)
    isClickable=false; isFocusable=false
   }
   val monitor=FrameLayout(this).apply {
-   contentDescription=if(monitorEnabledUi)"Monitor ON — main alarm navigation enabled" else "Monitor OFF — tap to enable"
+   contentDescription="Cancel all automation; HUD timers will continue"
    minimumWidth=dp(40); minimumHeight=dp(25); isClickable=true; isFocusable=true
    addView(monitorLabel,FrameLayout.LayoutParams(-1,-1))
    setOnClickListener {
-    if(!monitorEnabledUi && (!isTikTokNavigationEnabled() || !TikTokNavigationService.isConnected)) {
-     GoblinNotice.show(this@OverlayService, "Enable Givvy Goblin's TikTok navigation Accessibility service to use Monitor.", Toast.LENGTH_LONG)
-     return@setOnClickListener
-    }
-    monitorEnabledUi=!monitorEnabledUi
-    this@OverlayService.settings.edit().putBoolean("monitor_enabled",monitorEnabledUi).apply()
+    GoblinNotice.show(this@OverlayService, "Cancelling all automation…", Toast.LENGTH_SHORT)
+    this@OverlayService.settings.edit().putBoolean("monitor_enabled",false).putBoolean("fetch_running",false).apply()
+    monitorEnabledUi=false
+    fetchRunningUi=false
     applyMonitorButtonAppearance()
-    GoblinNotice.show(this@OverlayService, if(monitorEnabledUi)"Monitor enabled — watching for main alarms." else "Monitor disabled.", Toast.LENGTH_SHORT)
+    applyFetchButtonAppearance()
+    sendBroadcast(Intent(TikTokNavigationService.ACTION_CANCEL_AUTOMATIONS).setPackage(packageName).addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
    }
   }
   monitorStatusView=monitorLabel
