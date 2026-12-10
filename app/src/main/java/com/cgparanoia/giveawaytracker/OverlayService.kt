@@ -226,13 +226,12 @@ class OverlayService : Service() {
      maybeFireCriticalAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
     }
     refresh()
-    // Fetch advances only after the HUD row contains all three pieces:
-    // stream name, giveaway timer, and a captured or cached thumbnail.
-    if(thumbnailReady) {
-     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STREAM_ADDED).setPackage(packageName)
-      .putExtra(TikTokNavigationService.EXTRA_FETCH_STREAM_NAME,label)
-      .putExtra(ScreenCaptureService.EXTRA_SECONDS,seconds))
-    }
+    // A confirmed stream name plus a positive giveaway timer is sufficient
+    // for Fetch to advance. Thumbnail capture may finish later or be unavailable;
+    // it must not leave Fetch stuck on a valid giveaway.
+    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STREAM_ADDED).setPackage(packageName)
+     .putExtra(TikTokNavigationService.EXTRA_FETCH_STREAM_NAME,label)
+     .putExtra(ScreenCaptureService.EXTRA_SECONDS,seconds)
    }
   }
  }

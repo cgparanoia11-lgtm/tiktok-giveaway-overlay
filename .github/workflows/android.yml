@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [ main, v1.1, v2, v2-merge-v11, v2-click-to-live, v2-goblin-identity, v2-capture-stream-identity, v2-thumbnail-tap-navigation, v2-inbox-list-match-experiment, fix-1-minimized-timer-accuracy, fix-3-continuous-soft-search, fix-4-one-tap-cold-launch, fix-5-wait-for-inbox-ready, fix-6-one-tap-build287, recovery-build287-installable-20261209, restore-thumbnail-carousel-automation-20261209, fix-carousel-text-tap-build323-20261209, fix-inbox-heading-navigation-build324-20261209, fix-center-screen-inbox-refresh-build325-20261209, fix-left-quarter-inbox-refresh-build326-20261209, feature/stream-targeting-build-333, fix-thumbnail-accuracy-build-334-20261209, build351-fetch-inbox-left-center-pressed-20261209 ]
+    branches: [ main, v1.1, v2, v2-merge-v11, v2-click-to-live, v2-goblin-identity, v2-capture-stream-identity, v2-thumbnail-tap-navigation, v2-inbox-list-match-experiment, fix-1-minimized-timer-accuracy, fix-3-continuous-soft-search, fix-4-one-tap-cold-launch, fix-5-wait-for-inbox-ready, fix-6-one-tap-build287, recovery-build287-installable-20261209, restore-thumbnail-carousel-automation-20261209, fix-carousel-text-tap-build323-20261209, fix-inbox-heading-navigation-build324-20261209, fix-center-screen-inbox-refresh-build325-20261209, fix-left-quarter-inbox-refresh-build326-20261209, feature/stream-targeting-build-333, fix-thumbnail-accuracy-build-334-20261209, build351-fetch-inbox-left-center-pressed-20261209, build352-fetch-five-second-skip-20261209 ]
 jobs:
   build:
     runs-on: ubuntu-latest

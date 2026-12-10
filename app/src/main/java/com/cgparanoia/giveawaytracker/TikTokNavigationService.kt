@@ -24,6 +24,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var step = Step.IDLE
     private var fetchRunning = false
     private val fetchedStreamNames = mutableSetOf<String>()
+    private var fetchTimerTimeout: Runnable? = null
     private var lastNavigationRequestAt = 0L
     // Keep the original thumbnail request alive while TikTok cold-starts.
     private var coldLaunchPending = false
@@ -163,17 +164,37 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
+    private fun startFetchTimerTimeout() {
+        cancelFetchTimerTimeout()
+        val timeout = Runnable {
+            fetchTimerTimeout = null
+            if (fetchRunning && step == Step.FETCH_WAIT_TIMER) {
+                toast("No giveaway timer found within 5 seconds. Skipping this LIVE…")
+                advanceFetchToNextLive()
+            }
+        }
+        fetchTimerTimeout = timeout
+        handler.postDelayed(timeout, 5_000L)
+    }
+
+    private fun cancelFetchTimerTimeout() {
+        fetchTimerTimeout?.let { handler.removeCallbacks(it) }
+        fetchTimerTimeout = null
+    }
+
     private fun onFetchStreamAdded(name: String) {
         if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        cancelFetchTimerTimeout()
         val key = normalize(name)
         if (key.isBlank() || key in fetchedStreamNames) return
         fetchedStreamNames.add(key)
-        toast("Added $name to the HUD. Fetching the next LIVE…")
+        toast("Giveaway timer found. Added $name to the HUD. Fetching the next LIVE…")
         advanceFetchToNextLive()
     }
 
     private fun advanceFetchToNextLive() {
         if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        cancelFetchTimerTimeout()
         if (!isTikTokForeground()) {
             stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
             return
@@ -191,13 +212,16 @@ class TikTokNavigationService : AccessibilityService() {
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 if (!fetchRunning || step != Step.FETCH_ADVANCING) return
+                // Mark the next LIVE as scan-eligible immediately after the swipe.
+                // A fast timer capture during the settling delay must not be discarded.
+                step = Step.FETCH_WAIT_TIMER
                 handler.postDelayed({
-                    if (fetchRunning && step == Step.FETCH_ADVANCING) {
+                    if (fetchRunning && step == Step.FETCH_WAIT_TIMER) {
                         if (!isTikTokForeground()) {
                             stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
                         } else {
-                            step = Step.FETCH_WAIT_TIMER
-                            toast("Waiting for the next LIVE giveaway timer…")
+                            toast("Scanning this LIVE for a giveaway timer (5 seconds)…")
+                            startFetchTimerTimeout()
                         }
                     }
                 }, 1400L)
@@ -217,7 +241,8 @@ class TikTokNavigationService : AccessibilityService() {
         }
         if (isInsideTikTokLive()) {
             step = Step.FETCH_WAIT_TIMER
-            toast("LIVE opened. Waiting for its giveaway timer to be added to the HUD…")
+            toast("LIVE opened. Scanning for a giveaway timer (5 seconds)…")
+            startFetchTimerTimeout()
         } else if (attempt < 18) {
             handler.postDelayed({ verifyFetchLiveOpened(attempt + 1) }, 450L)
         } else {
@@ -293,6 +318,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun stopFetch(message: String) {
+        cancelFetchTimerTimeout()
         fetchRunning = false
         step = Step.IDLE
         coldLaunchPending = false
@@ -1453,6 +1479,7 @@ class TikTokNavigationService : AccessibilityService() {
         value.lowercase().filter { it.isLetterOrDigit() }
 
     private fun fail(message: String) {
+        cancelFetchTimerTimeout()
         fetchRunning = false
         fetchedStreamNames.clear()
         step = Step.IDLE
