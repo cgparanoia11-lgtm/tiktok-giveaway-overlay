@@ -291,7 +291,9 @@ class OverlayService : Service() {
   if(!canFireMainAlertNow())return
 
   // Monitor follows accepted main alarms only; critical alarms never reach this path.
-  if(settings.getBoolean("monitor_enabled",false)) openStreamInTikTok(entry.name,monitorAutoOpen=true)
+  if(settings.getBoolean("monitor_enabled",false)) openStreamInTikTok(
+   entry.name,monitorAutoOpen=true,monitorDeadlineElapsedRealtime=entry.deadlineElapsedRealtime
+  )
   // Only interrupt an active Fetch when the main threshold alert actually fires.
   if(settings.getBoolean("fetch_threshold_enabled",false) &&
      settings.getBoolean("fetch_running",fetchRunningUi)) {
@@ -875,6 +877,20 @@ class OverlayService : Service() {
       settingsDialog?.dismiss()
       showStreamTargeting()
      },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(10) })
+     heading("Monitor Giveaway Target")
+     description("Set one small box around the giveaway icon and countdown. Monitor reads only this region and taps in the bottom 25% of the box.")
+     body.addView(solidButton("Set Giveaway Target") {
+      settingsDialog?.dismiss()
+      showMonitorGiveawayTargeting()
+     },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(6) })
+     val monitorTargetSaved=settings.getBoolean("monitor_giveaway_target_saved",false)
+     description(if(monitorTargetSaved) "A Monitor giveaway target is saved. Reopen it to reposition or resize." else "No Monitor target saved. Set the box over the giveaway icon and countdown before testing Monitor.")
+     body.addView(solidButton("Reset Giveaway Target") {
+      settings.edit().remove("monitor_giveaway_target_left").remove("monitor_giveaway_target_top")
+       .remove("monitor_giveaway_target_right").remove("monitor_giveaway_target_bottom")
+       .putBoolean("monitor_giveaway_target_saved",false).apply()
+      renderTab("Targeting")
+     })
      val streamSaved=settings.getBoolean("stream_target_saved",false)
      description(if(streamSaved) "A stream name and thumbnail scan area is saved. Only text and thumbnail data inside this box can identify a stream." else "No stream scan area saved. Until one is set, the existing name scan behavior remains unchanged.")
      body.addView(solidButton("Clear Stream Targeting") {
@@ -1149,6 +1165,141 @@ class OverlayService : Service() {
    GoblinNotice.show(this, "Couldn't open stream targeting overlay", Toast.LENGTH_LONG)
   }
  }
+ private fun showMonitorGiveawayTargeting() {
+  if(targetingView!=null)return
+  val saved=settings.getBoolean("monitor_giveaway_target_saved",false)
+  val bounds=if(saved) intArrayOf(
+   settings.getInt("monitor_giveaway_target_left",0),
+   settings.getInt("monitor_giveaway_target_top",0),
+   settings.getInt("monitor_giveaway_target_right",0),
+   settings.getInt("monitor_giveaway_target_bottom",0)
+  ) else intArrayOf(900,900,0,0)
+  val selection=MonitorGiveawayTargetView(this,bounds.takeIf { saved })
+  val frame=FrameLayout(this).apply { setBackgroundColor(0x22000000) }
+  frame.addView(selection,FrameLayout.LayoutParams(-1,-1))
+  val controls=LinearLayout(this).apply {
+   orientation=LinearLayout.VERTICAL
+   gravity=Gravity.CENTER
+   setPadding(dp(12),dp(10),dp(12),dp(12))
+   background=GradientDrawable().apply {
+    cornerRadius=dp(15).toFloat()
+    setColor(0xFF100D18.toInt())
+    setStroke(dp(1),0xFF563A70.toInt())
+   }
+   elevation=dp(4).toFloat()
+  }
+  controls.addView(TextView(this).apply {
+   text="Move the small green square over the giveaway icon and countdown. Drag inside to move; drag the bottom-right handle to resize. The tap point is in the bottom 25% of the box."
+   textSize=12f
+   setTextColor(0xFFBDB1D0.toInt())
+   gravity=Gravity.CENTER
+   setPadding(dp(4),dp(2),dp(4),dp(10))
+  },LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+  val buttonRow=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER }
+  fun targetButton(label:String,selected:Boolean,onClick:()->Unit)=TextView(this).apply {
+   text=label;textSize=11f
+   setTextColor(if(selected)0xFFB8FF42.toInt() else 0xFFE9E1F5.toInt())
+   typeface=android.graphics.Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER
+   setPadding(dp(4),dp(7),dp(4),dp(7));minHeight=dp(48);maxLines=2
+   background=GradientDrawable().apply {
+    cornerRadius=dp(12).toFloat()
+    setColor(if(selected)0xFF302044.toInt() else 0xFF111018.toInt())
+    setStroke(dp(1),if(selected)0xFF9CFF36.toInt() else 0xFF563A70.toInt())
+   }
+   isClickable=true;isFocusable=true;setOnClickListener { onClick() }
+  }
+  buttonRow.addView(targetButton("Cancel",false) { closeCarouselTargeting() },
+   LinearLayout.LayoutParams(0,dp(48),1f).apply { rightMargin=dp(5) })
+  buttonRow.addView(targetButton("Reset to Default",false) { selection.resetToDefault() },
+   LinearLayout.LayoutParams(0,dp(48),1f).apply { rightMargin=dp(5) })
+  buttonRow.addView(targetButton("Save Target",true) {
+   val b=selection.screenNormalizedBounds()
+   settings.edit().putInt("monitor_giveaway_target_left",b[0])
+    .putInt("monitor_giveaway_target_top",b[1])
+    .putInt("monitor_giveaway_target_right",b[2])
+    .putInt("monitor_giveaway_target_bottom",b[3])
+    .putBoolean("monitor_giveaway_target_saved",true).apply()
+   GoblinNotice.show(this@OverlayService,"Monitor giveaway target saved",Toast.LENGTH_LONG)
+   closeCarouselTargeting()
+  },LinearLayout.LayoutParams(0,dp(48),1f))
+  controls.addView(buttonRow,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
+  frame.addView(controls,FrameLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT,Gravity.BOTTOM))
+  val params=WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.MATCH_PARENT,
+   if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
+   WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+   PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.START }
+  targetingView=frame
+  try { wm.addView(frame,params) } catch(e:Exception) {
+   targetingView=null
+   GoblinNotice.show(this,"Couldn't open Monitor giveaway targeting overlay",Toast.LENGTH_LONG)
+  }
+ }
+ private inner class MonitorGiveawayTargetView(context:Context,savedBounds:IntArray?):View(context) {
+  private val fill=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0x334CAF50 }
+  private val tapFill=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0x665BFF70 }
+  private val stroke=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0xFF39FF65.toInt();style=Paint.Style.STROKE;strokeWidth=dp(3).toFloat() }
+  private val handle=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0xFF39FF65.toInt();style=Paint.Style.FILL }
+  private var l=0f;private var t=0f;private var r=0f;private var b=0f
+  private var lastX=0f;private var lastY=0f;private var resizing=false
+  init {
+   if(savedBounds!=null) {
+    l=savedBounds[0]/10000f;t=savedBounds[1]/10000f
+    r=savedBounds[2]/10000f;b=savedBounds[3]/10000f
+   } else resetToDefault()
+  }
+  fun resetToDefault() {
+   val metrics=resources.displayMetrics
+   val w=(dp(48).toFloat()/metrics.widthPixels.coerceAtLeast(1)).coerceIn(0.04f,0.30f)
+   val h=(dp(48).toFloat()/metrics.heightPixels.coerceAtLeast(1)).coerceIn(0.025f,0.20f)
+   l=0.08f;t=0.08f;r=(l+w).coerceAtMost(0.98f);b=(t+h).coerceAtMost(0.98f)
+   invalidate()
+  }
+  override fun onDraw(canvas:Canvas) {
+   super.onDraw(canvas)
+   val rect=android.graphics.RectF(l*width,t*height,r*width,b*height)
+   canvas.drawRect(rect,fill)
+   canvas.drawRect(rect.left,rect.top+rect.height()*0.75f,rect.right,rect.bottom,tapFill)
+   canvas.drawRect(rect,stroke)
+   canvas.drawCircle(rect.right,rect.bottom,dp(14).toFloat(),handle)
+   val label=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE;textSize=dp(12).toFloat();setShadowLayer(3f,1f,1f,Color.BLACK) }
+   canvas.drawText("GIVEAWAY TARGET",rect.left+dp(3),rect.top+dp(16).toFloat(),label)
+   val tapLabel=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE;textSize=dp(9).toFloat();setShadowLayer(3f,1f,1f,Color.BLACK) }
+   canvas.drawText("TAP ZONE",rect.left+dp(3),rect.bottom-dp(4),tapLabel)
+  }
+  override fun onTouchEvent(event:MotionEvent):Boolean {
+   when(event.action) {
+    MotionEvent.ACTION_DOWN -> { lastX=event.x;lastY=event.y;resizing=kotlin.math.abs(event.x-r*width)<dp(28)&&kotlin.math.abs(event.y-b*height)<dp(28);return true }
+    MotionEvent.ACTION_MOVE -> {
+     val dx=event.x-lastX;val dy=event.y-lastY
+     if(resizing) {
+      val minW=dp(24).toFloat()/width.coerceAtLeast(1);val minH=dp(24).toFloat()/height.coerceAtLeast(1)
+      r=(r+dx/width.coerceAtLeast(1)).coerceIn(l+minW,0.995f)
+      b=(b+dy/height.coerceAtLeast(1)).coerceIn(t+minH,0.995f)
+     } else {
+      val bw=r-l;val bh=b-t
+      l=(l+dx/width.coerceAtLeast(1)).coerceIn(0f,1f-bw);r=l+bw
+      t=(t+dy/height.coerceAtLeast(1)).coerceIn(0f,1f-bh);b=t+bh
+     }
+     lastX=event.x;lastY=event.y;invalidate();return true
+    }
+    MotionEvent.ACTION_UP -> return true
+   }
+   return true
+  }
+  fun screenNormalizedBounds():IntArray {
+   val location=IntArray(2);getLocationOnScreen(location)
+   val metrics=android.util.DisplayMetrics()
+   @Suppress("DEPRECATION")
+   (getContext().getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
+   val sw=metrics.widthPixels.coerceAtLeast(1).toFloat();val sh=metrics.heightPixels.coerceAtLeast(1).toFloat()
+   return intArrayOf(
+    ((location[0]+l*width)/sw*10000f).toInt().coerceIn(0,10000),
+    ((location[1]+t*height)/sh*10000f).toInt().coerceIn(0,10000),
+    ((location[0]+r*width)/sw*10000f).toInt().coerceIn(0,10000),
+    ((location[1]+b*height)/sh*10000f).toInt().coerceIn(0,10000))
+  }
+ }
+
  private fun closeCarouselTargeting() {
   targetingView?.let { try{wm.removeView(it)}catch(_:Exception){} }
   targetingView=null
@@ -1412,7 +1563,11 @@ class OverlayService : Service() {
    GoblinNotice.show(this, "Open Android Settings > Accessibility to enable Givvy Goblin navigation", Toast.LENGTH_LONG)
   }
  }
- private fun openStreamInTikTok(name:String, monitorAutoOpen:Boolean=false) {
+ private fun openStreamInTikTok(
+  name:String,
+  monitorAutoOpen:Boolean=false,
+  monitorDeadlineElapsedRealtime:Long=0L
+ ) {
   val channel=name.trim().removePrefix("@").trim()
   if(channel.isBlank()) {
    GoblinNotice.show(this, "No channel name is available yet", Toast.LENGTH_SHORT)
@@ -1432,6 +1587,10 @@ class OverlayService : Service() {
    .setPackage(packageName)
    .putExtra(TikTokNavigationService.EXTRA_NAME,channel)
    .putExtra(TikTokNavigationService.EXTRA_MONITOR_AUTO_OPEN,monitorAutoOpen)
+  if(monitorAutoOpen) request.putExtra(
+   TikTokNavigationService.EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME,
+   monitorDeadlineElapsedRealtime
+  )
   sendBroadcast(request)
  }
  private fun fmt(ms:Long):String{val s=ms.coerceAtLeast(0)/1000;return "%02d:%02d".format(s/60,s%60)}
