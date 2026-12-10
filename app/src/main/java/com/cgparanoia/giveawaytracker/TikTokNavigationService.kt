@@ -2335,9 +2335,11 @@ class TikTokNavigationService : AccessibilityService() {
         if (bounds.width() <= 0 || bounds.height() <= 0) return false
         val area = bounds.width().toLong() * bounds.height().toLong()
         val screenArea = screen.width().toLong() * screen.height().toLong()
+        val bottomQuarterTop = screen.top + (screen.height() * 0.75f).toInt()
         return screenArea > 0L && area < screenArea * 0.18 &&
             bounds.left >= screen.left && bounds.right <= screen.right &&
-            bounds.top >= screen.top && bounds.bottom <= screen.bottom
+            bounds.top >= screen.top && bounds.bottom <= screen.bottom &&
+            bounds.centerY() >= bottomQuarterTop
     }
 
     private fun findMonitorSendCommentTapBounds(
