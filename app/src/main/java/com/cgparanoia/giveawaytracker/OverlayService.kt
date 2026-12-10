@@ -223,6 +223,9 @@ class OverlayService : Service() {
      maybeFireCriticalAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
     }
     refresh()
+    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STREAM_ADDED).setPackage(packageName)
+     .putExtra(TikTokNavigationService.EXTRA_FETCH_STREAM_NAME,label)
+     .putExtra(ScreenCaptureService.EXTRA_SECONDS,seconds))
    }
   }
  }
@@ -242,6 +245,7 @@ class OverlayService : Service() {
   if(!canFireAlertNow())return
   if(soundEnabled) playMainAlertSound()
   if(vibrationEnabled) vibrateMainAlert()
+  sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP_THRESHOLD_ALARM).setPackage(packageName))
  }
  private fun maybeFireCriticalAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
   if(!settings.getBoolean("critical_timer_enabled",false) || entry.criticalAlertFired)return
@@ -254,6 +258,7 @@ class OverlayService : Service() {
      !settings.getBoolean("critical_vibration_enabled",true))return
   if(!canFireAlertNow())return
   playCriticalAlert()
+  sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP_THRESHOLD_ALARM).setPackage(packageName))
  }
  private fun playMainAlertSound() {
   val volume=settings.getInt("main_sound_volume",80).coerceIn(0,100)
@@ -397,8 +402,25 @@ class OverlayService : Service() {
    manualAddHandler.postDelayed(manualAddTimeout,3500L)
    sendBroadcast(Intent(ScreenCaptureService.ACTION_MANUAL_ADD_REQUEST).setPackage(packageName))
   } }
+  val fetch=TextView(this).apply {
+   text="Fetch"; textSize=13f; gravity=Gravity.CENTER
+   typeface=android.graphics.Typeface.create("sans-serif-black",android.graphics.Typeface.BOLD)
+   setTextColor(0xFF17300B.toInt()); setPadding(dp(13),dp(6),dp(13),dp(6))
+   background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+    intArrayOf(0xFFD5FF85.toInt(),0xFF8FF52D.toInt(),0xFF4DAD16.toInt())).apply {
+    cornerRadius=dp(11).toFloat(); setStroke(dp(1),0xFFCCFF8A.toInt())
+   }
+   elevation=dp(3).toFloat(); contentDescription="Start Fetch automation"
+   setOnClickListener {
+    if(!TikTokNavigationService.isConnected) {
+     Toast.makeText(this@OverlayService,"Enable Givvy Goblin's TikTok navigation Accessibility service to use Fetch.",Toast.LENGTH_LONG).show()
+     return@setOnClickListener
+    }
+    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName))
+   }
+  }
   val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
-  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(addCurrent); toolbar.addView(View(this),LinearLayout.LayoutParams(0,1,1f)); toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
+  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; toolbar.addView(addCurrent); toolbar.addView(fetch); toolbar.addView(View(this),LinearLayout.LayoutParams(0,1,1f)); toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))

@@ -22,6 +22,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var pendingIdentityName = ""
     private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
+    private var fetchRunning = false
+    private val fetchedStreamNames = mutableSetOf<String>()
     private var lastNavigationRequestAt = 0L
     // Keep the original thumbnail request alive while TikTok cold-starts.
     private var coldLaunchPending = false
@@ -49,7 +51,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
-    private enum class Step { IDLE, OPEN_INBOX, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
+    private enum class Step { IDLE, OPEN_INBOX, FETCH_VERIFY_LIVE, FETCH_WAIT_TIMER, FETCH_ADVANCING, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
 
     private val identityReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -64,6 +66,10 @@ class TikTokNavigationService : AccessibilityService() {
 
     private val requestReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_FETCH_START) {
+                beginFetch()
+                return
+            }
             if (intent?.action != ACTION_NAVIGATE) return
             val name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty()
             if (name.isBlank()) {
@@ -75,19 +81,220 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
+    private val fetchControlReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_FETCH_STREAM_ADDED -> onFetchStreamAdded(intent.getStringExtra(EXTRA_FETCH_STREAM_NAME).orEmpty())
+                ACTION_FETCH_STOP_THRESHOLD_ALARM -> if (fetchRunning) {
+                    stopFetch("Timer threshold alarm activated. Fetch stopped; your HUD entries are preserved.")
+                }
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         isConnected = true
-        val filter = IntentFilter(ACTION_NAVIGATE)
+        val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
+        val fetchFilter = IntentFilter().apply {
+            addAction(ACTION_FETCH_STREAM_ADDED)
+            addAction(ACTION_FETCH_STOP_THRESHOLD_ALARM)
+        }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             registerReceiver(requestReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             registerReceiver(identityReceiver, IntentFilter(ACTION_CAPTURE_IDENTITY), Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(fetchControlReceiver, fetchFilter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             @Suppress("DEPRECATION")
             registerReceiver(requestReceiver, filter)
             @Suppress("DEPRECATION")
             registerReceiver(identityReceiver, IntentFilter(ACTION_CAPTURE_IDENTITY))
+            @Suppress("DEPRECATION")
+            registerReceiver(fetchControlReceiver, fetchFilter)
         }
+    }
+
+    private fun beginFetch() {
+        if (fetchRunning) {
+            toast("Fetch is already running.")
+            return
+        }
+        if (step != Step.IDLE) {
+            toast("Finish the current Goblin navigation before starting Fetch.")
+            return
+        }
+        handler.removeCallbacksAndMessages(null)
+        fetchedStreamNames.clear()
+        targetName = ""
+        fetchRunning = true
+        step = Step.OPEN_INBOX
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
+        toast("Fetch started. Opening TikTok Inbox…")
+        if (!isTikTokForeground()) {
+            launchTikTokForFetch()
+            return
+        }
+        if (isInsideTikTokLive()) {
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                stopFetch("Android couldn't leave the current LIVE to open Inbox.")
+                return
+            }
+            handler.postDelayed({ openInbox() }, 800L)
+        } else {
+            openInbox()
+        }
+    }
+
+    private fun launchTikTokForFetch() {
+        val launchIntent = packageManager.getLaunchIntentForPackage(TIKTOK_PACKAGE)
+        if (launchIntent == null) {
+            stopFetch("TikTok isn't installed or Android couldn't find its launch screen.")
+            return
+        }
+        coldLaunchPending = true
+        coldLaunchHandoffStarted = false
+        try {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            startActivity(launchIntent)
+            waitForTikTokReady(0)
+        } catch (_: Exception) {
+            stopFetch("Android wouldn't launch TikTok. Open it once and try Fetch again.")
+        }
+    }
+
+    private fun onFetchStreamAdded(name: String) {
+        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        val key = normalize(name)
+        if (key.isBlank() || key in fetchedStreamNames) return
+        fetchedStreamNames.add(key)
+        toast("Added $name to the HUD. Fetching the next LIVE…")
+        advanceFetchToNextLive()
+    }
+
+    private fun advanceFetchToNextLive() {
+        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
+            return
+        }
+        step = Step.FETCH_ADVANCING
+        val metrics = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(metrics)
+        val x = (metrics.widthPixels * 0.125f).toFloat()
+        val startY = (metrics.heightPixels * 0.78f).toFloat()
+        val endY = (metrics.heightPixels * 0.22f).toFloat()
+        val path = Path().apply { moveTo(x, startY); lineTo(x, endY) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                if (!fetchRunning || step != Step.FETCH_ADVANCING) return
+                handler.postDelayed({
+                    if (fetchRunning && step == Step.FETCH_ADVANCING) {
+                        if (!isTikTokForeground()) {
+                            stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
+                        } else {
+                            step = Step.FETCH_WAIT_TIMER
+                            toast("Waiting for the next LIVE giveaway timer…")
+                        }
+                    }
+                }, 1400L)
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (fetchRunning) stopFetch("TikTok cancelled the page swipe. Fetch stopped; your HUD entries are preserved.")
+            }
+        }, handler)
+        if (!accepted) stopFetch("Android rejected the vertical page swipe. Fetch stopped.")
+    }
+
+    private fun verifyFetchLiveOpened(attempt: Int = 0) {
+        if (!fetchRunning || step != Step.FETCH_VERIFY_LIVE) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground before the LIVE opened.")
+            return
+        }
+        if (isInsideTikTokLive()) {
+            step = Step.FETCH_WAIT_TIMER
+            toast("LIVE opened. Waiting for its giveaway timer to be added to the HUD…")
+        } else if (attempt < 18) {
+            handler.postDelayed({ verifyFetchLiveOpened(attempt + 1) }, 450L)
+        } else {
+            stopFetch("The first Inbox item did not open a verified LIVE. Fetch stopped safely.")
+        }
+    }
+
+    private fun fetchSelectFirstVisibleStream(attempt: Int = 0) {
+        if (!fetchRunning || step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground while opening Inbox.")
+            return
+        }
+        val root = rootInActiveWindow
+        if (root == null) {
+            if (attempt < 20) handler.postDelayed({ fetchSelectFirstVisibleStream(attempt + 1) }, 350L)
+            else stopFetch("Couldn't read the Inbox stream carousel.")
+            return
+        }
+        val target = carouselTargetRect(root)
+        if (target == null || target.width() < 50 || target.height() < 25) {
+            stopFetch("Set Settings > Targeting > Carousel Swipe Location before using Fetch.")
+            return
+        }
+        val excluded = setOf("live", "inbox", "search", "seeall", "viewall", "activity",
+            "messages", "notifications", "friends", "following", "foryou", "home", "profile",
+            "shop", "discover", "recommended")
+        val candidates = findNodes(root) { node ->
+            val label = nodeText(node)
+            val key = normalize(label)
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            label.length in 3..40 && key.length >= 3 && label.any { it.isLetter() } &&
+                key !in excluded && node.isVisibleToUser && bounds.width() > 0 && bounds.height() > 0 &&
+                Rect.intersects(bounds, target)
+        }.mapNotNull { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            if (!bounds.intersect(target) || bounds.width() <= 0 || bounds.height() <= 0) null
+            else Triple(normalize(nodeText(node)), nodeText(node), bounds)
+        }.distinctBy { it.first }
+            .sortedWith(compareBy<Triple<String, String, Rect>> { it.third.left }.thenBy { it.third.top })
+        val first = candidates.firstOrNull()
+        if (first == null) {
+            if (attempt < 20) handler.postDelayed({ fetchSelectFirstVisibleStream(attempt + 1) }, 400L)
+            else stopFetch("No stream name was found inside Carousel Swipe Location. Adjust the target box and retry.")
+            return
+        }
+        val bounds = first.third
+        val tapPath = Path().apply { moveTo(bounds.centerX().toFloat(), bounds.centerY().toFloat()) }
+        val tap = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(tapPath, 0L, 85L)).build()
+        step = Step.FETCH_VERIFY_LIVE
+        val accepted = dispatchGesture(tap, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                handler.postDelayed({ verifyFetchLiveOpened() }, 1500L)
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                stopFetch("Android cancelled the first-stream selection.")
+            }
+        }, handler)
+        if (!accepted) stopFetch("Android rejected the first-stream selection gesture.")
+        else toast("Opening the first visible LIVE stream: ${first.second}")
+    }
+
+    private fun stopFetch(message: String) {
+        fetchRunning = false
+        step = Step.IDLE
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
+        softScanPollingActive = false
+        softScanCandidateFound = false
+        refreshObservationActive = false
+        refreshGestureCompleted = false
+        handler.removeCallbacksAndMessages(null)
+        fetchedStreamNames.clear()
+        toast(message)
     }
 
     private fun beginNavigation(name: String) {
@@ -358,8 +565,13 @@ class TikTokNavigationService : AccessibilityService() {
                 bounds.centerY() <= screen.top + (screen.height() * 0.30f).toInt()
         }
         if (inboxHeadingVisible) {
-            toast("Inbox window is already open; going straight to carousel scan")
-            handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 350L)
+            if (fetchRunning) {
+                toast("Inbox opened. Selecting the first visible LIVE stream…")
+                handler.postDelayed({ fetchSelectFirstVisibleStream() }, 350L)
+            } else {
+                toast("Inbox window is already open; going straight to carousel scan")
+                handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 350L)
+            }
             return
         }
 
@@ -1232,6 +1444,8 @@ class TikTokNavigationService : AccessibilityService() {
         value.lowercase().filter { it.isLetterOrDigit() }
 
     private fun fail(message: String) {
+        fetchRunning = false
+        fetchedStreamNames.clear()
         step = Step.IDLE
         softScanPollingActive = false
         handler.removeCallbacks(softScanPollRunnable)
@@ -1251,6 +1465,10 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (fetchRunning && event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
+            stopFetch("Fetch cancelled by Back. TikTok is staying on the current screen; HUD entries are preserved.")
+            return true
+        }
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && step != Step.IDLE) {
             handler.removeCallbacksAndMessages(null)
             softScanPollingActive = false
@@ -1266,7 +1484,22 @@ class TikTokNavigationService : AccessibilityService() {
         return super.onKeyEvent(event)
     }
 
+    private fun hasRecommendedLiveNotification(event: android.view.accessibility.AccessibilityEvent?): Boolean {
+        if (event == null) return false
+        val eventText = event.text?.joinToString(" ").orEmpty() + " " +
+            (event.contentDescription?.toString().orEmpty())
+        val rootText = rootInActiveWindow?.let { root ->
+            findNodes(root) { true }.joinToString(" ") { nodeText(it) }
+        }.orEmpty()
+        return normalize("$eventText $rootText").contains("watchrecommendedlivestreams")
+    }
+
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
+        if (fetchRunning && event?.packageName?.toString() == TIKTOK_PACKAGE &&
+            hasRecommendedLiveNotification(event)) {
+            stopFetch("TikTok's 'Watch recommended live streams' notification appeared. Fetch stopped; HUD entries are preserved.")
+            return
+        }
         // A cold launch may publish the TikTok window event before its root is
         // readable. Start the same pending navigation from that event; openInbox
         // retries until TikTok's Accessibility tree is ready.
@@ -1292,13 +1525,16 @@ class TikTokNavigationService : AccessibilityService() {
         refreshGestureCompleted = false
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
+        fetchRunning = false
         step = Step.IDLE
     }
 
     override fun onDestroy() {
         isConnected = false
+        fetchRunning = false
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(fetchControlReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
         softScanPollingActive = false
         softScanCandidateFound = false
@@ -1315,6 +1551,10 @@ class TikTokNavigationService : AccessibilityService() {
             private set
 
         const val ACTION_NAVIGATE = "com.cgparanoia.giveawaytracker.NAVIGATE_TIKTOK_STREAM"
+        const val ACTION_FETCH_START = "com.cgparanoia.giveawaytracker.START_FETCH_AUTOMATION"
+        const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
+        const val ACTION_FETCH_STOP_THRESHOLD_ALARM = "com.cgparanoia.giveawaytracker.FETCH_STOP_THRESHOLD_ALARM"
+        const val EXTRA_FETCH_STREAM_NAME = "fetch_stream_name"
         const val ACTION_CAPTURE_IDENTITY = "com.cgparanoia.giveawaytracker.CAPTURE_STREAM_IDENTITY"
         const val EXTRA_NAME = "stream_name"
         private const val TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
