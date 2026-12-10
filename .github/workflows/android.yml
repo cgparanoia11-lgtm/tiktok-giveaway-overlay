@@ -1,5 +1,5 @@
 name: Build Android APK
-# Build 373: run HUD duplicate detection continuously alongside giveaway scanning.
+# Build 374: add thumbnail-assisted duplicate matching and gate timer capture to confirmed LIVE screens.
 # V2 Goblin uses a persistent signing key so builds install as in-place updates.
 on:
   workflow_dispatch:
