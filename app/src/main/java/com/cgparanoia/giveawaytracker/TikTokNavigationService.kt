@@ -113,6 +113,9 @@ class TikTokNavigationService : AccessibilityService() {
                 ACTION_FETCH_STOP -> if (fetchRunning) {
                     stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
+                ACTION_FETCH_THRESHOLD_ALERT -> onFetchThresholdAlert(
+                    intent.getStringExtra(EXTRA_FETCH_THRESHOLD_STREAM_NAME).orEmpty()
+                )
             }
         }
     }
@@ -127,6 +130,7 @@ class TikTokNavigationService : AccessibilityService() {
             addAction(ScreenCaptureService.ACTION_TIMER_DETECTED)
             addAction(ScreenCaptureService.ACTION_FETCH_DUPLICATE_CANDIDATE)
             addAction(ACTION_FETCH_STOP)
+            addAction(ACTION_FETCH_THRESHOLD_ALERT)
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             registerReceiver(requestReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -689,7 +693,51 @@ class TikTokNavigationService : AccessibilityService() {
         else toast("Opening the LIVE stream just left of carousel center: ${first.second}")
     }
 
-    private fun stopFetch(message: String, normalCompletion: Boolean = false) {
+    private fun onFetchThresholdAlert(name: String) {
+        if (!fetchRunning) return
+        val channel = name.trim().removePrefix("@").trim()
+        if (channel.isBlank()) return
+
+        // If the visible LIVE room already matches the alerting HUD entry, stop
+        // Fetch without backing out or starting another navigation sequence.
+        val alreadyOnTarget = isCurrentTikTokLive(channel)
+        stopFetch("Fetch stopped by threshold alert for $channel.", returnToInbox = false)
+        if (alreadyOnTarget) {
+            toast("Already on $channel's LIVE. Fetch ended; no navigation needed.")
+            return
+        }
+
+        // Let the stop state publish before handing the target to the existing
+        // thumbnail/carousel navigation flow. beginNavigation handles leaving
+        // the current LIVE when necessary.
+        handler.postDelayed({
+            if (!fetchRunning && step == Step.IDLE) beginNavigation(channel)
+        }, 250L)
+    }
+
+    private fun isCurrentTikTokLive(name: String): Boolean {
+        if (!isTikTokForeground() || !isInsideTikTokLive()) return false
+        val root = rootInActiveWindow ?: return false
+        val wanted = normalize(name)
+        if (wanted.length < 4) return false
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        return findNodes(root) { node ->
+            if (!node.isVisibleToUser) false else {
+                val label = nodeText(node).trim().removePrefix("@").trim()
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                normalize(label) == wanted && bounds.width() > 0 && bounds.height() > 0 &&
+                    bounds.top <= screen.top + (screen.height() * 0.45f).toInt()
+            }
+        }.isNotEmpty()
+    }
+
+    private fun stopFetch(
+        message: String,
+        normalCompletion: Boolean = false,
+        returnToInbox: Boolean = true
+    ) {
         // Only TikTok's recognized end-of-list banner is a normal Fetch finish.
         // Manual stops and every error path keep the default false value.
         val autoSelectAfterNormalCompletion = normalCompletion && fetchRunning
@@ -708,13 +756,15 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         fetchedStreamNames.clear()
         toast(message)
-        // When Fetch ends while a TikTok LIVE is open, perform one Back press
-        // so TikTok returns to Inbox. Do not back out of Inbox or another app.
-        handler.postDelayed({
-            if (isTikTokForeground() && isInsideTikTokLive()) {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-            }
-        }, 300L)
+        // Existing manual/error/normal stops retain their Back-to-Inbox behavior.
+        // Threshold navigation opts out because beginNavigation owns that handoff.
+        if (returnToInbox) {
+            handler.postDelayed({
+                if (isTikTokForeground() && isInsideTikTokLive()) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
+            }, 300L)
+        }
         // Let the existing Back-to-Inbox handoff settle before navigation.
         if (autoSelectAfterNormalCompletion) {
             handler.postDelayed({
@@ -2025,6 +2075,8 @@ class TikTokNavigationService : AccessibilityService() {
         const val ACTION_NAVIGATE = "com.cgparanoia.giveawaytracker.NAVIGATE_TIKTOK_STREAM"
         const val ACTION_FETCH_START = "com.cgparanoia.giveawaytracker.START_FETCH_AUTOMATION"
         const val ACTION_FETCH_STOP = "com.cgparanoia.giveawaytracker.STOP_FETCH_AUTOMATION"
+        const val ACTION_FETCH_THRESHOLD_ALERT = "com.cgparanoia.giveawaytracker.FETCH_THRESHOLD_ALERT"
+        const val EXTRA_FETCH_THRESHOLD_STREAM_NAME = "fetch_threshold_stream_name"
         const val ACTION_FETCH_STATE_CHANGED = "com.cgparanoia.giveawaytracker.FETCH_STATE_CHANGED"
         const val EXTRA_FETCH_RUNNING = "fetch_running"
         const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
