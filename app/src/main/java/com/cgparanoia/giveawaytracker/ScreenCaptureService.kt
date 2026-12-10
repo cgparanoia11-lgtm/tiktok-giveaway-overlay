@@ -404,8 +404,9 @@ class ScreenCaptureService : Service() {
         val line = result.textBlocks.flatMap { it.lines }.filter { item ->
             val bounds = item.boundingBox ?: return@filter false
             val actual = normalizeChannelName(item.text)
-            bounds.top <= height * 0.23f && bounds.left <= width * 0.55f &&
-                wanted.length >= 4 && actual.contains(wanted)
+            val insideTarget = if (target != null) target.contains(bounds.centerX(),bounds.centerY())
+                else bounds.top <= height * 0.23f && bounds.left <= width * 0.55f
+            insideTarget && wanted.length >= 4 && actual.contains(wanted)
         }.minByOrNull { item ->
             kotlin.math.abs(normalizeChannelName(item.text).length - wanted.length)
         } ?: return null
