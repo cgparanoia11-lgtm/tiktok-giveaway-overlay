@@ -179,15 +179,15 @@ class TikTokNavigationService : AccessibilityService() {
         val timeout = Runnable {
             fetchTimerTimeout = null
             if (fetchRunning && step == Step.FETCH_WAIT_TIMER) {
-                toast("No giveaway timer found within 7 seconds. Swiping to the next channel…")
+                toast("No giveaway timer found within 8 seconds. Swiping to the next channel…")
                 advanceFetchToNextLive()
             }
         }
         fetchTimerTimeout = timeout
-        handler.postDelayed(timeout, 7_000L)
+        handler.postDelayed(timeout, 8_000L)
     }
 
-    // A channel gets up to 7 seconds to open as a LIVE. If it does not,
+    // A channel gets up to 8 seconds to open as a LIVE. If it does not,
     // Fetch still advances with the same upward swipe instead of stopping.
     private fun startFetchLiveOpenTimeout() {
         cancelFetchTimerTimeout()
@@ -195,12 +195,12 @@ class TikTokNavigationService : AccessibilityService() {
             fetchTimerTimeout = null
             if (fetchRunning && (step == Step.FETCH_VERIFY_LIVE ||
                     step == Step.FETCH_SETTLING_NEXT_LIVE)) {
-                toast("No LIVE opened within 7 seconds. Swiping to the next channel…")
+                toast("No LIVE opened within 8 seconds. Swiping to the next channel…")
                 advanceFetchToNextLive()
             }
         }
         fetchTimerTimeout = timeout
-        handler.postDelayed(timeout, 7_000L)
+        handler.postDelayed(timeout, 8_000L)
     }
 
     private fun cancelFetchTimerTimeout() {
@@ -359,7 +359,7 @@ class TikTokNavigationService : AccessibilityService() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 if (!fetchRunning || step != Step.FETCH_ADVANCING) return
                 // Keep OCR broadcasts gated while TikTok transitions to the next
-                // LIVE. Only begin the 7-second scan after the new LIVE view is ready.
+                // LIVE. Only begin the 8-second scan after the new LIVE view is ready.
                 step = Step.FETCH_SETTLING_NEXT_LIVE
                 startFetchLiveOpenTimeout()
                 handler.postDelayed({ verifyNextFetchLive() }, 1400L)
@@ -393,10 +393,10 @@ class TikTokNavigationService : AccessibilityService() {
         if (isInsideTikTokLive()) {
             cancelFetchTimerTimeout()
             step = Step.FETCH_WAIT_TIMER
-            toast("Next LIVE is ready. Scanning for a giveaway timer (7 seconds)…")
+            toast("Next LIVE is ready. Scanning for a giveaway timer (8 seconds)…")
             startFetchTimerTimeout()
         } else {
-            // Keep checking during the 7-second LIVE-open window. Its timeout
+            // Keep checking during the 8-second LIVE-open window. Its timeout
             // owns the fallback and will trigger the upward swipe automatically.
             handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 400L)
         }
@@ -411,10 +411,10 @@ class TikTokNavigationService : AccessibilityService() {
         if (isInsideTikTokLive()) {
             cancelFetchTimerTimeout()
             step = Step.FETCH_WAIT_TIMER
-            toast("LIVE opened. Scanning for a giveaway timer (7 seconds)…")
+            toast("LIVE opened. Scanning for a giveaway timer (8 seconds)…")
             startFetchTimerTimeout()
         } else {
-            // A non-LIVE Inbox item is not a fatal error. The 7-second
+            // A non-LIVE Inbox item is not a fatal error. The 8-second
             // live-open timeout will advance to the next channel by swiping.
             handler.postDelayed({ verifyFetchLiveOpened(attempt + 1) }, 400L)
         }
@@ -1701,10 +1701,32 @@ class TikTokNavigationService : AccessibilityService() {
         return super.onKeyEvent(event)
     }
 
+    private fun hasRecommendedLiveBanner(root: AccessibilityNodeInfo): Boolean {
+        val wanted = "watch recommended live streams"
+        fun visit(node: AccessibilityNodeInfo?): Boolean {
+            if (node == null) return false
+            val text = node.text?.toString().orEmpty()
+            val description = node.contentDescription?.toString().orEmpty()
+            if (normalize("$text $description").contains(normalize(wanted))) return true
+            for (i in 0 until node.childCount) {
+                if (visit(node.getChild(i))) return true
+            }
+            return false
+        }
+        return visit(root)
+    }
+
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
-        // TikTok can expose transient recommendation-banner text in its accessibility
-        // tree even when no blocking dialog is visible. Never stop Fetch based on that
-        // text; it is not a reliable signal that navigation has failed.
+        // The TikTok recommendation banner is a terminal Fetch signal. Stop
+        // immediately when its visible accessibility text appears; do not swipe.
+        if (fetchRunning && event?.packageName?.toString() == TIKTOK_PACKAGE) {
+            val root = rootInActiveWindow
+            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                hasRecommendedLiveBanner(root)) {
+                stopFetch("TikTok recommended LIVE streams. Fetch stopped; your HUD entries are preserved.")
+                return
+            }
+        }
         // A cold launch may publish the TikTok window event before its root is
         // readable. Start the same pending navigation from that event; openInbox
         // retries until TikTok's Accessibility tree is ready.
