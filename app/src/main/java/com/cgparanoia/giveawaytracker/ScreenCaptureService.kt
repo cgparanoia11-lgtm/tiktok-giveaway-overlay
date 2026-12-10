@@ -160,7 +160,7 @@ class ScreenCaptureService : Service() {
                 } else if (target == null) {
                     findStreamerName(fullResult, width, height, null)
                 } else ""
-                            val name=if(streamTarget!=null && candidate.isBlank()) {
+                            val name=if(target!=null && candidate.isBlank()) {
                                 resetStreamerNameStabilizer()
                                 ""
                             } else stabilizeStreamerName(candidate)
