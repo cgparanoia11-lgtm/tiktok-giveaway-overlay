@@ -561,16 +561,10 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
 
-        // If Accessibility never exposes carousel labels, preserve the prior
-        // scan path after a bounded settling delay; the existing scanner still
-        // owns all target verification and tap decisions.
+        // Do not scan a carousel that is still changing or unreadable.
+        // Stop safely rather than risk acting on thumbnails mid-reposition.
         if (elapsed >= 3000L) {
-            if (signature.isNotBlank()) {
-                toast("Carousel settling window ended; starting the existing scan…")
-                scanInboxStreamList(0)
-            } else {
-                fail("Inbox carousel didn't become readable after refresh; stopped before scanning")
-            }
+            fail("Inbox carousel didn't settle after refresh; stopped before scanning")
             return
         }
 
