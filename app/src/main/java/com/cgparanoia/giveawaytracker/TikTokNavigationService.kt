@@ -498,8 +498,8 @@ class TikTokNavigationService : AccessibilityService() {
         val elapsed = android.os.SystemClock.elapsedRealtime() - refreshStartedAt
         if (refreshIndicatorSeen && !indicatorVisible) {
             refreshObservationActive = false
-            toast("Inbox refresh completed; scanning the LIVE carousel…")
-            scanInboxStreamList(0)
+            toast("Inbox refresh completed; waiting for the carousel to settle…")
+            waitForInboxCarouselSettled()
             return
         }
 
@@ -507,8 +507,8 @@ class TikTokNavigationService : AccessibilityService() {
             .getInt("automation_wait_time_seconds", 3).coerceIn(1, 5) * 1000L
         if (!refreshIndicatorSeen && elapsed >= fallbackMs) {
             refreshObservationActive = false
-            toast("Refresh indicator unavailable; continuing after fallback wait…")
-            scanInboxStreamList(0)
+            toast("Refresh indicator unavailable; allowing the carousel to settle…")
+            waitForInboxCarouselSettled()
             return
         }
 
@@ -519,6 +519,64 @@ class TikTokNavigationService : AccessibilityService() {
         }
 
         handler.postDelayed({ pollInboxRefreshCompletion() }, 100L)
+    }
+
+    /**
+     * After pull-to-refresh completes, wait until the visible Inbox carousel
+     * names stop changing before beginning the existing target scan/swipe loop.
+     * This is deliberately isolated from the scan, match, and tap logic.
+     */
+    private fun waitForInboxCarouselSettled(
+        previousSignature: String = "",
+        stableSamples: Int = 0,
+        startedAt: Long = android.os.SystemClock.elapsedRealtime()
+    ) {
+        if (step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground while the Inbox carousel was settling")
+            return
+        }
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        val root = rootInActiveWindow
+        val signature = if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE) {
+            carouselVisibleNameSignature(root)
+        } else {
+            ""
+        }
+        val elapsed = now - startedAt
+        val nextStableSamples = if (signature.isNotBlank() && signature == previousSignature) {
+            stableSamples + 1
+        } else if (signature.isNotBlank()) {
+            1
+        } else {
+            0
+        }
+
+        // Require a readable, unchanged carousel across several samples and
+        // a minimum settling interval after refresh completion.
+        if (elapsed >= 600L && nextStableSamples >= 3) {
+            toast("Inbox carousel settled; scanning for $targetName…")
+            scanInboxStreamList(0)
+            return
+        }
+
+        // If Accessibility never exposes carousel labels, preserve the prior
+        // scan path after a bounded settling delay; the existing scanner still
+        // owns all target verification and tap decisions.
+        if (elapsed >= 3000L) {
+            if (signature.isNotBlank()) {
+                toast("Carousel settling window ended; starting the existing scan…")
+                scanInboxStreamList(0)
+            } else {
+                fail("Inbox carousel didn't become readable after refresh; stopped before scanning")
+            }
+            return
+        }
+
+        handler.postDelayed({
+            waitForInboxCarouselSettled(signature, nextStableSamples, startedAt)
+        }, 150L)
     }
 
     private fun isRefreshIndicatorVisible(root: AccessibilityNodeInfo): Boolean {
