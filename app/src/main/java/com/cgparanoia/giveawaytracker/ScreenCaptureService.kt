@@ -104,38 +104,19 @@ class ScreenCaptureService : Service() {
             processing=true;lastScanAt=now
             val bitmap=imageToBitmap(image);image.close()
             if(bitmap==null){processing=false;return@setOnImageAvailableListener}
-            recognizer.process(InputImage.fromBitmap(bitmap,0))
+            // Use one OCR result for the whole captured frame. Timer recognition
+            // remains full-screen; streamer-name selection and thumbnail extraction
+            // are constrained by the saved target rectangle inside that same frame.
+            // This preserves the original single-frame timer/name/thumbnail handoff
+            // and avoids a second asynchronous OCR pass that could lose the pairing.
+            recognizer.process(InputImage.fromBitmap(bitmap, 0))
                 .addOnSuccessListener { fullResult ->
                     val target = streamTargetRect(width, height)
-                    if (target == null) {
-                        handleRecognizedFrame(bitmap, fullResult, fullResult, width, height, null, bitmap, capturedAt)
-                        bitmap.recycle()
-                        processing = false
-                    } else {
-                        val targetBitmap = try {
-                            Bitmap.createBitmap(bitmap, target.left, target.top, target.width(), target.height())
-                        } catch (_: Exception) {
-                            null
-                        }
-                        if (targetBitmap == null) {
-                            handleRecognizedFrame(bitmap, fullResult, null, width, height, target, null, capturedAt)
-                            bitmap.recycle()
-                            processing = false
-                        } else {
-                            recognizer.process(InputImage.fromBitmap(targetBitmap, 0))
-                                .addOnSuccessListener { streamResult ->
-                                    handleRecognizedFrame(bitmap, fullResult, streamResult, width, height, target, targetBitmap, capturedAt)
-                                }
-                                .addOnFailureListener {
-                                    handleRecognizedFrame(bitmap, fullResult, null, width, height, target, targetBitmap, capturedAt)
-                                }
-                                .addOnCompleteListener {
-                                    targetBitmap.recycle()
-                                    bitmap.recycle()
-                                    processing = false
-                                }
-                        }
-                    }
+                    handleRecognizedFrame(
+                        bitmap, fullResult, fullResult, width, height, target, bitmap, capturedAt
+                    )
+                    bitmap.recycle()
+                    processing = false
                 }
                 .addOnFailureListener {
                     bitmap.recycle()
@@ -166,11 +147,9 @@ class ScreenCaptureService : Service() {
                             val now=SystemClock.elapsedRealtime()
                             val detectedSeconds=findGiveawayTime(fullResult,width,height)
                             
-                            val candidate = if (target != null && streamResult != null) {
-                    findStreamerName(streamResult, target.width(), target.height(), android.graphics.Rect(0, 0, target.width(), target.height()))
-                } else if (target == null) {
-                    findStreamerName(fullResult, width, height, null)
-                } else ""
+                            // OCR coordinates stay in full-screen bitmap space. The
+                            // target rectangle filters which name line may identify a stream.
+                            val candidate = findStreamerName(fullResult, width, height, target)
                             val candidateKey=normalizeChannelName(candidate)
                             if(candidateKey.isNotBlank()) {
                                 val samePendingCandidate=pendingTimerCandidateKey.isNotBlank() && namesLikelySameChannel(pendingTimerCandidateKey,candidateKey)
@@ -187,19 +166,11 @@ class ScreenCaptureService : Service() {
                                 getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
                                     .contains("thumbnail_v4_$thumbnailKey")
                             val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank() &&
-                                streamBitmap != null && streamResult != null &&
                                 thumbnailKey != lastThumbnailName && !thumbnailAlreadyCached) {
-                                // Use the exact same bitmap and OCR coordinate space that produced
-                                // the stream name. When targeting is enabled, this bitmap is the
-                                // selected screen crop, so thumbnail pixels outside it are
-                                // physically unavailable to this routine.
+                                // Extract from the same full-screen frame and OCR result,
+                                // but reject any avatar crop extending outside the target box.
                                 createStreamerThumbnail(
-                                    streamBitmap,
-                                    streamResult,
-                                    candidate,
-                                    streamBitmap.width,
-                                    streamBitmap.height,
-                                    android.graphics.Rect(0, 0, streamBitmap.width, streamBitmap.height)
+                                    bitmap, fullResult, candidate, width, height, target
                                 )
                             } else null
                             val stableKey=normalizeChannelName(name)
