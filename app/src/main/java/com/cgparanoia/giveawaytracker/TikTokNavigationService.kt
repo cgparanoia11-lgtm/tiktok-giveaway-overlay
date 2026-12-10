@@ -2137,14 +2137,21 @@ class TikTokNavigationService : AccessibilityService() {
                 toast("Monitor couldn't verify Send comment because TikTok's screen was no longer available. No repeat tap.")
                 return@postDelayed
             }
-            if (!isMonitorCommentWindowVisible(freshRoot)) {
+            val currentButton = findMonitorSendCommentButton(freshRoot)
+            if (currentButton == null) {
                 monitorSendCommentInProgress = false
-                android.util.Log.i("GivvyMonitor", "Send comment accessibility action verified: button/window changed")
+                android.util.Log.i("GivvyMonitor", "Send comment button disappeared after Accessibility action")
                 toast("Monitor confirmed Send comment was activated.")
                 return@postDelayed
             }
-            // The original accessibility action did not change the visible button.
-            // Re-find its current bounds before the single coordinate fallback.
+            if (!currentButton.isEnabled) {
+                monitorSendCommentInProgress = false
+                android.util.Log.i("GivvyMonitor", "Send comment button became disabled; fallback suppressed")
+                toast("Send comment changed state after the Accessibility click. No fallback tap was sent.")
+                return@postDelayed
+            }
+            // Only use coordinate fallback if the same button remains visible and enabled.
+            // Re-find its current bounds immediately before the one allowed fallback.
             dispatchMonitorSendCommentFallback(freshRoot)
         }, if (accessibilityAccepted) 550L else 180L)
     }
@@ -2229,7 +2236,12 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         val button = findMonitorSendCommentButton(root)
-        val bounds = button?.let { findMonitorSendCommentTapBounds(it, root) }
+        if (button == null || !button.isEnabled) {
+            monitorSendCommentInProgress = false
+            toast("Send comment is no longer enabled. No coordinate tap was sent.")
+            return
+        }
+        val bounds = findMonitorSendCommentTapBounds(button, root)
         val screen = Rect()
         root.getBoundsInScreen(screen)
         if (bounds == null || !isSafeMonitorSendCommentBounds(bounds, screen)) {
