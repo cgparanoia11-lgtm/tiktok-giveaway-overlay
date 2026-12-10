@@ -104,7 +104,7 @@ class TikTokNavigationService : AccessibilityService() {
                     intent.getBooleanExtra(EXTRA_FETCH_STREAM_ALREADY_PRESENT, false)
                 )
                 ACTION_FETCH_RECOMMENDED_LIVE_BANNER -> if (fetchRunning) {
-                    stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.")
+                    stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
                 }
                 ScreenCaptureService.ACTION_TIMER_DETECTED -> onFetchTransferDetected(
                     intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
@@ -689,7 +689,10 @@ class TikTokNavigationService : AccessibilityService() {
         else toast("Opening the LIVE stream just left of carousel center: ${first.second}")
     }
 
-    private fun stopFetch(message: String) {
+    private fun stopFetch(message: String, normalCompletion: Boolean = false) {
+        // Only TikTok's recognized end-of-list banner is a normal Fetch finish.
+        // Manual stops and every error path keep the default false value.
+        val autoSelectAfterNormalCompletion = normalCompletion && fetchRunning
         cancelFetchTimerTimeout()
         cancelFetchTransferCheck()
         cancelFetchHudDuplicateWatch()
@@ -712,6 +715,12 @@ class TikTokNavigationService : AccessibilityService() {
                 performGlobalAction(GLOBAL_ACTION_BACK)
             }
         }, 300L)
+        // Let the existing Back-to-Inbox handoff settle before navigation.
+        if (autoSelectAfterNormalCompletion) {
+            handler.postDelayed({
+                if (!fetchRunning) sendBroadcast(Intent(ACTION_FETCH_AUTO_SELECT_SHORTEST).setPackage(packageName))
+            }, 1000L)
+        }
     }
 
     private fun publishFetchState(running: Boolean) {
@@ -1937,7 +1946,7 @@ class TikTokNavigationService : AccessibilityService() {
             val root = rootInActiveWindow
             if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
                 hasRecommendedLiveBanner(root)) {
-                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.")
+                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
                 return
             }
             handler.postDelayed(this, 300L)
@@ -1954,7 +1963,7 @@ class TikTokNavigationService : AccessibilityService() {
             if (containsRecommendedBannerText(eventText) ||
                 (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
                     hasRecommendedLiveBanner(root))) {
-                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.")
+                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
                 return
             }
         }
