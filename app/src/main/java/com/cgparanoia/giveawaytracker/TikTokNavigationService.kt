@@ -28,6 +28,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var fetchTransferCheckRunnable: Runnable? = null
     private var pendingFetchTransferKey = ""
     private var fetchTransferReceiptConfirmed = false
+    private var pendingFetchPinkBagDetected = false
     private var lastNavigationRequestAt = 0L
     // Keep the original thumbnail request alive while TikTok cold-starts.
     private var coldLaunchPending = false
@@ -89,7 +90,10 @@ class TikTokNavigationService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 ACTION_FETCH_STREAM_ADDED -> onFetchStreamAdded(intent.getStringExtra(EXTRA_FETCH_STREAM_NAME).orEmpty())
-                ScreenCaptureService.ACTION_TIMER_DETECTED -> onFetchTransferDetected(intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty())
+                ScreenCaptureService.ACTION_TIMER_DETECTED -> onFetchTransferDetected(
+                    intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
+                    intent.getBooleanExtra(ScreenCaptureService.EXTRA_PINK_GIVEAWAY_BAG, false)
+                )
                 ACTION_FETCH_STOP -> if (fetchRunning) {
                     stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
@@ -206,8 +210,8 @@ class TikTokNavigationService : AccessibilityService() {
 
     // The raw timer event starts a bounded receipt window. OverlayService sends
     // ACTION_FETCH_STREAM_ADDED only after it has accepted the stream into the HUD.
-    private fun onFetchTransferDetected(name: String) {
-        beginFetchTransferVerification(name, receiptConfirmed = false)
+    private fun onFetchTransferDetected(name: String, pinkBagDetected: Boolean) {
+        beginFetchTransferVerification(name, receiptConfirmed = false, pinkBagDetected = pinkBagDetected)
     }
 
     private fun onFetchStreamAdded(name: String) {
@@ -215,25 +219,43 @@ class TikTokNavigationService : AccessibilityService() {
         val key = normalize(name)
         if (key.isBlank()) return
         val isNew = fetchedStreamNames.add(key)
-        beginFetchTransferVerification(name, receiptConfirmed = true)
+        beginFetchTransferVerification(name, receiptConfirmed = true, pinkBagDetected = false)
         if (isNew) toast("Giveaway timer found. Added $name to the HUD. Checking overlay receipt…")
     }
 
-    private fun beginFetchTransferVerification(name: String, receiptConfirmed: Boolean) {
+    private fun beginFetchTransferVerification(
+        name: String,
+        receiptConfirmed: Boolean,
+        pinkBagDetected: Boolean = false
+    ) {
         if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
         val key = normalize(name)
         if (key.isBlank()) return
         if (pendingFetchTransferKey == key) {
             if (receiptConfirmed) fetchTransferReceiptConfirmed = true
+            if (pinkBagDetected && !pendingFetchPinkBagDetected) {
+                pendingFetchPinkBagDetected = true
+                fetchTransferCheckRunnable?.let { handler.removeCallbacks(it) }
+                schedulePinkBagReceiptCheck(key, elapsedMs = 0L)
+            }
             return
         }
         cancelFetchTimerTimeout()
         cancelFetchTransferCheck()
         pendingFetchTransferKey = key
         fetchTransferReceiptConfirmed = receiptConfirmed
+        pendingFetchPinkBagDetected = pinkBagDetected
 
-        // Check the overlay's receipt after one second. If no acknowledgement
-        // arrived, allow one final second, then continue regardless.
+        if (pinkBagDetected) {
+            // A visible pink giveaway bag gets up to five seconds for the HUD
+            // to acknowledge the transfer. Check frequently and advance as
+            // soon as the HUD confirms; the five-second limit is absolute.
+            schedulePinkBagReceiptCheck(key, elapsedMs = 0L)
+            return
+        }
+
+        // No pink bag: preserve the established one-second check plus one
+        // final second of grace, then continue regardless.
         val firstCheck = Runnable {
             fetchTransferCheckRunnable = null
             if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || pendingFetchTransferKey != key) return@Runnable
@@ -259,11 +281,30 @@ class TikTokNavigationService : AccessibilityService() {
         handler.postDelayed(firstCheck, 1_000L)
     }
 
+    private fun schedulePinkBagReceiptCheck(key: String, elapsedMs: Long) {
+        val check = Runnable {
+            fetchTransferCheckRunnable = null
+            if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || pendingFetchTransferKey != key) return@Runnable
+            if (fetchTransferReceiptConfirmed) {
+                toast("Pink giveaway detected. HUD transfer confirmed; fetching the next LIVE…")
+                advanceFetchToNextLive()
+            } else if (elapsedMs >= 4_750L) {
+                toast("Pink giveaway detected, but no HUD entry appeared within 5 seconds. Continuing Fetch anyway…")
+                advanceFetchToNextLive()
+            } else {
+                schedulePinkBagReceiptCheck(key, elapsedMs + 250L)
+            }
+        }
+        fetchTransferCheckRunnable = check
+        handler.postDelayed(check, 250L)
+    }
+
     private fun cancelFetchTransferCheck() {
         fetchTransferCheckRunnable?.let { handler.removeCallbacks(it) }
         fetchTransferCheckRunnable = null
         pendingFetchTransferKey = ""
         fetchTransferReceiptConfirmed = false
+        pendingFetchPinkBagDetected = false
     }
 
     private fun advanceFetchToNextLive() {
