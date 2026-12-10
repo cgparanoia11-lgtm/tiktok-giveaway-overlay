@@ -1262,7 +1262,7 @@ class OverlayService : Service() {
    canvas.drawRect(rect,stroke)
    canvas.drawCircle(rect.right,rect.bottom,dp(14).toFloat(),handle)
    val label=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE;textSize=dp(12).toFloat();setShadowLayer(3f,1f,1f,Color.BLACK) }
-   canvas.drawText("GIVEAWAY TARGET",rect.left+dp(3),rect.top-dp(7).coerceAtMost(-dp(7)).toFloat(),label)
+   canvas.drawText("GIVEAWAY TARGET",rect.left+dp(3),rect.top+dp(16).toFloat(),label)
    val tapLabel=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE;textSize=dp(9).toFloat();setShadowLayer(3f,1f,1f,Color.BLACK) }
    canvas.drawText("TAP ZONE",rect.left+dp(3),rect.bottom-dp(4),tapLabel)
   }
