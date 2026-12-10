@@ -442,7 +442,7 @@ class OverlayService : Service() {
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),0,dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=FrameLayout(this).apply { minimumHeight=dp(53); setPadding(0,0,0,dp(3)) }
   val toolbarContent=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
-  // Compact matching text buttons: same 40dp height (about 3/4 toolbar).
+  // Build 399: compact 40x25dp Fetch and Monitor buttons with one-line labels.
   val fetchVisual=TextView(this).apply {
    text="Fetch"; textSize=8f; gravity=Gravity.CENTER; maxLines=1; isSingleLine=true; includeFontPadding=false
    typeface=android.graphics.Typeface.create("sans-serif-condensed",android.graphics.Typeface.BOLD)
