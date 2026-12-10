@@ -30,6 +30,15 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorTimerTapAttempted = false
     // One submission attempt per Monitor-selected giveaway window.
     private var monitorSendCommentAttempted = false
+    // One-shot diagnostics for the current Monitor run.
+    private var monitorCountdownDiagnosticShown = false
+    private var monitorTapDiagnosticShown = false
+    private val monitorTargetWatchRunnable = Runnable {
+        if (monitorAutoOpenPending && step == Step.MONITOR_WAIT_TIMER &&
+            !monitorCountdownDiagnosticShown) {
+            toast("Monitor verified the LIVE, but no giveaway countdown was detected in the target area yet. Still watching.")
+        }
+    }
     private val pendingHudExpiryClosures = mutableMapOf<String, Runnable>()
     private val monitorVerifyRunnable = object : Runnable {
         override fun run() {
@@ -120,7 +129,10 @@ class TikTokNavigationService : AccessibilityService() {
             monitorLastTimerTapAt = 0L
             monitorTimerTapAttempted = false
             monitorSendCommentAttempted = false
+            monitorCountdownDiagnosticShown = false
+            monitorTapDiagnosticShown = false
             handler.removeCallbacks(monitorVerifyRunnable)
+            handler.removeCallbacks(monitorTargetWatchRunnable)
             toast("Goblin navigation received: $name")
             beginNavigation(name)
         }
@@ -758,7 +770,10 @@ class TikTokNavigationService : AccessibilityService() {
         monitorLastTimerTapAt = 0L
         monitorTimerTapAttempted = false
         monitorSendCommentAttempted = false
+        monitorCountdownDiagnosticShown = false
+        monitorTapDiagnosticShown = false
         handler.removeCallbacks(monitorVerifyRunnable)
+        handler.removeCallbacks(monitorTargetWatchRunnable)
 
         if (alreadyOnTarget) {
             onMonitorNavigationLiveConfirmed("Fetch ended on the target LIVE. Monitor is taking over…")
@@ -1950,17 +1965,30 @@ class TikTokNavigationService : AccessibilityService() {
         }
         val labels = findNodes(root) { it.isVisibleToUser }.map { nodeText(it).lowercase() }
         val allText = labels.joinToString(" ")
-        // Monitor only needs to establish that TikTok is showing a LIVE room.
-        // OCR streamer-name matching is deliberately not a gate for giveaway tapping.
+        // Prefer visible room controls, but also accept the service's established
+        // LIVE-room heuristic. TikTok sometimes omits controls from visible-node
+        // enumeration even while rootInActiveWindow is already the LIVE room.
         val liveRoomSignals = listOf("comment", "gift", "share", "send", "viewer")
             .count { signal -> allText.contains(signal) }
-        if (liveRoomSignals >= 2) {
-            onMonitorNavigationLiveConfirmed("TikTok LIVE is open. Waiting for the on-screen giveaway timer…")
+        val establishedLiveRoomCheck = isInsideTikTokLive()
+        if (liveRoomSignals >= 2 || establishedLiveRoomCheck) {
+            android.util.Log.i(
+                "GivvyMonitor",
+                "LIVE verification passed; visibleSignals=$liveRoomSignals fallback=$establishedLiveRoomCheck attempt=$attempt"
+            )
+            onMonitorNavigationLiveConfirmed("Monitor verified TikTok LIVE. Waiting for the giveaway countdown…")
         } else if (monitorAutoOpenPending && attempt < 30 && isTikTokForeground()) {
-            // TikTok can finish its transition after the initial verification delay.
+            // Keep waiting for TikTok's accessibility tree to expose the room controls.
+            if (attempt == 8) {
+                toast("Monitor is on TikTok; still checking LIVE-room controls…")
+            }
             handler.postDelayed({ verifyLiveOpened(attempt + 1) }, 500L)
         } else {
-            fail("TikTok was opened, but I couldn't verify $targetName's LIVE. Check the screen before continuing.")
+            android.util.Log.w(
+                "GivvyMonitor",
+                "LIVE verification failed; visibleSignals=$liveRoomSignals fallback=$establishedLiveRoomCheck"
+            )
+            fail("TikTok was opened, but Monitor couldn't verify the LIVE-room controls. Check the screen before continuing.")
         }
     }
 
@@ -1972,8 +2000,10 @@ class TikTokNavigationService : AccessibilityService() {
         }
         step = Step.MONITOR_WAIT_TIMER
         monitorTimerTapInProgress = false
-        toast("$targetName's LIVE is open. Waiting for the giveaway timer on the stream…")
+        toast("$targetName's LIVE is open. Waiting for the giveaway countdown in the target area…")
         handler.removeCallbacks(monitorVerifyRunnable)
+        handler.removeCallbacks(monitorTargetWatchRunnable)
+        handler.postDelayed(monitorTargetWatchRunnable, 5000L)
         handler.post(monitorVerifyRunnable)
     }
 
@@ -1996,7 +2026,19 @@ class TikTokNavigationService : AccessibilityService() {
         val top = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_TOP, -1)
         val right = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_RIGHT, -1)
         val bottom = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_BOTTOM, -1)
-        if (left < 0 || top < 0 || right <= left || bottom <= top) return
+        if (left < 0 || top < 0 || right <= left || bottom <= top) {
+            if (!monitorCountdownDiagnosticShown) {
+                monitorCountdownDiagnosticShown = true
+                handler.removeCallbacks(monitorTargetWatchRunnable)
+                toast("Monitor received a giveaway countdown match, but its screen coordinates were missing.")
+            }
+            return
+        }
+        if (!monitorCountdownDiagnosticShown) {
+            monitorCountdownDiagnosticShown = true
+            handler.removeCallbacks(monitorTargetWatchRunnable)
+            toast("Monitor detected the giveaway countdown (" + intent.getIntExtra(ScreenCaptureService.EXTRA_SECONDS, -1) + "s). Preparing target tap…")
+        }
         val screen = Rect()
         root.getBoundsInScreen(screen)
         if (screen.width() <= 0 || screen.height() <= 0) return
@@ -2025,20 +2067,29 @@ class TikTokNavigationService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 85L)).build()
         monitorTimerTapInProgress = true
         monitorLastTimerTapAt = now
+        if (!monitorTapDiagnosticShown) {
+            monitorTapDiagnosticShown = true
+            toast("Monitor is tapping the detected giveaway countdown target…")
+        }
         val accepted = dispatchGesture(tap, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
                 monitorTimerTapAttempted = true
                 android.util.Log.i("GivvyMonitor", "tap dispatched; waiting for Send comment panel")
+                toast("Monitor tap completed. Checking for the giveaway window…")
                 handler.removeCallbacks(monitorVerifyRunnable)
                 handler.post(monitorVerifyRunnable)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
                 android.util.Log.w("GivvyMonitor", "tap cancelled; waiting for next countdown frame")
+                toast("Monitor's target tap was cancelled. Waiting for another countdown frame…")
             }
         }, handler)
-        if (!accepted) monitorTimerTapInProgress = false
+        if (!accepted) {
+            monitorTimerTapInProgress = false
+            toast("Android rejected Monitor's target tap gesture.")
+        }
     }
 
     private fun confirmMonitorGiveawayWindow(root: AccessibilityNodeInfo) {
@@ -2108,6 +2159,7 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun finishMonitorAttempt(message: String) {
         handler.removeCallbacks(monitorVerifyRunnable)
+        handler.removeCallbacks(monitorTargetWatchRunnable)
         monitorAutoOpenPending = false
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
@@ -2180,7 +2232,10 @@ class TikTokNavigationService : AccessibilityService() {
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
         monitorTimerTapAttempted = false
+        monitorCountdownDiagnosticShown = false
+        monitorTapDiagnosticShown = false
         handler.removeCallbacks(monitorVerifyRunnable)
+        handler.removeCallbacks(monitorTargetWatchRunnable)
         softScanPollingActive = false
         handler.removeCallbacks(softScanPollRunnable)
         softScanCandidateFound = false
