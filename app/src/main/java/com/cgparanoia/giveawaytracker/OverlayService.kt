@@ -71,6 +71,27 @@ class OverlayService : Service() {
  private var panelY=180
  private val settings by lazy { getSharedPreferences("overlay_settings", Context.MODE_PRIVATE) }
  private var targetingView: View?=null
+ private var fetchButtonVisual: TextView?=null
+ private var fetchAutomationActive=false
+ private val fetchStateReceiver = object : BroadcastReceiver() {
+  override fun onReceive(context:Context?, intent:Intent?) {
+   if(intent?.action==TikTokNavigationService.ACTION_FETCH_STATE) {
+    setFetchAutomationState(intent.getBooleanExtra(TikTokNavigationService.EXTRA_FETCH_RUNNING,false))
+   }
+  }
+ }
+ private fun setFetchAutomationState(active:Boolean) {
+  fetchAutomationActive=active
+  fetchButtonVisual?.let { view ->
+   view.background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+    if(active) intArrayOf(0xFFFF8585.toInt(),0xFFE53935.toInt(),0xFF9F1717.toInt())
+    else intArrayOf(0xFFD5FF85.toInt(),0xFF8FF52D.toInt(),0xFF4DAD16.toInt())).apply {
+     cornerRadius=dp(5).toFloat()
+     setStroke(dp(1),if(active)0xFFFFB0A8.toInt() else 0xFFCCFF8A.toInt())
+    }
+   view.setTextColor(if(active)Color.WHITE else 0xFF17300B.toInt())
+  }
+ }
  private fun saveSetting(key:String,value:Int){ settings.edit().putInt(key,value).apply() }
  private fun loadSettings(){
   // One-time migration: the previous default was 100%. Make the newly approved
@@ -352,6 +373,8 @@ class OverlayService : Service() {
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
   val manualFilter=IntentFilter(ScreenCaptureService.ACTION_MANUAL_ADD_RESULT)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(manualAddReceiver,manualFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(manualAddReceiver,manualFilter)
+  val fetchStateFilter=IntentFilter(TikTokNavigationService.ACTION_FETCH_STATE)
+  if(Build.VERSION.SDK_INT>=33) registerReceiver(fetchStateReceiver,fetchStateFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(fetchStateReceiver,fetchStateFilter)
   if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Givvy Goblin running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
   val b=TextView(this).apply {
    val appIcon=packageManager.getApplicationIcon(packageName)
@@ -420,6 +443,8 @@ class OverlayService : Service() {
    isClickable=false
    isFocusable=false
   }
+  fetchButtonVisual=fetchVisual
+  setFetchAutomationState(fetchAutomationActive)
   val fetch=FrameLayout(this).apply {
    contentDescription="Start Fetch automation"
    minimumWidth=dp(48)
@@ -454,8 +479,22 @@ class OverlayService : Service() {
     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName))
    }
   }
+  val stopFetch=TextView(this).apply {
+   text="STOP"; textSize=7f; gravity=Gravity.CENTER
+   typeface=android.graphics.Typeface.create("sans-serif-black",android.graphics.Typeface.BOLD)
+   setTextColor(Color.WHITE); setPadding(dp(5),dp(3),dp(5),dp(3))
+   background=GradientDrawable().apply { cornerRadius=dp(5).toFloat(); setColor(0xFF8B2525.toInt()); setStroke(dp(1),0xFFE36B6B.toInt()) }
+   contentDescription="Stop Fetch automation"
+   setOnClickListener {
+    if(!TikTokNavigationService.isConnected) {
+     Toast.makeText(this@OverlayService,"Fetch navigation service is not connected.",Toast.LENGTH_SHORT).show()
+    } else {
+     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP).setPackage(packageName))
+    }
+   }
+  }
   val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
-  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; val dragHandleLeft=View(this).apply { contentDescription="Drag left blank toolbar space to move overlay"; minimumHeight=dp(48) }; val dragHandleRight=View(this).apply { contentDescription="Drag right blank toolbar space to move overlay"; minimumHeight=dp(48) }; toolbar.addView(addCurrent); toolbar.addView(dragHandleLeft,LinearLayout.LayoutParams(0,dp(48),1f)); toolbar.addView(fetch,LinearLayout.LayoutParams(dp(48),dp(48))); toolbar.addView(dragHandleRight,LinearLayout.LayoutParams(0,dp(48),1f)); toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
+  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }; val dragHandleLeft=View(this).apply { contentDescription="Drag left blank toolbar space to move overlay"; minimumHeight=dp(48) }; val dragHandleRight=View(this).apply { contentDescription="Drag right blank toolbar space to move overlay"; minimumHeight=dp(48) }; toolbar.addView(addCurrent); toolbar.addView(dragHandleLeft,LinearLayout.LayoutParams(0,dp(48),1f)); toolbar.addView(fetch,LinearLayout.LayoutParams(dp(48),dp(48))); toolbar.addView(stopFetch,LinearLayout.LayoutParams(dp(44),dp(48))); toolbar.addView(dragHandleRight,LinearLayout.LayoutParams(0,dp(48),1f)); toolbar.addView(minimize); toolbar.addView(settings); box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
@@ -1372,6 +1411,6 @@ class OverlayService : Service() {
   }
   override fun onFinish(){}
  }.start()}
- override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchStateReceiver)}catch(_:Exception){};fetchButtonVisual=null;collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
