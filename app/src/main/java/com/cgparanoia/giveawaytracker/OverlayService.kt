@@ -511,8 +511,8 @@ class OverlayService : Service() {
    val groupLeft=(minimizeCenter/2f-groupWidth/2f).coerceAtLeast(0f)
    fetch.x=groupLeft
    monitor.x=groupLeft+dp(68)
-   fetch.y=dp(6)
-   monitor.y=dp(6)
+   fetch.y=dp(6).toFloat()
+   monitor.y=dp(6).toFloat()
   }
   box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
