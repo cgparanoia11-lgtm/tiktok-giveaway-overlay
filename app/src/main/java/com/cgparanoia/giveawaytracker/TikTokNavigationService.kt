@@ -28,6 +28,9 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorDeadlineElapsedRealtime = 0L
     private var monitorLastTimerTapAt = 0L
     private var monitorTimerTapAttempted = false
+    // Locks the giveaway-icon tap as soon as the first gesture is dispatched.
+    // This prevents repeated OCR timer broadcasts from toggling the window closed.
+    private var monitorGiveawayTapLocked = false
     // One submission attempt per Monitor-selected giveaway window.
     private var monitorSendCommentAttempted = false
     // One-shot diagnostics for the current Monitor run.
@@ -128,6 +131,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorDeadlineElapsedRealtime = intent.getLongExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L)
             monitorLastTimerTapAt = 0L
             monitorTimerTapAttempted = false
+            monitorGiveawayTapLocked = false
             monitorSendCommentAttempted = false
             monitorCountdownDiagnosticShown = false
             monitorTapDiagnosticShown = false
@@ -769,6 +773,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorDeadlineElapsedRealtime = deadlineElapsedRealtime
         monitorLastTimerTapAt = 0L
         monitorTimerTapAttempted = false
+        monitorGiveawayTapLocked = false
         monitorSendCommentAttempted = false
         monitorCountdownDiagnosticShown = false
         monitorTapDiagnosticShown = false
@@ -2008,7 +2013,8 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun handleMonitorTimerDetected(intent: Intent) {
-        if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER || monitorTimerTapInProgress) return
+        if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER ||
+            monitorTimerTapInProgress || monitorGiveawayTapLocked) return
         if (!isTikTokForeground()) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (monitorDeadlineElapsedRealtime > 0L && now >= monitorDeadlineElapsedRealtime) {
@@ -2065,6 +2071,9 @@ class TikTokNavigationService : AccessibilityService() {
         val path = Path().apply { moveTo(tapX, tapY) }
         val tap = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 85L)).build()
+        // Lock before dispatchGesture: another OCR broadcast can arrive before
+        // Android invokes the gesture callback. Never retry this target tap.
+        monitorGiveawayTapLocked = true
         monitorTimerTapInProgress = true
         monitorLastTimerTapAt = now
         if (!monitorTapDiagnosticShown) {
@@ -2165,6 +2174,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
         monitorTimerTapAttempted = false
+        monitorGiveawayTapLocked = false
         step = Step.IDLE
         toast(message)
     }
@@ -2232,6 +2242,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
         monitorTimerTapAttempted = false
+        monitorGiveawayTapLocked = false
         monitorCountdownDiagnosticShown = false
         monitorTapDiagnosticShown = false
         handler.removeCallbacks(monitorVerifyRunnable)
@@ -2272,6 +2283,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorDeadlineElapsedRealtime = 0L
             monitorLastTimerTapAt = 0L
             monitorTimerTapAttempted = false
+            monitorGiveawayTapLocked = false
             handler.removeCallbacks(monitorVerifyRunnable)
             toast("Goblin sequence cancelled by Back")
             return true
@@ -2360,6 +2372,7 @@ class TikTokNavigationService : AccessibilityService() {
         fetchRunning = false
         publishFetchState(false)
         monitorAutoOpenPending = false
+        monitorGiveawayTapLocked = false
         handler.removeCallbacks(monitorVerifyRunnable)
         step = Step.IDLE
     }
@@ -2381,6 +2394,7 @@ class TikTokNavigationService : AccessibilityService() {
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
         monitorAutoOpenPending = false
+        monitorGiveawayTapLocked = false
         handler.removeCallbacks(monitorVerifyRunnable)
         super.onDestroy()
     }
