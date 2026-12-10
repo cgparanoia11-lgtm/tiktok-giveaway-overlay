@@ -89,9 +89,6 @@ class TikTokNavigationService : AccessibilityService() {
                 ACTION_FETCH_STOP -> if (fetchRunning) {
                     stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
-                ACTION_FETCH_STOP_THRESHOLD_ALARM -> if (fetchRunning) {
-                    stopFetch("Timer threshold alarm activated. Fetch stopped; your HUD entries are preserved.")
-                }
             }
         }
     }
@@ -103,7 +100,6 @@ class TikTokNavigationService : AccessibilityService() {
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
             addAction(ACTION_FETCH_STOP)
-            addAction(ACTION_FETCH_STOP_THRESHOLD_ALARM)
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             registerReceiver(requestReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -208,6 +204,17 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         step = Step.FETCH_ADVANCING
+        performFetchNextLiveSwipe()
+    }
+
+    // TikTok occasionally interrupts accessibility gestures during its LIVE
+    // transition. Retry the same established swipe twice before giving up.
+    private fun performFetchNextLiveSwipe(attempt: Int = 0) {
+        if (!fetchRunning || step != Step.FETCH_ADVANCING) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
+            return
+        }
         val metrics = android.util.DisplayMetrics()
         @Suppress("DEPRECATION")
         (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(metrics)
@@ -226,10 +233,23 @@ class TikTokNavigationService : AccessibilityService() {
                 handler.postDelayed({ verifyNextFetchLive() }, 1400L)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                if (fetchRunning) stopFetch("TikTok cancelled the page swipe. Fetch stopped; your HUD entries are preserved.")
+                if (!fetchRunning || step != Step.FETCH_ADVANCING) return
+                if (attempt < 2) {
+                    toast("Swipe was interrupted. Retrying the next-channel swipe…")
+                    handler.postDelayed({ performFetchNextLiveSwipe(attempt + 1) }, 550L)
+                } else {
+                    stopFetch("TikTok interrupted three next-channel swipes. Fetch stopped; your HUD entries are preserved.")
+                }
             }
         }, handler)
-        if (!accepted) stopFetch("Android rejected the vertical page swipe. Fetch stopped.")
+        if (!accepted) {
+            if (attempt < 2) {
+                toast("Swipe wasn't accepted. Retrying the next-channel swipe…")
+                handler.postDelayed({ performFetchNextLiveSwipe(attempt + 1) }, 550L)
+            } else {
+                stopFetch("Android rejected three next-channel swipe attempts. Fetch stopped; your HUD entries are preserved.")
+            }
+        }
     }
 
     private fun verifyNextFetchLive(attempt: Int = 0) {
@@ -242,7 +262,7 @@ class TikTokNavigationService : AccessibilityService() {
             step = Step.FETCH_WAIT_TIMER
             toast("Next LIVE is ready. Scanning for a giveaway timer (7 seconds)…")
             startFetchTimerTimeout()
-        } else if (attempt < 12) {
+        } else if (attempt < 25) {
             handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 400L)
         } else {
             stopFetch("The swipe completed, but the next LIVE could not be verified. Fetch stopped; your HUD entries are preserved.")
