@@ -154,15 +154,55 @@ class TikTokNavigationService : AccessibilityService() {
             launchTikTokForFetch()
             return
         }
-        if (isInsideTikTokLive()) {
+        val currentRoot = rootInActiveWindow
+        if (currentRoot != null && currentRoot.packageName?.toString() == TIKTOK_PACKAGE &&
+            isInboxHeadingVisible(currentRoot)) {
+            openInbox(allowLoadWait = true)
+        } else if (isInsideTikTokLive()) {
             if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
                 stopFetch("Android couldn't leave the current LIVE to open Inbox.")
                 return
             }
-            handler.postDelayed({ if (fetchRunning && step == Step.OPEN_INBOX) openInbox(allowLoadWait = true) }, 800L)
+            // Wait for TikTok to finish leaving the room before opening Inbox.
+            handler.postDelayed({ if (fetchRunning && step == Step.OPEN_INBOX) fetchContinueAfterBack(0) }, 1100L)
         } else {
             openInbox(allowLoadWait = true)
         }
+    }
+
+    private fun isInboxHeadingVisible(root: AccessibilityNodeInfo): Boolean {
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        return findNodes(root) { nodeText(it).equals("Inbox", ignoreCase = true) }.any { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() <= screen.top + (screen.height() * 0.30f).toInt()
+        }
+    }
+
+    private fun fetchContinueAfterBack(attempt: Int) {
+        if (!fetchRunning || step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground while returning to Inbox.")
+            return
+        }
+        val root = rootInActiveWindow
+        if (root != null && isInboxHeadingVisible(root)) {
+            openInbox(allowLoadWait = true)
+            return
+        }
+        // If TikTok is still showing the LIVE room, retry Back. Once the room
+        // has closed, let openInbox use the actual bottom Inbox tab.
+        if (isInsideTikTokLive() && attempt < 2) {
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                stopFetch("Android couldn't finish leaving the current LIVE.")
+                return
+            }
+            handler.postDelayed({ fetchContinueAfterBack(attempt + 1) }, 900L)
+            return
+        }
+        openInbox(allowLoadWait = true)
     }
 
     private fun launchTikTokForFetch() {
@@ -219,7 +259,20 @@ class TikTokNavigationService : AccessibilityService() {
     // The raw timer event starts a bounded receipt window. OverlayService sends
     // ACTION_FETCH_STREAM_ADDED only after it has accepted the stream into the HUD.
     private fun onFetchTransferDetected(name: String, pinkBagDetected: Boolean) {
+        if (hudAlreadyContains(name)) {
+            toast("$name is already in the HUD. Skipping the giveaway scan and moving on…")
+            advanceFetchToNextLive()
+            return
+        }
         beginFetchTransferVerification(name, receiptConfirmed = false, pinkBagDetected = pinkBagDetected)
+    }
+
+    private fun hudAlreadyContains(name: String): Boolean {
+        val key = normalize(name)
+        if (key.isBlank()) return false
+        val names = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getStringSet("active_hud_names", emptySet()) ?: emptySet()
+        return names.any { normalize(it) == key }
     }
 
     private fun onFetchStreamAdded(name: String, alreadyPresent: Boolean) {
@@ -227,7 +280,7 @@ class TikTokNavigationService : AccessibilityService() {
         val key = normalize(name)
         if (key.isBlank()) return
         val isNew = fetchedStreamNames.add(key)
-        if (alreadyPresent) {
+        if (alreadyPresent || hudAlreadyContains(name)) {
             // OverlayService has confirmed this channel already had a HUD row.
             // No transfer/receipt wait is needed; move on immediately.
             toast("$name is already in the HUD. Skipping to the next LIVE…")
@@ -674,9 +727,12 @@ class TikTokNavigationService : AccessibilityService() {
         if (root.packageName?.toString() != TIKTOK_PACKAGE) return false
         val labels = findNodes(root) { true }.map { nodeText(it).lowercase() }
         val allText = labels.joinToString(" ")
-        val roomSignals = listOf("comment", "gift", "share", "send", "viewer")
-            .count { signal -> allText.contains(signal) }
-        return roomSignals >= 2
+        val roomSignals = listOf(
+            "comment", "gift", "share", "send", "viewer", "live chat",
+            "say something", "send a message", "likes", "follow"
+        ).count { signal -> allText.contains(signal) }
+        val liveLabelVisible = allText.contains("live")
+        return roomSignals >= 2 || (liveLabelVisible && roomSignals >= 1)
     }
 
     private fun verifySavedLiveOrFallback(handle: String) {
