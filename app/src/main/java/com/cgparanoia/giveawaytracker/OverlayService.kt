@@ -67,6 +67,8 @@ class OverlayService : Service() {
  private var settingsDialog:AlertDialog?=null
  private var fetchRunningUi=false
  private var fetchStatusView:ImageView?=null
+  private var monitorStatusView:TextView?=null
+  private var monitorEnabledUi=false
  private var opacity=210
  private var panelWidth=300
  private var panelHeight=420
@@ -180,6 +182,16 @@ class OverlayService : Service() {
   // Use the same navigation action as tapping this row's thumbnail.
   openStreamInTikTok(selected.name)
  }
+ private fun applyMonitorButtonAppearance() {
+  monitorEnabledUi=settings.getBoolean("monitor_enabled",monitorEnabledUi)
+  val label=monitorStatusView ?: return
+  label.text="Monitor"
+  label.alpha=if(monitorEnabledUi)1f else 0.72f
+  label.background=GradientDrawable().apply {
+   setColor(if(monitorEnabledUi)0xDD269A32.toInt() else 0xCC303744.toInt())
+   cornerRadius=dp(5).toFloat()
+  }
+ }
  private fun applyFetchButtonAppearance() {
   fetchRunningUi=settings.getBoolean("fetch_running",fetchRunningUi)
   val view=fetchStatusView ?: return
@@ -258,6 +270,8 @@ class OverlayService : Service() {
   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
   if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled))return
   if(!canFireMainAlertNow())return
+  // Monitor follows accepted main alarms only; critical alarms never reach this path.
+  if(settings.getBoolean("monitor_enabled",false)) openStreamInTikTok(entry.name)
   // Only interrupt an active Fetch when the main threshold alert actually fires.
   if(settings.getBoolean("fetch_threshold_enabled",false) &&
      settings.getBoolean("fetch_running",fetchRunningUi)) {
@@ -361,7 +375,7 @@ class OverlayService : Service() {
   return normalizedName(first)==normalizedName(second)
  }
 
- override fun onCreate(){ super.onCreate(); loadSettings(); fetchRunningUi=settings.getBoolean("fetch_running",false); wm=getSystemService(WINDOW_SERVICE) as WindowManager
+ override fun onCreate(){ super.onCreate(); loadSettings(); fetchRunningUi=settings.getBoolean("fetch_running",false); monitorEnabledUi=settings.getBoolean("monitor_enabled",false); wm=getSystemService(WINDOW_SERVICE) as WindowManager
   val fetchStateFilter=IntentFilter(TikTokNavigationService.ACTION_FETCH_STATE_CHANGED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(fetchStateReceiver,fetchStateFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(fetchStateReceiver,fetchStateFilter)
   val autoSelectFilter=IntentFilter(ACTION_FETCH_AUTO_SELECT_SHORTEST)
@@ -471,13 +485,45 @@ class OverlayService : Service() {
   toolbarContent.addView(dragHandleRight,LinearLayout.LayoutParams(0,dp(53),1f))
   toolbarContent.addView(minimize)
   toolbarContent.addView(settings)
+  // Monitor uses the same startup goblin artwork as Fetch.
+  val monitorLabel=TextView(this).apply {
+   text="Monitor"; textSize=9f; typeface=android.graphics.Typeface.DEFAULT_BOLD
+   gravity=Gravity.CENTER; setTextColor(Color.WHITE)
+   setPadding(dp(5),dp(1),dp(5),dp(1))
+   isClickable=false; isFocusable=false
+  }
+  val monitor=FrameLayout(this).apply {
+   contentDescription=if(monitorEnabledUi)"Monitor ON — main alarm navigation enabled" else "Monitor OFF — tap to enable"
+   minimumWidth=dp(84); minimumHeight=dp(53); isClickable=true; isFocusable=true
+   val artwork=ImageView(this@OverlayService).apply {
+    setImageBitmap(assets.open("goblin_start_button.png").use { BitmapFactory.decodeStream(it) })
+    scaleType=ImageView.ScaleType.FIT_CENTER; isClickable=false; isFocusable=false
+   }
+   addView(artwork,FrameLayout.LayoutParams(dp(84),dp(44),Gravity.CENTER))
+   addView(monitorLabel,FrameLayout.LayoutParams(-2,dp(15),Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+   setOnClickListener {
+    if(!monitorEnabledUi && (!isTikTokNavigationEnabled() || !TikTokNavigationService.isConnected)) {
+     GoblinNotice.show(this@OverlayService, "Enable Givvy Goblin's TikTok navigation Accessibility service to use Monitor.", Toast.LENGTH_LONG)
+     return@setOnClickListener
+    }
+    monitorEnabledUi=!monitorEnabledUi
+    settings.edit().putBoolean("monitor_enabled",monitorEnabledUi).apply()
+    applyMonitorButtonAppearance()
+    GoblinNotice.show(this@OverlayService, if(monitorEnabledUi)"Monitor enabled — watching for main alarms." else "Monitor disabled.", Toast.LENGTH_SHORT)
+   }
+  }
+  monitorStatusView=monitorLabel
+  applyMonitorButtonAppearance()
   toolbar.addView(toolbarContent,FrameLayout.LayoutParams(-1,dp(53)))
   toolbar.addView(fetch,FrameLayout.LayoutParams(dp(112),dp(53),Gravity.TOP or Gravity.START))
-  // Center the goblin artwork halfway between the HUD's left edge and the
-  // center of the Minimize control (not at Minimize's left edge).
+  toolbar.addView(monitor,FrameLayout.LayoutParams(dp(84),dp(53),Gravity.TOP or Gravity.START))
+  // Center the two-button group between the HUD's left edge and Minimize.
   toolbar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
    val minimizeCenter=minimize.left+minimize.width/2f
-   fetch.x=(minimizeCenter/2f-fetch.width/2f).coerceAtLeast(0f)
+   val groupWidth=dp(112+4+84).toFloat()
+   val groupLeft=(minimizeCenter/2f-groupWidth/2f).coerceAtLeast(0f)
+   fetch.x=groupLeft
+   monitor.x=groupLeft+dp(116)
   }
   box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
