@@ -39,6 +39,20 @@ class ScreenCaptureService : Service() {
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private var processing = false
     private var lastScanAt = 0L
+    private var lastCaptureStatus = ""
+
+    private fun reportCaptureStatus(status: String) {
+        if (status == lastCaptureStatus) return
+        lastCaptureStatus = status
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("Giveaway auto-detection is on")
+            .setContentText(status)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setOngoing(true)
+            .build()
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .notify(NOTIFICATION_ID, notification)
+    }
     private var lastSentSeconds = -1
     private var lastSentName = ""
     private var lastThumbnailName = ""
@@ -70,7 +84,7 @@ class ScreenCaptureService : Service() {
         if (data == null || resultCode == 0) { stopSelf(); return START_NOT_STICKY }
         createNotificationChannel()
         val notification = Notification.Builder(this, CHANNEL_ID).setContentTitle("Giveaway auto-detection is on")
-            .setContentText("Looking for the TikTok giveaway countdown").setSmallIcon(android.R.drawable.ic_menu_view).setOngoing(true).build()
+            .setContentText("Starting screen capture").setSmallIcon(android.R.drawable.ic_menu_view).setOngoing(true).build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         else startForeground(NOTIFICATION_ID, notification)
         try {
@@ -102,21 +116,40 @@ class ScreenCaptureService : Service() {
             // and avoids a second asynchronous OCR pass that could lose the pairing.
             recognizer.process(InputImage.fromBitmap(bitmap, 0))
                 .addOnSuccessListener { fullResult ->
-                    val target = streamTargetRect(width, height)
-                    handleRecognizedFrame(
-                        bitmap, fullResult, fullResult, width, height, target, bitmap, capturedAt
-                    )
-                    bitmap.recycle()
-                    processing = false
+                    try {
+                        val target = streamTargetRect(width, height)
+                        val timerCandidate = findGiveawayTime(fullResult, width, height)
+                        val nameCandidate = findStreamerName(fullResult, width, height, target)
+                        reportCaptureStatus(when {
+                            timerCandidate != null && nameCandidate.isNotBlank() ->
+                                "OCR found timer and channel: $nameCandidate"
+                            timerCandidate != null -> "OCR found timer; waiting for channel name"
+                            nameCandidate.isNotBlank() -> "OCR found channel; waiting for timer"
+                            else -> "OCR active; waiting for giveaway timer and channel"
+                        })
+                        handleRecognizedFrame(
+                            bitmap, fullResult, fullResult, width, height, target, bitmap, capturedAt
+                        )
+                    } catch (_: Exception) {
+                        reportCaptureStatus("Frame processing error; automatically retrying")
+                    } finally {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        processing = false
+                    }
                 }
                 .addOnFailureListener {
-                    bitmap.recycle()
+                    reportCaptureStatus("Text recognition failed; automatically retrying")
+                    if (!bitmap.isRecycled) bitmap.recycle()
                     processing = false
                 }
         },handler)
         projection?.registerCallback(object:MediaProjection.Callback(){override fun onStop(){stopSelf()}},handler)
         virtualDisplay=projection?.createVirtualDisplay("GiveawayTimerCapture",width,height,density,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,imageReader?.surface,null,handler)
+        reportCaptureStatus(
+            if (virtualDisplay != null) "Screen capture active; waiting for TikTok frames"
+            else "Screen capture could not start"
+        )
     }
 
     private fun handleRecognizedFrame(
@@ -267,6 +300,7 @@ class ScreenCaptureService : Service() {
                                     lastThumbnailName = thumbnailKey
                                 }
                                 sendBroadcast(update)
+                                reportCaptureStatus("Timer and channel sent to HUD: $name")
                             }
         
     }
