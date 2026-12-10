@@ -484,7 +484,7 @@ class ScreenCaptureService : Service() {
         val offset = (2f * density).toInt()
         val left = bounds.left - side - gap + offset
         val avatarCenterY = bounds.centerY() + lineHeight * 0.45f
-        val top = (avatarCenterY - side / 2f).toInt() + offset
+        val top = (avatarCenterY - side / 2f).toInt() + offset - oneDp
         if (left < 0 || top < 0 || left + side > screen.width || top + side > screen.height) return null
         if (target != null && (left < target.left || top < target.top ||
             left + side > target.right || top + side > target.bottom)) return null
