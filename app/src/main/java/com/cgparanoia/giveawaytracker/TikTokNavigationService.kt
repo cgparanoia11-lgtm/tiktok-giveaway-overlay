@@ -120,8 +120,6 @@ class TikTokNavigationService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         isConnected = true
-        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
-            .putBoolean("tiktok_live_active", isTikTokForeground() && isConfirmedTikTokLiveForCapture()).apply()
         val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
@@ -697,7 +695,6 @@ class TikTokNavigationService : AccessibilityService() {
         cancelFetchHudDuplicateWatch()
         fetchRunning = false
         publishFetchState(false)
-        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit().putBoolean("tiktok_live_active", false).apply()
         step = Step.IDLE
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
@@ -864,18 +861,6 @@ class TikTokNavigationService : AccessibilityService() {
             toast("Saved LIVE link couldn't open; falling back to TikTok search")
             beginSearchNavigation(alreadyBackedOut = true)
         }
-    }
-
-    private fun isConfirmedTikTokLiveForCapture(): Boolean {
-        val root = rootInActiveWindow ?: return false
-        if (root.packageName?.toString() != TIKTOK_PACKAGE) return false
-        val allText = findNodes(root) { it.isVisibleToUser }
-            .joinToString(" ") { nodeText(it).lowercase() }
-        val hasChatArea = listOf("say something", "send a message", "live chat", "comment")
-            .any { allText.contains(it) }
-        val roomControls = listOf("gift", "share", "viewer", "likes", "follow")
-            .count { allText.contains(it) }
-        return hasChatArea && roomControls >= 1
     }
 
     private fun isInsideTikTokLive(): Boolean {
@@ -1963,9 +1948,7 @@ class TikTokNavigationService : AccessibilityService() {
         val eventPackage = event?.packageName?.toString()
         if (eventPackage == TIKTOK_PACKAGE) {
             val liveActive = isTikTokForeground() && isConfirmedTikTokLiveForCapture()
-            getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
-                .putBoolean("tiktok_live_active", liveActive).apply()
-        } else if (!isTikTokForeground()) {
+            } else if (!isTikTokForeground()) {
             getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
                 .putBoolean("tiktok_live_active", false).apply()
         }
