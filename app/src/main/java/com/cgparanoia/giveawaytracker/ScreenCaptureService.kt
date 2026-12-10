@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -454,7 +455,7 @@ class ScreenCaptureService : Service() {
         width: Int,
         height: Int
     ): Rect? {
-        val pattern = Regex("""(?<!\\d)([0-5]?\\d)\\s*[:：]\\s*([0-5]\\d)(?!\\d)""")
+        val pattern = Regex("""(?<!\d)([0-5]?\d)\s*[:：]\s*([0-5]\d)(?!\d)""")
         val candidates = result.textBlocks.flatMap { block -> block.lines.mapNotNull { line ->
             val bounds = line.boundingBox ?: return@mapNotNull null
             if (bounds.left > width * 0.80f || bounds.top > height * 0.60f) return@mapNotNull null
