@@ -189,6 +189,20 @@ class ScreenCaptureService : Service() {
                             // Monitor gets one OCR match containing both the recognized
                             // countdown and its exact rectangle. Its optional target region
                             // is independent of the HUD's existing timer/name/thumbnail path.
+                            // Detect TikTok's giveaway panel visually: OCR must read
+                            // "Send comment" in the bottom third, with a red horizontal
+                            // action bar and the white panel behind it.
+                            val sendCommentBounds = findMonitorSendCommentBar(fullResult, bitmap, width, height)
+                            if (sendCommentBounds != null) {
+                                sendBroadcast(Intent(ACTION_MONITOR_SEND_COMMENT_FOUND).setPackage(packageName)
+                                    .putExtra(EXTRA_TIMER_LEFT, sendCommentBounds.left)
+                                    .putExtra(EXTRA_TIMER_TOP, sendCommentBounds.top)
+                                    .putExtra(EXTRA_TIMER_RIGHT, sendCommentBounds.right)
+                                    .putExtra(EXTRA_TIMER_BOTTOM, sendCommentBounds.bottom)
+                                    .putExtra(EXTRA_CAPTURE_WIDTH, width)
+                                    .putExtra(EXTRA_CAPTURE_HEIGHT, height))
+                            }
+
                             val monitorMatch=findMonitorGiveawayMatch(fullResult,width,height)
                             if (monitorMatch != null) {
                                 sendBroadcast(Intent(ACTION_MONITOR_GIVEAWAY_DETECTED).setPackage(packageName)
@@ -505,6 +519,94 @@ class ScreenCaptureService : Service() {
         return rect.takeIf { it.width()>0 && it.height()>0 }
     }
 
+    private fun findMonitorSendCommentBar(
+        result: com.google.mlkit.vision.text.Text,
+        bitmap: Bitmap,
+        width: Int,
+        height: Int
+    ): Rect? {
+        val candidates = result.textBlocks.flatMap { block ->
+            block.lines.mapNotNull { line ->
+                val bounds = line.boundingBox ?: return@mapNotNull null
+                val label = line.text.lowercase().filter { it.isLetterOrDigit() }
+                if (!label.contains("sendcomment")) return@mapNotNull null
+                if (bounds.centerY() < height * 2f / 3f) return@mapNotNull null
+                if (!hasRedHorizontalSendCommentBar(bitmap, bounds, width, height)) {
+                    return@mapNotNull null
+                }
+                if (!hasWhiteGiveawayPanelAbove(bitmap, bounds, width, height)) {
+                    return@mapNotNull null
+                }
+                Rect(bounds)
+            }
+        }
+        return candidates.maxByOrNull { it.centerY() }
+    }
+
+    private fun hasRedHorizontalSendCommentBar(
+        bitmap: Bitmap,
+        textBounds: Rect,
+        width: Int,
+        height: Int
+    ): Boolean {
+        val yPadding = maxOf(6, textBounds.height() / 2)
+        val top = (textBounds.top - yPadding).coerceAtLeast(0)
+        val bottom = (textBounds.bottom + yPadding).coerceAtMost(height - 1)
+        val left = (width * 0.05f).toInt().coerceAtLeast(0)
+        val right = (width * 0.95f).toInt().coerceAtMost(width - 1)
+        val xStep = maxOf(1, width / 300)
+        val yStep = maxOf(1, (bottom - top + 1) / 7)
+        var bestRatio = 0f
+        for (y in top..bottom step yStep) {
+            var redPixels = 0
+            var samples = 0
+            for (x in left..right step xStep) {
+                val pixel = bitmap.getPixel(x, y)
+                val red = Color.red(pixel)
+                val green = Color.green(pixel)
+                val blue = Color.blue(pixel)
+                if (red >= 160 && red > green * 1.35f && red > blue * 1.35f &&
+                    green < 135 && blue < 135) {
+                    redPixels++
+                }
+                samples++
+            }
+            if (samples > 0) bestRatio = maxOf(bestRatio, redPixels.toFloat() / samples)
+        }
+        return bestRatio >= 0.22f
+    }
+
+    private fun hasWhiteGiveawayPanelAbove(
+        bitmap: Bitmap,
+        textBounds: Rect,
+        width: Int,
+        height: Int
+    ): Boolean {
+        val top = maxOf((height * 0.38f).toInt(), textBounds.top - (height * 0.24f).toInt())
+        val bottom = (textBounds.top - maxOf(2, textBounds.height() / 2)).coerceAtLeast(top + 1)
+        val left = (width * 0.08f).toInt().coerceAtLeast(0)
+        val right = (width * 0.92f).toInt().coerceAtMost(width - 1)
+        if (right <= left || bottom <= top) return false
+        val xStep = maxOf(1, width / 32)
+        val yStep = maxOf(1, (bottom - top) / 12)
+        var whitePixels = 0
+        var samples = 0
+        for (y in top until bottom step yStep) {
+            for (x in left..right step xStep) {
+                val pixel = bitmap.getPixel(x, y)
+                val red = Color.red(pixel)
+                val green = Color.green(pixel)
+                val blue = Color.blue(pixel)
+                if (red > 205 && green > 205 && blue > 205 &&
+                    maxOf(red, green, blue) - minOf(red, green, blue) < 38) {
+                    whitePixels++
+                }
+                samples++
+            }
+        }
+        return samples > 0 && whitePixels.toFloat() / samples >= 0.20f
+    }
+
     private fun findMonitorGiveawayMatch(
         result:com.google.mlkit.vision.text.Text,width:Int,height:Int
     ):Pair<Int,Rect>? {
@@ -691,6 +793,7 @@ class ScreenCaptureService : Service() {
     companion object{
         const val ACTION_TIMER_DETECTED="com.cgparanoia.giveawaytracker.TIMER_DETECTED"
         const val ACTION_MONITOR_GIVEAWAY_DETECTED="com.cgparanoia.giveawaytracker.MONITOR_GIVEAWAY_DETECTED"
+        const val ACTION_MONITOR_SEND_COMMENT_FOUND="com.cgparanoia.giveawaytracker.MONITOR_SEND_COMMENT_FOUND"
         const val ACTION_FETCH_DUPLICATE_CANDIDATE="com.cgparanoia.giveawaytracker.FETCH_DUPLICATE_CANDIDATE"
         const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
         const val EXTRA_RESULT_CODE="capture_result_code"
