@@ -66,7 +66,7 @@ class OverlayService : Service() {
  private var expanded=false
  private var settingsDialog:AlertDialog?=null
  private var fetchRunningUi=false
- private var fetchStatusView:ImageView?=null
+ private var fetchStatusView:TextView?=null
   private var monitorStatusView:TextView?=null
   private var monitorButtonView:FrameLayout?=null
   private var monitorEnabledUi=false
@@ -186,20 +186,30 @@ class OverlayService : Service() {
  private fun applyMonitorButtonAppearance() {
   monitorEnabledUi=settings.getBoolean("monitor_enabled",monitorEnabledUi)
   val label=monitorStatusView ?: return
-  label.text=if(monitorEnabledUi)"Monitor ON" else "Monitor OFF"
-  label.alpha=if(monitorEnabledUi)1f else 0.72f
+  label.text="Monitor"
+  label.setTextColor(0xFF17300B.toInt())
+  label.alpha=1f
   monitorButtonView?.contentDescription=if(monitorEnabledUi)"Monitor ON — main alarm navigation enabled" else "Monitor OFF — tap to enable"
-  label.background=GradientDrawable().apply {
-   setColor(if(monitorEnabledUi)0xDD269A32.toInt() else 0xCC303744.toInt())
+  label.background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+   if(monitorEnabledUi) intArrayOf(0xFFFF8A80.toInt(),0xFFE53935.toInt(),0xFFB71C1C.toInt())
+   else intArrayOf(0xFFD5FF85.toInt(),0xFF8FF52D.toInt(),0xFF4DAD16.toInt())).apply {
    cornerRadius=dp(5).toFloat()
+   setStroke(dp(1),if(monitorEnabledUi)0xFFFFB3AE.toInt() else 0xFFCCFF8A.toInt())
   }
  }
  private fun applyFetchButtonAppearance() {
   fetchRunningUi=settings.getBoolean("fetch_running",fetchRunningUi)
   val view=fetchStatusView ?: return
+  view.text="Fetch"
   view.contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
-  // Keep the startup goblin artwork; slightly dim it while Fetch is active.
-  view.alpha=if(fetchRunningUi)0.82f else 1f
+  view.setTextColor(0xFF17300B.toInt())
+  view.alpha=1f
+  view.background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+   if(fetchRunningUi) intArrayOf(0xFFFF8A80.toInt(),0xFFE53935.toInt(),0xFFB71C1C.toInt())
+   else intArrayOf(0xFFD5FF85.toInt(),0xFF8FF52D.toInt(),0xFF4DAD16.toInt())).apply {
+   cornerRadius=dp(5).toFloat()
+   setStroke(dp(1),if(fetchRunningUi)0xFFFFB3AE.toInt() else 0xFFCCFF8A.toInt())
+  }
  }
  private val timerReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
@@ -433,76 +443,42 @@ class OverlayService : Service() {
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),0,dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=FrameLayout(this).apply { minimumHeight=dp(53); setPadding(0,0,0,dp(3)) }
   val toolbarContent=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
-  // Reuse the exact goblin artwork shown on the startup screen.
-   val fetchVisual=ImageView(this).apply {
-    setImageBitmap(assets.open("goblin_start_button.png").use {
-     BitmapFactory.decodeStream(it)
-    })
-    scaleType=ImageView.ScaleType.FIT_CENTER
-    isClickable=false
-    isFocusable=false
-    contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
-   }
-   fetchStatusView=fetchVisual
-   applyFetchButtonAppearance()
-   val fetch=FrameLayout(this).apply {
-    contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
-    minimumWidth=dp(112)
-    minimumHeight=dp(53)
-    isClickable=true
-    isFocusable=true
-    addView(fetchVisual,FrameLayout.LayoutParams(dp(112),dp(44),Gravity.CENTER))
-    setOnTouchListener { _, event ->
-     when(event.action) {
-      MotionEvent.ACTION_DOWN -> {
-       fetchVisual.animate().cancel()
-       fetchVisual.animate().scaleX(0.96f).scaleY(0.96f).setDuration(70L).start()
-      }
-      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-       fetchVisual.animate().cancel()
-       fetchVisual.animate().scaleX(1f).scaleY(1f).setDuration(90L).start()
-      }
-     }
-     false
+  // Compact matching text buttons: same 40dp height (about 3/4 toolbar).
+  val fetchVisual=TextView(this).apply {
+   text="Fetch"; textSize=12f; gravity=Gravity.CENTER
+   typeface=android.graphics.Typeface.create("sans-serif-black",android.graphics.Typeface.BOLD)
+   setPadding(dp(7),0,dp(7),0); isClickable=false; isFocusable=false
+  }
+  fetchStatusView=fetchVisual
+  applyFetchButtonAppearance()
+  val fetch=FrameLayout(this).apply {
+   contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
+   minimumWidth=dp(64); minimumHeight=dp(40); isClickable=true; isFocusable=true
+   addView(fetchVisual,FrameLayout.LayoutParams(-1,-1))
+   setOnClickListener {
+    if(fetchRunningUi) {
+     GoblinNotice.show(this@OverlayService, "Stopping Fetch…", Toast.LENGTH_SHORT)
+     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP).setPackage(packageName))
+     return@setOnClickListener
     }
-    setOnClickListener {
-     if(fetchRunningUi) {
-      GoblinNotice.show(this@OverlayService, "Stopping Fetch…", Toast.LENGTH_SHORT)
-      sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP).setPackage(packageName))
-      return@setOnClickListener
-     }
-     if(!TikTokNavigationService.isConnected) {
-      GoblinNotice.show(this@OverlayService, "Enable Givvy Goblin's TikTok navigation Accessibility service to use Fetch.", Toast.LENGTH_LONG)
-      return@setOnClickListener
-     }
-     GoblinNotice.show(this@OverlayService, "Fetch requested…", Toast.LENGTH_SHORT)
-     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName))
+    if(!TikTokNavigationService.isConnected) {
+     GoblinNotice.show(this@OverlayService, "Enable Givvy Goblin's TikTok navigation Accessibility service to use Fetch.", Toast.LENGTH_LONG)
+     return@setOnClickListener
     }
+    GoblinNotice.show(this@OverlayService, "Fetch requested…", Toast.LENGTH_SHORT)
+    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName))
    }
-   val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
-  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }
-  val dragHandleLeft=View(this).apply { contentDescription="Drag left blank toolbar space to move overlay"; minimumHeight=dp(53) }
-  val dragHandleRight=View(this).apply { contentDescription="Drag right blank toolbar space to move overlay"; minimumHeight=dp(53) }
-  toolbarContent.addView(dragHandleLeft,LinearLayout.LayoutParams(0,dp(53),1f))
-  toolbarContent.addView(dragHandleRight,LinearLayout.LayoutParams(0,dp(53),1f))
-  toolbarContent.addView(minimize)
-  toolbarContent.addView(settings)
-  // Monitor uses the same startup goblin artwork as Fetch.
+  }
   val monitorLabel=TextView(this).apply {
-   text="Monitor"; textSize=9f; typeface=android.graphics.Typeface.DEFAULT_BOLD
-   gravity=Gravity.CENTER; setTextColor(Color.WHITE)
-   setPadding(dp(5),dp(1),dp(5),dp(1))
+   text="Monitor"; textSize=12f
+   typeface=android.graphics.Typeface.create("sans-serif-black",android.graphics.Typeface.BOLD)
+   gravity=Gravity.CENTER; setPadding(dp(7),0,dp(7),0)
    isClickable=false; isFocusable=false
   }
   val monitor=FrameLayout(this).apply {
    contentDescription=if(monitorEnabledUi)"Monitor ON — main alarm navigation enabled" else "Monitor OFF — tap to enable"
-   minimumWidth=dp(84); minimumHeight=dp(53); isClickable=true; isFocusable=true
-   val artwork=ImageView(this@OverlayService).apply {
-    setImageBitmap(assets.open("goblin_start_button.png").use { BitmapFactory.decodeStream(it) })
-    scaleType=ImageView.ScaleType.FIT_CENTER; isClickable=false; isFocusable=false
-   }
-   addView(artwork,FrameLayout.LayoutParams(dp(84),dp(44),Gravity.CENTER))
-   addView(monitorLabel,FrameLayout.LayoutParams(-2,dp(15),Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+   minimumWidth=dp(82); minimumHeight=dp(40); isClickable=true; isFocusable=true
+   addView(monitorLabel,FrameLayout.LayoutParams(-1,-1))
    setOnClickListener {
     if(!monitorEnabledUi && (!isTikTokNavigationEnabled() || !TikTokNavigationService.isConnected)) {
      GoblinNotice.show(this@OverlayService, "Enable Givvy Goblin's TikTok navigation Accessibility service to use Monitor.", Toast.LENGTH_LONG)
@@ -517,16 +493,26 @@ class OverlayService : Service() {
   monitorStatusView=monitorLabel
   monitorButtonView=monitor
   applyMonitorButtonAppearance()
+  val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
+  val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }
+  val dragHandleLeft=View(this).apply { contentDescription="Drag left blank toolbar space to move overlay"; minimumHeight=dp(53) }
+  val dragHandleRight=View(this).apply { contentDescription="Drag right blank toolbar space to move overlay"; minimumHeight=dp(53) }
+  toolbarContent.addView(dragHandleLeft,LinearLayout.LayoutParams(0,dp(53),1f))
+  toolbarContent.addView(dragHandleRight,LinearLayout.LayoutParams(0,dp(53),1f))
+  toolbarContent.addView(minimize)
+  toolbarContent.addView(settings)
   toolbar.addView(toolbarContent,FrameLayout.LayoutParams(-1,dp(53)))
-  toolbar.addView(fetch,FrameLayout.LayoutParams(dp(112),dp(53),Gravity.TOP or Gravity.START))
-  toolbar.addView(monitor,FrameLayout.LayoutParams(dp(84),dp(53),Gravity.TOP or Gravity.START))
-  // Center the two-button group between the HUD's left edge and Minimize.
+  toolbar.addView(fetch,FrameLayout.LayoutParams(dp(64),dp(40),Gravity.TOP or Gravity.START))
+  toolbar.addView(monitor,FrameLayout.LayoutParams(dp(82),dp(40),Gravity.TOP or Gravity.START))
+  // Center the Fetch + Monitor group in the space between the HUD's left edge and Minimize.
   toolbar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
    val minimizeCenter=minimize.left+minimize.width/2f
-   val groupWidth=dp(112+4+84).toFloat()
+   val groupWidth=dp(64+4+82).toFloat()
    val groupLeft=(minimizeCenter/2f-groupWidth/2f).coerceAtLeast(0f)
    fetch.x=groupLeft
-   monitor.x=groupLeft+dp(116)
+   monitor.x=groupLeft+dp(68)
+   fetch.y=dp(6)
+   monitor.y=dp(6)
   }
   box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
