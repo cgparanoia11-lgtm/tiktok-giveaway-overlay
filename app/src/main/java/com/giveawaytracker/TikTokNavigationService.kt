@@ -1,0 +1,2346 @@
+package com.cgparanoia.giveawaytracker
+
+import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Rect
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import android.graphics.Path
+import android.accessibilityservice.GestureDescription
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.KeyEvent
+import android.widget.Toast
+
+class TikTokNavigationService : AccessibilityService() {
+    private val handler = Handler(Looper.getMainLooper())
+    private var targetName = ""
+    // Set only for a main-alarm Monitor navigation; manual thumbnail navigation is unaffected.
+    private var monitorAutoOpenPending = false
+    private var monitorTimerTapInProgress = false
+    private var monitorDeadlineElapsedRealtime = 0L
+    private var monitorLastTimerTapAt = 0L
+    private var monitorTimerTapAttempted = false
+    // One submission attempt per Monitor-selected giveaway window.
+    private var monitorSendCommentAttempted = false
+    private val pendingHudExpiryClosures = mutableMapOf<String, Runnable>()
+    private val monitorVerifyRunnable = object : Runnable {
+        override fun run() {
+            if (!monitorAutoOpenPending) return
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (monitorDeadlineElapsedRealtime > 0L && now >= monitorDeadlineElapsedRealtime) {
+                finishMonitorAttempt("Monitor stopped: the HUD giveaway timer reached zero before the comment window opened.")
+                return
+            }
+            val root = rootInActiveWindow
+            if (monitorTimerTapAttempted && root != null &&
+                root.packageName?.toString() == TIKTOK_PACKAGE &&
+                isMonitorCommentWindowVisible(root)) {
+                confirmMonitorGiveawayWindow(root)
+                return
+            }
+            handler.postDelayed(this, 180L)
+        }
+    }
+    private var pendingIdentityName = ""
+    private var pendingIdentityUntil = 0L
+    private var step = Step.IDLE
+    private var fetchRunning = false
+    private val fetchedStreamNames = mutableSetOf<String>()
+    private var fetchTimerTimeout: Runnable? = null
+    private var fetchTransferCheckRunnable: Runnable? = null
+    private var pendingFetchTransferKey = ""
+    private var fetchTransferReceiptConfirmed = false
+    private var fetchHudDuplicateWatchActive = false
+    private var fetchHudDuplicateCandidateKey = ""
+    private var fetchHudDuplicateCandidateCount = 0
+    private var pendingFetchPinkBagDetected = false
+    private var lastNavigationRequestAt = 0L
+    // Keep the original thumbnail request alive while TikTok cold-starts.
+    private var coldLaunchPending = false
+    private var coldLaunchHandoffStarted = false
+    @Volatile private var refreshObservationActive = false
+    @Volatile private var refreshIndicatorSeen = false
+    private var refreshGestureCompleted = false
+    private var refreshStartedAt = 0L
+    // Soft scan watches the Accessibility tree during the active carousel drag.
+    // It records a candidate only; fresh post-gesture verification owns all taps.
+    private var softScanPollingActive = false
+    private var softScanCandidateFound = false
+    private val softScanPollRunnable = object : Runnable {
+        override fun run() {
+            if (!softScanPollingActive || step != Step.OPEN_INBOX) return
+            val root = rootInActiveWindow
+            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                findInboxNameBounds(root) != null) {
+                softScanCandidateFound = true
+                softScanPollingActive = false
+                toast("Possible target spotted during swipe; checking after the carousel settles…")
+                return
+            }
+            handler.postDelayed(this, 100L)
+        }
+    }
+
+    private enum class Step { IDLE, OPEN_INBOX, FETCH_VERIFY_LIVE, FETCH_WAIT_TIMER, FETCH_ADVANCING, FETCH_SETTLING_NEXT_LIVE, MONITOR_WAIT_TIMER, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
+
+    private val identityReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_CAPTURE_IDENTITY) return
+            val name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty()
+            if (name.isBlank()) return
+            pendingIdentityName = name
+            pendingIdentityUntil = android.os.SystemClock.elapsedRealtime() + 6500L
+            captureVisibleIdentity()
+        }
+    }
+
+    private val requestReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_FETCH_START) {
+                beginFetch()
+                return
+            }
+            if (intent?.action != ACTION_NAVIGATE) return
+            val name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty()
+            if (name.isBlank()) {
+                toast("No stream name is available")
+                return
+            }
+            monitorAutoOpenPending = intent.getBooleanExtra(EXTRA_MONITOR_AUTO_OPEN, false)
+            monitorTimerTapInProgress = false
+            monitorDeadlineElapsedRealtime = intent.getLongExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L)
+            monitorLastTimerTapAt = 0L
+            monitorTimerTapAttempted = false
+            monitorSendCommentAttempted = false
+            handler.removeCallbacks(monitorVerifyRunnable)
+            toast("Goblin navigation received: $name")
+            beginNavigation(name)
+        }
+    }
+
+    private val fetchControlReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ScreenCaptureService.ACTION_FETCH_DUPLICATE_CANDIDATE -> onFetchDuplicateCandidate(
+                    intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
+                    intent.getByteArrayExtra(ScreenCaptureService.EXTRA_THUMBNAIL)
+                )
+                ACTION_FETCH_STREAM_ADDED -> onFetchStreamAdded(
+                    intent.getStringExtra(EXTRA_FETCH_STREAM_NAME).orEmpty(),
+                    intent.getBooleanExtra(EXTRA_FETCH_STREAM_ALREADY_PRESENT, false)
+                )
+                ACTION_FETCH_RECOMMENDED_LIVE_BANNER -> if (fetchRunning) {
+                    stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
+                }
+                ScreenCaptureService.ACTION_TIMER_DETECTED -> {
+                    // Preserve the original HUD/Fetch timer event path unchanged.
+                    // This name-confirmed fallback also preserves Build 403 Monitor behavior.
+                    handleMonitorTimerDetected(intent)
+                    onFetchTransferDetected(
+                        intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
+                        intent.getBooleanExtra(ScreenCaptureService.EXTRA_PINK_GIVEAWAY_BAG, false)
+                    )
+                }
+                ScreenCaptureService.ACTION_MONITOR_GIVEAWAY_DETECTED -> handleMonitorTimerDetected(intent)
+                ACTION_FETCH_STOP -> if (fetchRunning) {
+                    stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
+                }
+                ACTION_FETCH_THRESHOLD_ALERT -> onFetchThresholdAlert(
+                    intent.getStringExtra(EXTRA_FETCH_THRESHOLD_STREAM_NAME).orEmpty()
+                )
+                ACTION_HUD_TIMER_EXPIRED -> scheduleGiveawayWindowClose(
+                    intent.getStringExtra(EXTRA_HUD_EXPIRED_STREAM_NAME).orEmpty()
+                )
+            }
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        isConnected = true
+        val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
+        val fetchFilter = IntentFilter().apply {
+            addAction(ACTION_FETCH_STREAM_ADDED)
+            addAction(ACTION_FETCH_RECOMMENDED_LIVE_BANNER)
+            addAction(ScreenCaptureService.ACTION_TIMER_DETECTED)
+            addAction(ScreenCaptureService.ACTION_MONITOR_GIVEAWAY_DETECTED)
+            addAction(ScreenCaptureService.ACTION_FETCH_DUPLICATE_CANDIDATE)
+            addAction(ACTION_FETCH_STOP)
+            addAction(ACTION_FETCH_THRESHOLD_ALERT)
+            addAction(ACTION_HUD_TIMER_EXPIRED)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(requestReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(identityReceiver, IntentFilter(ACTION_CAPTURE_IDENTITY), Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(fetchControlReceiver, fetchFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(requestReceiver, filter)
+            @Suppress("DEPRECATION")
+            registerReceiver(identityReceiver, IntentFilter(ACTION_CAPTURE_IDENTITY))
+            @Suppress("DEPRECATION")
+            registerReceiver(fetchControlReceiver, fetchFilter)
+        }
+    }
+
+    private fun beginFetch() {
+        if (fetchRunning) {
+            toast("Fetch is already running.")
+            return
+        }
+        if (step != Step.IDLE) {
+            toast("Finish the current Goblin navigation before starting Fetch.")
+            return
+        }
+        handler.removeCallbacksAndMessages(null)
+        fetchedStreamNames.clear()
+        targetName = ""
+        fetchRunning = true
+        publishFetchState(true)
+        handler.post(fetchBannerWatchRunnable)
+        step = Step.OPEN_INBOX
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
+        toast("Fetch started. Opening TikTok Inbox…")
+        if (!isTikTokForeground()) {
+            launchTikTokForFetch()
+            return
+        }
+        val currentRoot = rootInActiveWindow
+        if (currentRoot != null && currentRoot.packageName?.toString() == TIKTOK_PACKAGE &&
+            isInboxHeadingVisible(currentRoot)) {
+            openInbox(allowLoadWait = true)
+        } else if (isInsideTikTokLive()) {
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                stopFetch("Android couldn't leave the current LIVE to open Inbox.")
+                return
+            }
+            // Wait for TikTok to finish leaving the room before opening Inbox.
+            handler.postDelayed({ if (fetchRunning && step == Step.OPEN_INBOX) fetchContinueAfterBack(0) }, 1100L)
+        } else {
+            openInbox(allowLoadWait = true)
+        }
+    }
+
+    private fun isInboxHeadingVisible(root: AccessibilityNodeInfo): Boolean {
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        return findNodes(root) { nodeText(it).equals("Inbox", ignoreCase = true) }.any { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() <= screen.top + (screen.height() * 0.30f).toInt()
+        }
+    }
+
+    private fun fetchContinueAfterBack(attempt: Int) {
+        if (!fetchRunning || step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground while returning to Inbox.")
+            return
+        }
+        val root = rootInActiveWindow
+        if (root != null && isInboxHeadingVisible(root)) {
+            openInbox(allowLoadWait = true)
+            return
+        }
+        // If TikTok is still showing the LIVE room, retry Back. Once the room
+        // has closed, let openInbox use the actual bottom Inbox tab.
+        if (isInsideTikTokLive() && attempt < 2) {
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                stopFetch("Android couldn't finish leaving the current LIVE.")
+                return
+            }
+            handler.postDelayed({ fetchContinueAfterBack(attempt + 1) }, 900L)
+            return
+        }
+        openInbox(allowLoadWait = true)
+    }
+
+    private fun launchTikTokForFetch() {
+        val launchIntent = packageManager.getLaunchIntentForPackage(TIKTOK_PACKAGE)
+        if (launchIntent == null) {
+            stopFetch("TikTok isn't installed or Android couldn't find its launch screen.")
+            return
+        }
+        coldLaunchPending = true
+        coldLaunchHandoffStarted = false
+        try {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            startActivity(launchIntent)
+            waitForTikTokReady(0)
+        } catch (_: Exception) {
+            stopFetch("Android wouldn't launch TikTok. Open it once and try Fetch again.")
+        }
+    }
+
+    private fun startFetchTimerTimeout() {
+        cancelFetchTimerTimeout()
+        val timeout = Runnable {
+            fetchTimerTimeout = null
+            if (fetchRunning && step == Step.FETCH_WAIT_TIMER) {
+                toast("No giveaway timer found within 8 seconds. Swiping to the next channel…")
+                advanceFetchToNextLive()
+            }
+        }
+        fetchTimerTimeout = timeout
+        handler.postDelayed(timeout, 8_000L)
+    }
+
+    // A channel gets up to 8 seconds to open as a LIVE. If it does not,
+    // Fetch still advances with the same upward swipe instead of stopping.
+    private fun startFetchLiveOpenTimeout() {
+        cancelFetchTimerTimeout()
+        val timeout = Runnable {
+            fetchTimerTimeout = null
+            if (fetchRunning && (step == Step.FETCH_VERIFY_LIVE ||
+                    step == Step.FETCH_SETTLING_NEXT_LIVE)) {
+                toast("No LIVE opened within 8 seconds. Swiping to the next channel…")
+                advanceFetchToNextLive()
+            }
+        }
+        fetchTimerTimeout = timeout
+        handler.postDelayed(timeout, 8_000L)
+    }
+
+    private fun cancelFetchTimerTimeout() {
+        fetchTimerTimeout?.let { handler.removeCallbacks(it) }
+        fetchTimerTimeout = null
+    }
+
+    // The raw timer event starts a bounded receipt window. OverlayService sends
+    // ACTION_FETCH_STREAM_ADDED only after it has accepted the stream into the HUD.
+    private fun onFetchTransferDetected(name: String, pinkBagDetected: Boolean) {
+        // Screen-capture timer broadcasts can continue briefly after Fetch stops.
+        // Ignore late events so they cannot restart navigation or spam notices.
+        if (!fetchRunning) return
+        if (hudAlreadyContains(name)) {
+            toast("$name is already in the HUD. Skipping the giveaway scan and moving on…")
+            advanceFetchToNextLive()
+            return
+        }
+        beginFetchTransferVerification(name, receiptConfirmed = false, pinkBagDetected = pinkBagDetected)
+    }
+
+    private fun hudAlreadyContains(name: String): Boolean {
+        val key = normalize(name)
+        if (key.isBlank()) return false
+        val names = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getStringSet("active_hud_names", emptySet()) ?: emptySet()
+        return names.any { normalize(it) == key }
+    }
+
+    private fun onFetchStreamAdded(name: String, alreadyPresent: Boolean) {
+        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        val key = normalize(name)
+        if (key.isBlank()) return
+        val isNew = fetchedStreamNames.add(key)
+        if (alreadyPresent || hudAlreadyContains(name)) {
+            // OverlayService has confirmed this channel already had a HUD row.
+            // No transfer/receipt wait is needed; move on immediately.
+            toast("$name is already in the HUD. Skipping to the next LIVE…")
+            advanceFetchToNextLive()
+            return
+        }
+        beginFetchTransferVerification(name, receiptConfirmed = true, pinkBagDetected = false)
+        if (isNew) toast("Giveaway timer found. Added $name to the HUD. Checking overlay receipt…")
+    }
+
+    private fun beginFetchTransferVerification(
+        name: String,
+        receiptConfirmed: Boolean,
+        pinkBagDetected: Boolean = false
+    ) {
+        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        val key = normalize(name)
+        if (key.isBlank()) return
+        if (pendingFetchTransferKey == key) {
+            if (receiptConfirmed) fetchTransferReceiptConfirmed = true
+            if (pinkBagDetected && !pendingFetchPinkBagDetected) {
+                pendingFetchPinkBagDetected = true
+                fetchTransferCheckRunnable?.let { handler.removeCallbacks(it) }
+                schedulePinkBagReceiptCheck(key, elapsedMs = 0L)
+            }
+            return
+        }
+        cancelFetchTimerTimeout()
+        cancelFetchTransferCheck()
+        pendingFetchTransferKey = key
+        fetchTransferReceiptConfirmed = receiptConfirmed
+        pendingFetchPinkBagDetected = pinkBagDetected
+
+        if (pinkBagDetected) {
+            // A visible pink giveaway bag gets up to five seconds for the HUD
+            // to acknowledge the transfer. Check frequently and advance as
+            // soon as the HUD confirms; the five-second limit is absolute.
+            schedulePinkBagReceiptCheck(key, elapsedMs = 0L)
+            return
+        }
+
+        // No pink bag: preserve the established one-second check plus one
+        // final second of grace, then continue regardless.
+        val firstCheck = Runnable {
+            fetchTransferCheckRunnable = null
+            if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || pendingFetchTransferKey != key) return@Runnable
+            if (fetchTransferReceiptConfirmed) {
+                toast("Overlay receipt confirmed. Fetching the next LIVE…")
+                advanceFetchToNextLive()
+            } else {
+                val finalCheck = Runnable {
+                    fetchTransferCheckRunnable = null
+                    if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || pendingFetchTransferKey != key) return@Runnable
+                    if (!fetchTransferReceiptConfirmed) {
+                        toast("Overlay receipt wasn't confirmed within 2 seconds. Continuing Fetch anyway…")
+                    } else {
+                        toast("Overlay receipt confirmed. Fetching the next LIVE…")
+                    }
+                    advanceFetchToNextLive()
+                }
+                fetchTransferCheckRunnable = finalCheck
+                handler.postDelayed(finalCheck, 1_000L)
+            }
+        }
+        fetchTransferCheckRunnable = firstCheck
+        handler.postDelayed(firstCheck, 1_000L)
+    }
+
+    private fun schedulePinkBagReceiptCheck(key: String, elapsedMs: Long) {
+        val check = Runnable {
+            fetchTransferCheckRunnable = null
+            if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || pendingFetchTransferKey != key) return@Runnable
+            if (fetchTransferReceiptConfirmed) {
+                toast("Pink giveaway detected. HUD transfer confirmed; fetching the next LIVE…")
+                advanceFetchToNextLive()
+            } else if (elapsedMs >= 4_750L) {
+                toast("Pink giveaway detected, but no HUD entry appeared within 5 seconds. Continuing Fetch anyway…")
+                advanceFetchToNextLive()
+            } else {
+                schedulePinkBagReceiptCheck(key, elapsedMs + 250L)
+            }
+        }
+        fetchTransferCheckRunnable = check
+        handler.postDelayed(check, 250L)
+    }
+
+    private fun cancelFetchTransferCheck() {
+        fetchTransferCheckRunnable?.let { handler.removeCallbacks(it) }
+        fetchTransferCheckRunnable = null
+        pendingFetchTransferKey = ""
+        fetchTransferReceiptConfirmed = false
+        pendingFetchPinkBagDetected = false
+    }
+
+    private fun advanceFetchToNextLive() {
+        if (!fetchRunning || step !in setOf(
+                Step.FETCH_WAIT_TIMER, Step.FETCH_VERIFY_LIVE, Step.FETCH_SETTLING_NEXT_LIVE
+            )) return
+        cancelFetchTimerTimeout()
+        cancelFetchTransferCheck()
+        cancelFetchHudDuplicateWatch()
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
+            return
+        }
+        step = Step.FETCH_ADVANCING
+        performFetchNextLiveSwipe()
+    }
+
+    // TikTok occasionally interrupts accessibility gestures during its LIVE
+    // transition. Retry the same established swipe twice before giving up.
+    private fun performFetchNextLiveSwipe(attempt: Int = 0) {
+        if (!fetchRunning || step != Step.FETCH_ADVANCING) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
+            return
+        }
+        // Use TikTok's actual visible window bounds, not the physical display bounds.
+        // This keeps the gesture inside the app content even when Android system bars,
+        // display cutouts, or edge-to-edge insets change the usable screen coordinates.
+        val root = rootInActiveWindow
+        if (root == null || root.packageName?.toString() != TIKTOK_PACKAGE) {
+            if (attempt < 2) {
+                toast("TikTok's screen is settling. Retrying the next-LIVE swipe…")
+                handler.postDelayed({ performFetchNextLiveSwipe(attempt + 1) }, 550L)
+            } else {
+                stopFetch("Couldn't read TikTok's screen for the next-LIVE swipe. Fetch stopped; your HUD entries are preserved.")
+            }
+            return
+        }
+        val windowBounds = Rect()
+        root.getBoundsInScreen(windowBounds)
+        if (windowBounds.width() <= 0 || windowBounds.height() <= 0) {
+            stopFetch("TikTok's screen bounds weren't available for the next-LIVE swipe. Fetch stopped; your HUD entries are preserved.")
+            return
+        }
+        // Center the vertical swipe in the leftmost 25% of TikTok's window.
+        val x = windowBounds.left + windowBounds.width() * 0.125f
+        val startY = windowBounds.top + windowBounds.height() * 0.78f
+        val endY = windowBounds.top + windowBounds.height() * 0.22f
+        val path = Path().apply { moveTo(x, startY); lineTo(x, endY) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                if (!fetchRunning || step != Step.FETCH_ADVANCING) return
+                // Keep OCR broadcasts gated while TikTok transitions to the next
+                // LIVE. Only begin the 8-second scan after the new LIVE view is ready.
+                step = Step.FETCH_SETTLING_NEXT_LIVE
+                startFetchLiveOpenTimeout()
+                handler.postDelayed({ verifyNextFetchLive() }, 1400L)
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (!fetchRunning || step != Step.FETCH_ADVANCING) return
+                if (attempt < 2) {
+                    toast("Swipe was interrupted. Retrying the next-channel swipe…")
+                    handler.postDelayed({ performFetchNextLiveSwipe(attempt + 1) }, 550L)
+                } else {
+                    stopFetch("TikTok interrupted three next-channel swipes. Fetch stopped; your HUD entries are preserved.")
+                }
+            }
+        }, handler)
+        if (!accepted) {
+            if (attempt < 2) {
+                toast("Swipe wasn't accepted. Retrying the next-channel swipe…")
+                handler.postDelayed({ performFetchNextLiveSwipe(attempt + 1) }, 550L)
+            } else {
+                stopFetch("Android rejected three next-channel swipe attempts. Fetch stopped; your HUD entries are preserved.")
+            }
+        }
+    }
+
+
+    // Read the creator label from TikTok's LIVE accessibility tree and compare
+    // it with the HUD's normalized-name snapshot. Search the full visible tree:
+    // TikTok can place/expose the creator label differently between LIVE layouts.
+    private fun findVisibleHudDuplicate(): String? {
+        val root = rootInActiveWindow ?: return null
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return null
+        val hudNames = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getStringSet("active_hud_names", emptySet()) ?: emptySet()
+        if (hudNames.isEmpty()) return null
+        val normalizedHudNames = hudNames.map { normalize(it) }.filter { it.isNotBlank() }.toSet()
+        return findNodes(root) { node ->
+            val label = nodeText(node).trim().removePrefix("@").trim()
+            if (!node.isVisibleToUser || label.length !in 3..40 || normalize(label).isBlank()) false else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                bounds.width() > 0 && bounds.height() > 0 &&
+                    normalize(label) in normalizedHudNames
+            }
+        }.firstOrNull()?.let { nodeText(it).trim().removePrefix("@").trim() }
+    }
+
+    // Keep checking the visible LIVE creator name while giveaway detection and
+    // the HUD receipt workflow run. A confident existing-HUD match takes
+    // navigation control immediately; advanceFetchToNextLive is the single
+    // guarded transition, so a timer/receipt callback cannot cause a second swipe.
+    private fun startFetchHudDuplicateWatch() {
+        cancelFetchHudDuplicateWatch()
+        fetchHudDuplicateCandidateKey = ""
+        fetchHudDuplicateCandidateCount = 0
+        fetchHudDuplicateWatchActive = true
+        handler.post(fetchHudDuplicateWatchRunnable)
+    }
+
+    private fun confirmFetchDuplicate(key: String, displayName: String) {
+        if (key == fetchHudDuplicateCandidateKey) fetchHudDuplicateCandidateCount++
+        else {
+            fetchHudDuplicateCandidateKey = key
+            fetchHudDuplicateCandidateCount = 1
+        }
+        if (fetchHudDuplicateCandidateCount >= 2 && fetchRunning && step == Step.FETCH_WAIT_TIMER) {
+            toast("${displayName} matches a stream already in the HUD. Skipping this channel…")
+            advanceFetchToNextLive()
+        }
+    }
+
+    private fun thumbnailHash(bytes: ByteArray): Long? {
+        val source = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val tiny = Bitmap.createScaledBitmap(source, 8, 8, true)
+        if (tiny !== source) source.recycle()
+        val luminance = IntArray(64)
+        var total = 0L
+        for (y in 0 until 8) for (x in 0 until 8) {
+            val pixel = tiny.getPixel(x, y)
+            val value = (((pixel shr 16) and 0xff) * 299 +
+                ((pixel shr 8) and 0xff) * 587 + (pixel and 0xff) * 114) / 1000
+            luminance[y * 8 + x] = value
+            total += value
+        }
+        tiny.recycle()
+        val average = total / 64
+        var hash = 0L
+        for (i in luminance.indices) if (luminance[i] >= average) hash = hash or (1L shl i)
+        return hash
+    }
+
+    private fun onFetchDuplicateCandidate(name: String, thumbnailBytes: ByteArray?) {
+        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || name.isBlank() || thumbnailBytes == null) return
+        val currentName = normalize(name)
+        if (currentName.length < 4) return
+        val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+        val hudNames = prefs.getStringSet("active_hud_names", emptySet()) ?: emptySet()
+        val currentHash = thumbnailHash(thumbnailBytes) ?: return
+        for (hudName in hudNames) {
+            val hudKey = normalize(hudName)
+            if (minOf(currentName.length, hudKey.length) < 4 || currentName.take(4) != hudKey.take(4)) continue
+            val encoded = prefs.getString("thumbnail_v4_$hudKey", null) ?: continue
+            val storedBytes = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { continue }
+            val storedHash = thumbnailHash(storedBytes) ?: continue
+            if (java.lang.Long.bitCount(currentHash xor storedHash) <= 12) {
+                confirmFetchDuplicate("thumb:${currentName.take(5)}:${hudKey}", name)
+                return
+            }
+        }
+    }
+
+    private fun cancelFetchHudDuplicateWatch() {
+        fetchHudDuplicateWatchActive = false
+        handler.removeCallbacks(fetchHudDuplicateWatchRunnable)
+    }
+
+    private val fetchHudDuplicateWatchRunnable = object : Runnable {
+        override fun run() {
+            if (!fetchHudDuplicateWatchActive) return
+            if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) {
+                cancelFetchHudDuplicateWatch()
+                return
+            }
+            val duplicateName = findVisibleHudDuplicate()
+            if (duplicateName != null) {
+                confirmFetchDuplicate("name:${normalize(duplicateName)}", duplicateName)
+                if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+            } else if (fetchHudDuplicateCandidateKey.startsWith("name:")) {
+                fetchHudDuplicateCandidateKey = ""
+                fetchHudDuplicateCandidateCount = 0
+            }
+            handler.postDelayed(this, 250L)
+        }
+    }
+
+    private fun beginFetchGiveawayScan(nextLive: Boolean, expectedStep: Step) {
+        if (!fetchRunning || step != expectedStep) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground before the LIVE scan started.")
+            return
+        }
+        cancelFetchTimerTimeout()
+        step = Step.FETCH_WAIT_TIMER
+        startFetchHudDuplicateWatch()
+        if (nextLive) {
+            toast("Next LIVE is ready. Scanning for a giveaway timer (8 seconds)…")
+        } else {
+            toast("LIVE opened. Scanning for a giveaway timer (8 seconds)…")
+        }
+        startFetchTimerTimeout()
+    }
+
+    private fun verifyNextFetchLive(attempt: Int = 0) {
+        if (!fetchRunning || step != Step.FETCH_SETTLING_NEXT_LIVE) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
+            return
+        }
+        if (isInsideTikTokLive()) {
+            beginFetchGiveawayScan(nextLive = true, expectedStep = Step.FETCH_SETTLING_NEXT_LIVE)
+        } else {
+            // Keep checking during the 8-second LIVE-open window. Its timeout
+            // owns the fallback and will trigger the upward swipe automatically.
+            handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 400L)
+        }
+    }
+
+    private fun verifyFetchLiveOpened(attempt: Int = 0) {
+        if (!fetchRunning || step != Step.FETCH_VERIFY_LIVE) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground before the LIVE opened.")
+            return
+        }
+        if (isInsideTikTokLive()) {
+            beginFetchGiveawayScan(nextLive = false, expectedStep = Step.FETCH_VERIFY_LIVE)
+        } else {
+            // A non-LIVE Inbox item is not a fatal error. The 8-second
+            // live-open timeout will advance to the next channel by swiping.
+            handler.postDelayed({ verifyFetchLiveOpened(attempt + 1) }, 400L)
+        }
+    }
+
+    private fun fetchSelectFirstVisibleStream(attempt: Int = 0) {
+        if (!fetchRunning || step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground while opening Inbox.")
+            return
+        }
+        val root = rootInActiveWindow
+        if (root == null) {
+            if (attempt < 20) handler.postDelayed({ fetchSelectFirstVisibleStream(attempt + 1) }, 350L)
+            else stopFetch("Couldn't read the Inbox stream carousel.")
+            return
+        }
+        val target = carouselTargetRect(root)
+        if (target == null || target.width() < 50 || target.height() < 25) {
+            stopFetch("Set Settings > Targeting > Carousel Swipe Location before using Fetch.")
+            return
+        }
+        val excluded = setOf("live", "inbox", "search", "seeall", "viewall", "activity",
+            "messages", "notifications", "friends", "follow", "following", "foryou", "home", "profile",
+            "shop", "discover", "recommended", "watchlive", "livenow", "message", "share")
+        val candidates = findNodes(root) { node ->
+            val label = nodeText(node)
+            val key = normalize(label)
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            label.length in 3..40 && key.length >= 3 && label.any { it.isLetter() } &&
+                key !in excluded && node.isVisibleToUser && bounds.width() > 0 && bounds.height() > 0 &&
+                Rect.intersects(bounds, target)
+        }.mapNotNull { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            if (!bounds.intersect(target) || bounds.width() <= 0 || bounds.height() <= 0) null
+            else Triple(normalize(nodeText(node)), nodeText(node), bounds)
+        }.distinctBy { it.first }
+            .sortedWith(compareBy<Triple<String, String, Rect>> { it.third.left }.thenBy { it.third.top })
+        // Prefer the creator whose label is closest to (but still left of)
+        // the carousel center. If no label is left of center, choose the nearest
+        // visible candidate rather than jumping to the far-left edge.
+        val carouselCenterX = target.centerX()
+        val first = candidates
+            .filter { it.third.centerX() < carouselCenterX }
+            .maxByOrNull { it.third.centerX() }
+            ?: candidates.minByOrNull {
+                kotlin.math.abs(it.third.centerX() - carouselCenterX)
+            }
+        if (first == null) {
+            if (attempt < 20) handler.postDelayed({ fetchSelectFirstVisibleStream(attempt + 1) }, 400L)
+            else stopFetch("No stream name was found inside Carousel Swipe Location. Adjust the target box and retry.")
+            return
+        }
+        val bounds = first.third
+        val tapPath = Path().apply { moveTo(bounds.centerX().toFloat(), bounds.centerY().toFloat()) }
+        val tap = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(tapPath, 0L, 85L)).build()
+        step = Step.FETCH_VERIFY_LIVE
+        val accepted = dispatchGesture(tap, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                startFetchLiveOpenTimeout()
+                handler.postDelayed({ verifyFetchLiveOpened() }, 1500L)
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                stopFetch("Android cancelled the first-stream selection.")
+            }
+        }, handler)
+        if (!accepted) stopFetch("Android rejected the first-stream selection gesture.")
+        else toast("Opening the LIVE stream just left of carousel center: ${first.second}")
+    }
+
+    private fun onFetchThresholdAlert(name: String) {
+        if (!fetchRunning) return
+        val channel = name.trim().removePrefix("@").trim()
+        if (channel.isBlank()) return
+
+        // If the visible LIVE room already matches the alerting HUD entry, stop
+        // Fetch without backing out or starting another navigation sequence.
+        val alreadyOnTarget = isCurrentTikTokLive(channel)
+        stopFetch("Fetch stopped by threshold alert for $channel.", returnToInbox = false)
+        if (alreadyOnTarget) {
+            toast("Already on $channel's LIVE. Fetch ended; no navigation needed.")
+            return
+        }
+
+        // Let the stop state publish before handing the target to the existing
+        // thumbnail/carousel navigation flow. beginNavigation handles leaving
+        // the current LIVE when necessary.
+        handler.postDelayed({
+            if (!fetchRunning && step == Step.IDLE) beginNavigation(channel)
+        }, 250L)
+    }
+
+    private fun scheduleGiveawayWindowClose(name: String) {
+        val channel = name.trim().removePrefix("@").trim()
+        val key = normalize(channel)
+        if (key.isBlank()) return
+
+        // Replace only a duplicate pending expiry for this same channel.
+        pendingHudExpiryClosures.remove(key)?.let { handler.removeCallbacks(it) }
+        val closeRunnable = Runnable {
+            pendingHudExpiryClosures.remove(key)
+            // This is deliberately narrower than a normal Back action: only close
+            // the Send comment giveaway panel while still on the same LIVE room.
+            if (fetchRunning || step != Step.IDLE || !isTikTokForeground()) return@Runnable
+            if (!isCurrentTikTokLive(channel)) return@Runnable
+            val root = rootInActiveWindow ?: return@Runnable
+            if (root.packageName?.toString() != TIKTOK_PACKAGE ||
+                !isMonitorCommentWindowVisible(root)) return@Runnable
+            if (performGlobalAction(GLOBAL_ACTION_BACK)) {
+                toast("Giveaway window closed. Staying in the LIVE stream.")
+            }
+        }
+        pendingHudExpiryClosures[key] = closeRunnable
+        handler.postDelayed(closeRunnable, 2000L)
+    }
+
+    private fun isCurrentTikTokLive(name: String): Boolean {
+        if (!isTikTokForeground() || !isInsideTikTokLive()) return false
+        val root = rootInActiveWindow ?: return false
+        val wanted = normalize(name)
+        if (wanted.length < 4) return false
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        return findNodes(root) { node ->
+            if (!node.isVisibleToUser) false else {
+                val label = nodeText(node).trim().removePrefix("@").trim()
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                normalize(label) == wanted && bounds.width() > 0 && bounds.height() > 0 &&
+                    bounds.top <= screen.top + (screen.height() * 0.45f).toInt()
+            }
+        }.isNotEmpty()
+    }
+
+    private fun stopFetch(
+        message: String,
+        normalCompletion: Boolean = false,
+        returnToInbox: Boolean = true
+    ) {
+        // Only TikTok's recognized end-of-list banner is a normal Fetch finish.
+        // Manual stops and every error path keep the default false value.
+        val autoSelectAfterNormalCompletion = normalCompletion && fetchRunning
+        cancelFetchTimerTimeout()
+        cancelFetchTransferCheck()
+        cancelFetchHudDuplicateWatch()
+        fetchRunning = false
+        publishFetchState(false)
+        step = Step.IDLE
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
+        softScanPollingActive = false
+        softScanCandidateFound = false
+        refreshObservationActive = false
+        refreshGestureCompleted = false
+        handler.removeCallbacksAndMessages(null)
+        fetchedStreamNames.clear()
+        toast(message)
+        // Existing manual/error/normal stops retain their Back-to-Inbox behavior.
+        // Threshold navigation opts out because beginNavigation owns that handoff.
+        if (returnToInbox) {
+            handler.postDelayed({
+                if (isTikTokForeground() && isInsideTikTokLive()) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
+            }, 300L)
+        }
+        // Let the existing Back-to-Inbox handoff settle before navigation.
+        if (autoSelectAfterNormalCompletion) {
+            handler.postDelayed({
+                if (!fetchRunning) sendBroadcast(Intent(ACTION_FETCH_AUTO_SELECT_SHORTEST).setPackage(packageName))
+            }, 1000L)
+        }
+    }
+
+    private fun publishFetchState(running: Boolean) {
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("fetch_running", running).apply()
+        sendBroadcast(Intent(ACTION_FETCH_STATE_CHANGED).setPackage(packageName)
+            .putExtra(EXTRA_FETCH_RUNNING, running))
+    }
+
+    private fun beginNavigation(name: String) {
+        val requestedName = name.replace(Regex("[.…]+\\s*$"), "").trim()
+        if (requestedName.isBlank()) {
+            fail("The stream name only contained an ellipsis")
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (step != Step.IDLE && normalize(requestedName) == normalize(targetName)) {
+            toast("Already switching to $targetName…")
+            return
+        }
+        if (normalize(requestedName) == normalize(targetName) &&
+            now - lastNavigationRequestAt < 1400L) return
+
+        handler.removeCallbacksAndMessages(null)
+        targetName = requestedName
+        lastNavigationRequestAt = now
+        step = Step.OPEN_INBOX
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
+        if (!isTikTokForeground()) {
+            launchTikTokForNavigation()
+            return
+        }
+        toast("Returning to TikTok Inbox to find $targetName…")
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+            fail("Android wouldn't perform Back before opening TikTok Inbox")
+            return
+        }
+        handler.postDelayed({ openInbox() }, 850L)
+    }
+
+    private fun launchTikTokForNavigation() {
+        val launchIntent = packageManager.getLaunchIntentForPackage(TIKTOK_PACKAGE)
+        if (launchIntent == null) {
+            fail("TikTok isn't installed or Android couldn't find its launch screen")
+            return
+        }
+        toast("Opening TikTok for $targetName…")
+        coldLaunchPending = true
+        coldLaunchHandoffStarted = false
+        try {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            startActivity(launchIntent)
+            waitForTikTokReady(0)
+        } catch (_: Exception) {
+            fail("Android wouldn't launch TikTok. Try opening it once, then tap the thumbnail again.")
+        }
+    }
+
+    private fun waitForTikTokReady(attempt: Int) {
+        if (step != Step.OPEN_INBOX || coldLaunchHandoffStarted) return
+        if (isTikTokForeground()) {
+            // Start the existing Inbox flow as soon as TikTok is foreground.
+            // openInbox(allowLoadWait = true) handles its own UI readiness retries.
+            handler.postDelayed({
+                if (step == Step.OPEN_INBOX && !coldLaunchHandoffStarted && isTikTokForeground()) {
+                    continueColdLaunchIntoInbox()
+                } else if (step == Step.OPEN_INBOX && !coldLaunchHandoffStarted) {
+                    waitForTikTokReady(attempt + 1)
+                }
+            }, 350L)
+            return
+        }
+        if (attempt >= 100) {
+            fail("TikTok didn't become ready. Please try the thumbnail again.")
+            return
+        }
+        handler.postDelayed({ waitForTikTokReady(attempt + 1) }, 250L)
+    }
+
+    private fun hasInboxEntryPoint(root: AccessibilityNodeInfo): Boolean =
+        findNodes(root) { nodeText(it).equals("Inbox", ignoreCase = true) }.isNotEmpty()
+
+    /**
+     * Hand the first thumbnail tap directly into Inbox navigation once TikTok
+     * reports its first foreground window. Accessibility window events can
+     * arrive before rootInActiveWindow is populated, so openInbox owns the
+     * short readiness retries instead of requiring another user tap.
+     */
+    private fun continueColdLaunchIntoInbox() {
+        if (!coldLaunchPending || coldLaunchHandoffStarted || step != Step.OPEN_INBOX) return
+        coldLaunchHandoffStarted = true
+        coldLaunchPending = false
+        toast("TikTok opened; continuing the selected stream automatically…")
+        handler.postDelayed({ openInbox(allowLoadWait = true) }, 650L)
+    }
+
+    private fun beginSearchNavigation(alreadyBackedOut: Boolean = false) {
+        step = Step.OPEN_INBOX
+        toast("No saved TikTok username for $targetName; using TikTok search")
+        if (alreadyBackedOut) {
+            handler.postDelayed({ openInbox() }, 650L)
+            return
+        }
+        val backed = performGlobalAction(GLOBAL_ACTION_BACK)
+        if (!backed) {
+            fail("Android wouldn't perform Back before TikTok search")
+            return
+        }
+        handler.postDelayed({ openInbox() }, 850L)
+    }
+
+    private fun openSavedLive(handle: String) {
+        if (!isTikTokForeground()) {
+            fail("TikTok isn't in the foreground. Open TikTok and try again.")
+            return
+        }
+
+        // TikTok often rejects a LIVE deep link while another LIVE room is
+        // still active. Leave the current room first, then open the target.
+        if (isInsideTikTokLive()) {
+            toast("Leaving the current LIVE before switching to $targetName…")
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                fail("Android couldn't leave the current LIVE before switching")
+                return
+            }
+            handler.postDelayed({ launchSavedLive(handle) }, 750L)
+        } else {
+            launchSavedLive(handle)
+        }
+    }
+
+    private fun launchSavedLive(handle: String) {
+        if (!isTikTokForeground()) {
+            fail("TikTok isn't ready after leaving the previous LIVE")
+            return
+        }
+        step = Step.OPEN_SAVED_LIVE
+        toast("Opening $targetName's LIVE…")
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/@$handle/live"))
+                .setPackage(TIKTOK_PACKAGE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            handler.postDelayed({ verifySavedLiveOrFallback(handle) }, 2200L)
+        } catch (_: Exception) {
+            toast("Saved LIVE link couldn't open; falling back to TikTok search")
+            beginSearchNavigation(alreadyBackedOut = true)
+        }
+    }
+
+    private fun isInsideTikTokLive(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return false
+        val labels = findNodes(root) { true }.map { nodeText(it).lowercase() }
+        val allText = labels.joinToString(" ")
+        val roomSignals = listOf(
+            "comment", "gift", "share", "send", "viewer", "live chat",
+            "say something", "send a message", "likes", "follow"
+        ).count { signal -> allText.contains(signal) }
+        val liveLabelVisible = allText.contains("live")
+        return roomSignals >= 2 || (liveLabelVisible && roomSignals >= 1)
+    }
+
+    private fun verifySavedLiveOrFallback(handle: String, attempt: Int = 0) {
+        if (step != Step.OPEN_SAVED_LIVE) return
+        val root = rootInActiveWindow
+        val labels = if (root == null) emptyList() else findNodes(root) { true }.map { nodeText(it).lowercase() }
+        val allText = labels.joinToString(" ")
+        val wanted = normalize(targetName)
+        val nameVisible = labels.any { normalize(it.removePrefix("@")).contains(wanted) } ||
+            labels.any { normalize(it.removePrefix("@")) == normalize(handle) }
+        val roomSignals = listOf("comment", "gift", "share", "send", "viewer")
+            .count { signal -> allText.contains(signal) }
+        if (isTikTokForeground() && nameVisible && roomSignals >= 2) {
+            onMonitorNavigationLiveConfirmed("You're in $targetName's LIVE. Timers are still running.")
+        } else if (monitorAutoOpenPending && attempt < 30 && isTikTokForeground()) {
+            handler.postDelayed({ verifySavedLiveOrFallback(handle, attempt + 1) }, 500L)
+        } else {
+            toast("Saved link didn't verify as the correct LIVE; trying TikTok search")
+            beginSearchNavigation(alreadyBackedOut = true)
+        }
+    }
+
+    private fun identityPreferenceKey(name: String): String =
+        "stream_identity_" + normalize(name)
+
+    private fun retryVisibleIdentityCapture() {
+        if (pendingIdentityName.isNotBlank() &&
+            android.os.SystemClock.elapsedRealtime() <= pendingIdentityUntil) {
+            handler.postDelayed({ captureVisibleIdentity() }, 400L)
+        }
+    }
+
+    private fun captureVisibleIdentity() {
+        if (pendingIdentityName.isBlank() ||
+            android.os.SystemClock.elapsedRealtime() > pendingIdentityUntil) {
+            pendingIdentityName = ""
+            return
+        }
+        if (!isTikTokForeground()) {
+            retryVisibleIdentityCapture()
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            retryVisibleIdentityCapture()
+            return
+        }
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        val target = normalize(pendingIdentityName)
+        val visibleName = findNodes(root) { node ->
+            val text = nodeText(node)
+            if (text.isBlank() || normalize(text).length < 4) false else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                bounds.top <= screen.top + (screen.height() * 0.38f).toInt() &&
+                    (normalize(text).contains(target) || target.contains(normalize(text)))
+            }
+        }.isNotEmpty()
+        if (!visibleName) {
+            retryVisibleIdentityCapture()
+            return
+        }
+        val handles = findNodes(root) { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            val text = nodeText(node)
+            bounds.top >= screen.top && bounds.top <= screen.top + (screen.height() * 0.30f).toInt() &&
+                Regex("@([A-Za-z0-9._]{2,24})").containsMatchIn(text)
+        }.mapNotNull { node ->
+            Regex("@([A-Za-z0-9._]{2,24})").find(nodeText(node))?.groupValues?.getOrNull(1)
+        }.distinct()
+        if (handles.size == 1) {
+            getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+                .putString(identityPreferenceKey(pendingIdentityName), handles.first())
+                .apply()
+            toast("Saved TikTok account identity for $pendingIdentityName")
+            pendingIdentityName = ""
+        } else {
+            // Accessibility may publish the creator handle a moment after the
+            // stream row is detected. Retry briefly instead of silently losing it.
+            retryVisibleIdentityCapture()
+        }
+    }
+
+    private fun openInbox(allowLoadWait: Boolean = false, attempt: Int = 0) {
+        if (!isTikTokForeground()) {
+            if (allowLoadWait && attempt < 35) {
+                handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 400L)
+            } else {
+                fail("TikTok isn't in the foreground. Open TikTok and try again.")
+            }
+            return
+        }
+        val root = rootInActiveWindow
+        if (root == null) {
+            if (allowLoadWait && attempt < 35) {
+                handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 400L)
+            } else {
+                fail("Couldn't read TikTok's screen")
+            }
+            return
+        }
+
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        val inboxLabels = findNodes(root) { node ->
+            nodeText(node).equals("Inbox", ignoreCase = true)
+        }
+        // TikTok exposes an "Inbox" heading at the top of the Inbox page.
+        // That heading is NOT a navigation control. If it is in the top
+        // portion of the screen, we are already in the correct window:
+        // continue to carousel scanning without clicking or tapping it.
+        val inboxHeadingVisible = inboxLabels.any { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() <= screen.top + (screen.height() * 0.30f).toInt()
+        }
+        if (inboxHeadingVisible) {
+            if (fetchRunning) {
+                toast("Inbox opened. Selecting the first visible LIVE stream…")
+                handler.postDelayed({ fetchSelectFirstVisibleStream() }, 350L)
+            } else {
+                toast("Inbox window is already open; going straight to carousel scan")
+                handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 350L)
+            }
+            return
+        }
+
+        // Only use the actual bottom navigation Inbox tab when the Inbox
+        // heading is absent. Never click a top-of-screen Inbox text node.
+        val inboxTab = inboxLabels.firstOrNull { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() >= screen.top + (screen.height() * 0.65f).toInt()
+        }
+        if (inboxTab != null && clickNodeOrParent(inboxTab)) {
+            toast("Opened TikTok's Inbox tab; waiting for its carousel")
+            handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 650L)
+            return
+        }
+
+        if (attempt < if (allowLoadWait) 60 else 8) {
+            // TikTok may still be changing screens after the initial Back,
+            // or the bottom navigation may not yet be exposed to Accessibility.
+            handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 300L)
+        } else {
+            fail("Couldn't reach TikTok's Inbox window without activating its heading")
+        }
+    }
+
+    /**
+     * Check the currently visible Inbox carousel before refreshing. If the requested
+     * creator is already on screen, select it immediately instead of disturbing
+     * the carousel with an unnecessary pull-to-refresh.
+     */
+    private fun checkVisibleTargetBeforeRefresh(attempt: Int = 0) {
+        if (step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before checking visible LIVE streams")
+            return
+        }
+        val root = rootInActiveWindow
+        if (root == null) {
+            if (attempt < 8) {
+                handler.postDelayed({ checkVisibleTargetBeforeRefresh(attempt + 1) }, 150L)
+            } else {
+                fail("Couldn't read the Inbox before checking for $targetName")
+            }
+            return
+        }
+        if (!hasCarouselTarget()) {
+            fail("Set Settings > Targeting > Carousel Swipe Location before navigating")
+            return
+        }
+        val match = findInboxNameBounds(root)
+        if (match != null) {
+            step = Step.VERIFY_LIVE
+            toast("$targetName is already visible; confirming and opening it now…")
+            if (!tapCarouselNameText()) {
+                fail("Found $targetName before refresh, but couldn't tap its text inside the carousel selection box")
+                return
+            }
+            handler.postDelayed({ verifyLiveOpened() }, 1800L)
+            return
+        }
+        toast("$targetName isn't visible yet; refreshing Inbox before the carousel search…")
+        handler.postDelayed({ startInboxRefresh() }, 100L)
+    }
+
+    /**
+     * Use a quick, short pull from the left-quarter swipe lane to expose the TikTok Inbox refresh indicator, then release.
+     * Wait for an exposed refresh/progress indicator to appear and disappear.
+     * If TikTok does not expose one to Accessibility, use the existing Wait Time
+     * setting as a fallback rather than blocking navigation indefinitely.
+     */
+    private fun startInboxRefresh() {
+        if (step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before Inbox refresh")
+            return
+        }
+
+        val metrics = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(metrics)
+        val startX = metrics.widthPixels / 4
+        val startY = metrics.heightPixels / 2
+        val endY = (startY + (metrics.heightPixels * 0.18f).toInt())
+            .coerceAtMost(metrics.heightPixels - 1)
+        if (endY <= startY + 80) {
+            fail("Couldn't calculate a safe center-screen Inbox refresh gesture")
+            return
+        }
+
+        refreshObservationActive = true
+        refreshIndicatorSeen = false
+        refreshGestureCompleted = false
+        refreshStartedAt = android.os.SystemClock.elapsedRealtime()
+
+        val pullPath = Path().apply {
+            moveTo(startX.toFloat(), startY.toFloat())
+            lineTo(startX.toFloat(), endY.toFloat())
+        }
+        val pullStroke = GestureDescription.StrokeDescription(pullPath, 0L, 240L)
+        val pullGesture = GestureDescription.Builder().addStroke(pullStroke).build()
+        toast("Quick-pulling Inbox until the refresh indicator appears…")
+        val accepted = dispatchGesture(pullGesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                refreshGestureCompleted = true
+                handler.postDelayed({ pollInboxRefreshCompletion() }, 100L)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                refreshObservationActive = false
+                fail("Android cancelled the Inbox pull-to-refresh gesture")
+            }
+        }, handler)
+        if (!accepted) {
+            refreshObservationActive = false
+            fail("Android rejected the Inbox pull-to-refresh gesture")
+        }
+    }
+
+    private fun pollInboxRefreshCompletion() {
+        if (!refreshObservationActive || !refreshGestureCompleted || step != Step.OPEN_INBOX) return
+
+        val root = rootInActiveWindow
+        if (root != null && root.packageName?.toString() != TIKTOK_PACKAGE) {
+            refreshObservationActive = false
+            fail("TikTok left the foreground while refreshing Inbox")
+            return
+        }
+
+        val indicatorVisible = root?.let { isRefreshIndicatorVisible(it) } ?: false
+        if (indicatorVisible && !refreshIndicatorSeen) {
+            refreshIndicatorSeen = true
+            toast("TikTok refresh detected; waiting for it to finish…")
+        }
+
+        val elapsed = android.os.SystemClock.elapsedRealtime() - refreshStartedAt
+        if (refreshIndicatorSeen && !indicatorVisible) {
+            refreshObservationActive = false
+            toast("Inbox refresh completed; waiting for the carousel to settle…")
+            waitForInboxCarouselSettled()
+            return
+        }
+
+        val fallbackMs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getInt("automation_wait_time_seconds", 3).coerceIn(1, 5) * 1000L
+        if (!refreshIndicatorSeen && elapsed >= fallbackMs) {
+            refreshObservationActive = false
+            toast("Refresh indicator unavailable; allowing the carousel to settle…")
+            waitForInboxCarouselSettled()
+            return
+        }
+
+        if (refreshIndicatorSeen && elapsed >= 8000L) {
+            refreshObservationActive = false
+            fail("TikTok's refresh indicator did not clear; stopped before scanning a possibly refreshing carousel")
+            return
+        }
+
+        handler.postDelayed({ pollInboxRefreshCompletion() }, 100L)
+    }
+
+    /**
+     * After pull-to-refresh completes, wait until the visible Inbox carousel
+     * names stop changing before beginning the existing target scan/swipe loop.
+     * Only the post-refresh handoff is delayed; matching and navigation stay unchanged.
+     */
+    private fun waitForInboxCarouselSettled(
+        previousSignature: String = "",
+        stableSamples: Int = 0,
+        startedAt: Long = android.os.SystemClock.elapsedRealtime()
+    ) {
+        if (step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground while the Inbox carousel was settling")
+            return
+        }
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        val root = rootInActiveWindow
+        val signature = if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE) {
+            carouselVisibleNameSignature(root)
+        } else {
+            ""
+        }
+        val elapsed = now - startedAt
+        val nextStableSamples = if (signature.isNotBlank() && signature == previousSignature) {
+            stableSamples + 1
+        } else if (signature.isNotBlank()) {
+            1
+        } else {
+            0
+        }
+
+        // Require a readable, unchanged carousel across several samples and
+        // a minimum settling interval after refresh completion.
+        if (elapsed >= 600L && nextStableSamples >= 3) {
+            toast("Inbox carousel settled; scanning for $targetName…")
+            scanInboxStreamList(0)
+            return
+        }
+
+        // Do not scan a carousel that is still changing or unreadable.
+        // Stop safely rather than risk acting on thumbnails mid-reposition.
+        if (elapsed >= 3000L) {
+            fail("Inbox carousel didn't settle after refresh; stopped before scanning")
+            return
+        }
+
+        handler.postDelayed({
+            waitForInboxCarouselSettled(signature, nextStableSamples, startedAt)
+        }, 150L)
+    }
+
+    private fun isRefreshIndicatorVisible(root: AccessibilityNodeInfo): Boolean {
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return false
+        return findNodes(root) { node ->
+            if (!node.isVisibleToUser) {
+                false
+            } else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val className = node.className?.toString()?.lowercase().orEmpty()
+                val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+                val label = nodeText(node).lowercase()
+                val progressLike = className.contains("progressbar") ||
+                    className.contains("progressindicator") ||
+                    className.contains("spinner") ||
+                    viewId.contains("refresh") ||
+                    viewId.contains("progress") ||
+                    viewId.contains("loading") ||
+                    label.contains("refreshing") ||
+                    label.contains("loading")
+                val nearRefreshArea = bounds.centerY() <= screen.top + (screen.height() * 0.55f).toInt() &&
+                    kotlin.math.abs(bounds.centerX() - screen.centerX()) <= (screen.width() * 0.40f).toInt()
+                progressLike && bounds.width() > 0 && bounds.height() > 0 && nearRefreshArea
+            }
+        }.isNotEmpty()
+    }
+
+    /**
+     * Experimental route: use TikTok\'s visible Inbox LIVE list rather than
+     * search/deep links. A candidate must match the requested creator name
+     * and have an image/thumbnail node in the same row before it can be tapped.
+     */
+    private fun scanInboxStreamList(attempt: Int) {
+        if (step != Step.OPEN_INBOX) return
+        if (!isTikTokForeground()) { fail("TikTok left the foreground while opening Inbox"); return }
+        val root = rootInActiveWindow ?: run { fail("Couldn't read TikTok's Inbox LIVE carousel"); return }
+        if (!hasCarouselTarget()) { fail("Set Settings > Targeting > Carousel Swipe Location before navigating"); return }
+        val match = findInboxNameBounds(root)
+        if (match != null) {
+            step = Step.VERIFY_LIVE
+            toast("Found creator name $targetName; tapping the text…")
+            if (!tapCarouselNameText()) {
+                fail("Found $targetName, but couldn't tap its text inside the carousel selection box")
+                return
+            }
+            handler.postDelayed({ verifyLiveOpened() }, 1800L)
+            return
+        }
+        // Keep searching until the carousel itself stops moving. A fixed
+        // attempt cap can terminate early on creators farther along the row.
+        val beforeSwipe = carouselVisibleNameSignature(root)
+        softScanCandidateFound = false
+        toast("Stream not visible; soft-scanning during swipe (" + (attempt + 1) + ")…")
+        swipeInboxCarouselLeft {
+            if (step != Step.OPEN_INBOX) return@swipeInboxCarouselLeft
+            if (softScanCandidateFound) {
+                // Never use coordinates captured while the carousel was moving.
+                // Re-enter the normal scan path so it reads a fresh tree and
+                // performs the unchanged exact-name verification before tapping.
+                softScanCandidateFound = false
+                handler.postDelayed({
+                    if (step == Step.OPEN_INBOX) scanInboxStreamList(attempt)
+                }, 120L)
+            } else {
+                handler.postDelayed({
+                    if (step != Step.OPEN_INBOX) return@postDelayed
+                    val afterRoot = rootInActiveWindow
+                    val afterSwipe = if (afterRoot == null) "" else carouselVisibleNameSignature(afterRoot)
+                    if (beforeSwipe.isNotBlank() && afterSwipe == beforeSwipe) {
+                        fail("Reached the end of the LIVE carousel. $targetName wasn't found; stopped.")
+                    } else {
+                        scanInboxStreamList(attempt + 1)
+                    }
+                }, 450L)
+            }
+        }
+    }
+
+    private fun carouselVisibleNameSignature(root: AccessibilityNodeInfo): String {
+        val target = carouselTargetRect(root) ?: return ""
+        return findNodes(root) { node ->
+            val label = nodeText(node)
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            label.length >= 3 && Rect.intersects(bounds, target)
+        }.map { normalize(nodeText(it)) }.filter { it.length >= 3 }.distinct().sorted().joinToString("|")
+    }
+
+    /**
+     * Swipe left across the top LIVE carousel (the red-circled strip in the
+     * user's screenshot). This reveals additional stream cards from the right.
+     */
+    private fun swipeInboxCarouselLeft(onComplete: () -> Unit) {
+        val root = rootInActiveWindow ?: run {
+            fail("Inbox disappeared before scrolling the LIVE carousel")
+            return
+        }
+        val target = carouselTargetRect(root) ?: run {
+            fail("Carousel target is not set")
+            return
+        }
+        if (target.width() < 80 || target.height() < 30) {
+            fail("Carousel target is too small or outside the visible screen; reopen Targeting and adjust it")
+            return
+        }
+
+        val y = target.centerY()
+        val automationPrefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+        val speedMs = automationPrefs.getInt("automation_swipe_speed_ms", 170).coerceIn(70, 270).toLong()
+        val distanceScale = automationPrefs.getInt("automation_swipe_distance_percent", 75).coerceIn(45, 105) / 100f
+        // 100% exactly preserves the proven 60.48%-of-target-width swipe.
+        // The slider scales the travel symmetrically around the target center.
+        val halfTravel = 0.3024f * distanceScale
+        val startX = target.left + (target.width() * (0.5f + halfTravel)).toInt()
+        val endX = target.left + (target.width() * (0.5f - halfTravel)).toInt()
+        val holdStart = startX.toFloat()
+        val holdPath = Path().apply {
+            moveTo(holdStart, y.toFloat())
+            lineTo(holdStart + 2f, y.toFloat())
+        }
+        val holdStroke = GestureDescription.StrokeDescription(holdPath, 0L, 300L, true)
+
+        // Android requires the continuing stroke to be dispatched in a second
+        // gesture. The drag is split into short continuations so a soft-scan hit
+        // can stop further travel instead of waiting for the full swipe to finish.
+        val holdGesture = GestureDescription.Builder().addStroke(holdStroke).build()
+        toast("Swipe test: holding at carousel target…")
+        val accepted = dispatchGesture(holdGesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                softScanPollingActive = true
+                softScanCandidateFound = false
+                handler.removeCallbacks(softScanPollRunnable)
+                handler.postDelayed(softScanPollRunnable, 0L)
+                toast("Swipe test: scrolling in short segments with continuous soft scan…")
+
+                val dragStartX = holdStart + 2f
+                val totalDelta = endX.toFloat() - dragStartX
+                val segmentCount = ((speedMs + 44L) / 45L).toInt().coerceAtLeast(1)
+                val segmentDuration = (speedMs / segmentCount).coerceAtLeast(20L)
+                var dispatchNextSegment: (
+                    GestureDescription.StrokeDescription, Float, Int
+                ) -> Unit = { _, _, _ -> }
+
+                fun stopSoftScan() {
+                    softScanPollingActive = false
+                    handler.removeCallbacks(softScanPollRunnable)
+                }
+
+                dispatchNextSegment = { previousStroke, fromX, completedSegments ->
+                    if (step != Step.OPEN_INBOX) {
+                        stopSoftScan()
+                    } else if (softScanCandidateFound) {
+                        // The current segment has completed. Release the continuing
+                        // touch with only a tiny forward movement, then immediately
+                        // re-read the settled Accessibility tree before any tap.
+                        val releaseX = fromX + if (endX.toFloat() < fromX) -2f else 2f
+                        val releasePath = Path().apply {
+                            moveTo(fromX, y.toFloat())
+                            lineTo(releaseX, y.toFloat())
+                        }
+                        val releaseStroke = previousStroke.continueStroke(releasePath, 0L, 20L, false)
+                        val releaseGesture = GestureDescription.Builder().addStroke(releaseStroke).build()
+                        val released = dispatchGesture(releaseGesture, object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                stopSoftScan()
+                                toast("Target spotted mid-scroll; stopping to confirm $targetName…")
+                                handler.postDelayed(onComplete, 90L)
+                            }
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                stopSoftScan()
+                                fail("Android cancelled the scroll stop after spotting $targetName")
+                            }
+                        }, handler)
+                        if (!released) {
+                            stopSoftScan()
+                            fail("Android couldn't stop the carousel after spotting $targetName")
+                        }
+                    } else {
+                        val nextIndex = completedSegments + 1
+                        val nextX = if (nextIndex >= segmentCount) {
+                            endX.toFloat()
+                        } else {
+                            dragStartX + totalDelta * nextIndex / segmentCount
+                        }
+                        val willContinue = nextIndex < segmentCount
+                        val segmentPath = Path().apply {
+                            moveTo(fromX, y.toFloat())
+                            lineTo(nextX, y.toFloat())
+                        }
+                        val segmentStroke = previousStroke.continueStroke(
+                            segmentPath, 0L, segmentDuration, willContinue
+                        )
+                        val segmentGesture = GestureDescription.Builder().addStroke(segmentStroke).build()
+                        val segmentAccepted = dispatchGesture(segmentGesture, object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                if (softScanCandidateFound && !willContinue) {
+                                    stopSoftScan()
+                                    toast("Target spotted as scrolling finished; confirming $targetName…")
+                                    handler.postDelayed(onComplete, 90L)
+                                } else if (willContinue) {
+                                    dispatchNextSegment(segmentStroke, nextX, nextIndex)
+                                } else {
+                                    stopSoftScan()
+                                    toast("Swipe test: Android completed the left drag")
+                                    handler.postDelayed(onComplete, 950L)
+                                }
+                            }
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                stopSoftScan()
+                                fail("Android cancelled a carousel drag segment")
+                            }
+                        }, handler)
+                        if (!segmentAccepted) {
+                            stopSoftScan()
+                            fail("Android rejected a carousel drag segment")
+                        }
+                    }
+                }
+
+                dispatchNextSegment(holdStroke, dragStartX, 0)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                fail("Android cancelled the initial carousel touch/hold")
+            }
+        }, handler)
+        if (!accepted) {
+            fail("Android rejected the initial carousel touch/hold. Check the Targeting box and Accessibility gesture permission.")
+        }
+    }
+
+    /**
+     * Match the exact creator label shown below a circular LIVE thumbnail.
+     * TikTok exposes both elements in the same carousel target region. Pair
+     * the label with the closest image directly above it, then tap the image
+     * center by screen coordinates (never a broad parent/card click).
+     */
+    /**
+     * Find the exact creator-name text inside the carousel target region.
+     * For this test, do not require or inspect thumbnail/image accessibility nodes.
+     * Tap the center of the matching text bounds directly.
+     */
+    private fun findInboxNameBounds(root: AccessibilityNodeInfo): Rect? {
+        val wanted = normalize(targetName.removePrefix("@"))
+        if (wanted.length < 3) return null
+        val target = carouselTargetRect(root) ?: return null
+        val matches = findNodes(root) { node ->
+            val label = normalize(nodeText(node).removePrefix("@"))
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            node.isVisibleToUser && label == wanted &&
+                bounds.width() > 0 && bounds.height() > 0 &&
+                Rect.intersects(bounds, target)
+        }
+        // Return only the portion of the exact text node that lies inside the
+        // user's saved carousel selection box. The eventual tap is therefore
+        // constrained to that box even if TikTok reports oversized text bounds.
+        return matches.mapNotNull { node ->
+            val visibleTextBounds = Rect()
+            node.getBoundsInScreen(visibleTextBounds)
+            if (!visibleTextBounds.intersect(target)) null else
+                visibleTextBounds.takeIf { it.width() > 0 && it.height() > 0 }
+        }.minByOrNull { bounds ->
+            // Prefer the most central visible exact-name label if TikTok exposes duplicates.
+            kotlin.math.abs(bounds.centerX() - target.centerX()) +
+                kotlin.math.abs(bounds.centerY() - target.centerY())
+        }
+    }
+
+    /**
+     * Re-read the carousel immediately before tapping. Search for the exact
+     * creator-name text again, clip its bounds to the saved selection box, and
+     * tap the center of that clipped text region only.
+     */
+    private fun tapCarouselNameText(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return false
+        val target = carouselTargetRect(root) ?: return false
+        val visibleTextBounds = findInboxNameBounds(root) ?: return false
+        val tapX = visibleTextBounds.centerX()
+        val tapY = visibleTextBounds.centerY()
+        if (!target.contains(tapX, tapY)) return false
+        return tapScreenPoint(tapX, tapY)
+    }
+
+    /** Dispatch a short physical tap at the center of the matched creator-name text. */
+    private fun tapScreenPoint(x: Int, y: Int): Boolean {
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 75L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                toast("Creator-name text tap completed; checking that $targetName opened…")
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                fail("Android cancelled the creator-name text tap for $targetName")
+            }
+        }, handler)
+    }
+
+    /**
+     * Use TikTok's main Inbox search bar, not the small LIVE-row search.
+     */
+    private fun hasCarouselTarget():Boolean =
+        getSharedPreferences("overlay_settings",Context.MODE_PRIVATE).getBoolean("carousel_target_saved",false)
+    private fun carouselTargetRect(root:AccessibilityNodeInfo):Rect? {
+        val prefs=getSharedPreferences("overlay_settings",Context.MODE_PRIVATE)
+        if(!prefs.getBoolean("carousel_target_saved",false))return null
+        val rootBounds=Rect();root.getBoundsInScreen(rootBounds);val dm=resources.displayMetrics
+        val l=prefs.getInt("carousel_target_left",0)/10000f;val t=prefs.getInt("carousel_target_top",0)/10000f
+        val r=prefs.getInt("carousel_target_right",10000)/10000f;val b=prefs.getInt("carousel_target_bottom",10000)/10000f
+        val fullW=dm.widthPixels.toFloat().coerceAtLeast(1f);val fullH=dm.heightPixels.toFloat().coerceAtLeast(1f)
+        return Rect((rootBounds.left+l*fullW).toInt().coerceAtLeast(rootBounds.left),
+         (rootBounds.top+t*fullH).toInt().coerceAtLeast(rootBounds.top),
+         (rootBounds.left+r*fullW).toInt().coerceAtMost(rootBounds.right),
+         (rootBounds.top+b*fullH).toInt().coerceAtMost(rootBounds.bottom))
+    }
+
+    private fun openInboxSearch() {
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground")
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            fail("Couldn't read the Inbox")
+            return
+        }
+        val search = findNodes(root) { node ->
+            node.isClickable && isSearchLabel(node)
+        }.minByOrNull { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.top.toLong() * bounds.top.toLong() +
+                bounds.left.toLong() * bounds.left.toLong()
+        }
+        if (search == null) {
+            if (findNodes(root) { it.isEditable }.isEmpty()) {
+                fail("Couldn't find TikTok's main Inbox search bar")
+                return
+            }
+            step = Step.ENTER_QUERY
+            handler.postDelayed({ enterSearchQuery() }, 250L)
+            return
+        }
+        if (!clickNodeOrParent(search)) {
+            fail("Found Inbox search, but couldn't tap it")
+            return
+        }
+        toast("Inbox search opened")
+        step = Step.ENTER_QUERY
+        handler.postDelayed({ enterSearchQuery() }, 650L)
+    }
+
+    private fun isSearchLabel(node: AccessibilityNodeInfo): Boolean {
+        val labels = listOfNotNull(
+            node.text?.toString(),
+            node.contentDescription?.toString(),
+            node.hintText?.toString()
+        ).joinToString(" ").lowercase()
+        return labels.contains("search")
+    }
+
+    private fun enterSearchQuery() {
+        val root = rootInActiveWindow ?: run {
+            fail("TikTok Inbox search didn't open")
+            return
+        }
+        val field = findNodes(root) { node ->
+            node.isEditable || node.className?.toString()?.contains("EditText", true) == true
+        }.firstOrNull()
+        if (field == null) {
+            fail("Couldn't find the Inbox search field")
+            return
+        }
+        toast("Inbox search field found; entering creator name")
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            // Trailing ellipsis was removed before searching; use the visible letters only.
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetName)
+        }
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            fail("TikTok wouldn't accept the full channel name")
+            return
+        }
+        toast("Creator name entered; checking matching results")
+        step = Step.SELECT_RESULT
+        handler.postDelayed({ selectExactResult() }, 1100L)
+    }
+
+    private fun selectExactResult() {
+        val root = rootInActiveWindow ?: run {
+            fail("No search results appeared")
+            return
+        }
+        val wanted = normalize(targetName)
+        val matches = findNodes(root) { node ->
+            !node.isEditable &&
+                node.className?.toString()?.contains("EditText", true) != true &&
+                normalize(nodeText(node)).startsWith(wanted) && nodeText(node).isNotBlank()
+        }
+        if (matches.isEmpty()) {
+            fail("No creator result begins with $targetName")
+            return
+        }
+        // Do not risk opening the wrong account if the truncated prefix is ambiguous.
+        val distinctNames = matches.map { normalize(nodeText(it)) }.distinct()
+        if (distinctNames.size > 1) {
+            fail("More than one creator starts with $targetName; refusing to open the wrong account")
+            return
+        }
+        val selected = matches.firstOrNull { clickNodeOrParent(it) }
+        if (selected == null) {
+            fail("Found $targetName, but couldn't open it")
+            return
+        }
+        step = Step.OPEN_CREATOR_PROFILE
+        toast("Creator result opened; opening profile from chat header…")
+        handler.postDelayed({ openCreatorProfileFromChat() }, 900L)
+    }
+
+    /**
+     * Inbox search results open a DM thread. The creator identity at the top
+     * of that thread is the safe route to the creator profile.
+     */
+    private fun openCreatorProfileFromChat() {
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before the creator profile opened")
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            fail("Couldn't read the creator conversation")
+            return
+        }
+        val rootBounds = Rect()
+        root.getBoundsInScreen(rootBounds)
+        val headerBottom = rootBounds.top + (rootBounds.height() * 0.22f).toInt()
+        val headerMatches = findNodes(root) { node ->
+            val label = nodeText(node)
+            if (label.isBlank() || !normalize(label).startsWith(normalize(targetName))) {
+                false
+            } else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                bounds.top >= rootBounds.top && bounds.top <= headerBottom
+            }
+        }
+        if (headerMatches.isEmpty()) {
+            fail("Opened the chat, but couldn't find $targetName in its top header")
+            return
+        }
+        val opened = headerMatches.any { clickHeaderNode(it) }
+        if (!opened) {
+            fail("Found $targetName in the chat header, but couldn't open the profile")
+            return
+        }
+        toast("Creator header opened; selecting the large profile thumbnail…")
+        handler.postDelayed({ openProfileFromPreview() }, 850L)
+    }
+
+    /**
+     * TikTok may show an intermediate creator preview after the chat header.
+     * Its large avatar/thumbnail is positioned on the right; tap that image's
+     * clickable container to finish opening the actual profile.
+     */
+    private fun openProfileFromPreview() {
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before the profile preview opened")
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            fail("Couldn't read the creator preview")
+            return
+        }
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        val rightStart = screen.left + (screen.width() * 0.48f).toInt()
+        val candidates = findNodes(root) { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            val label = listOfNotNull(
+                node.contentDescription?.toString(),
+                node.text?.toString()
+            ).joinToString(" ").lowercase()
+            val imageNode = node.className?.toString()?.contains("Image", true) == true
+            val avatarLabel = label.contains("profile") || label.contains("avatar") ||
+                label.contains("photo") || label.contains("picture")
+            bounds.centerX() >= rightStart &&
+                bounds.width() > 0 && bounds.height() > 0 &&
+                (imageNode || avatarLabel)
+        }
+        // Prefer a clearly identified profile/avatar image, then the largest
+        // image on the right side of the preview.
+        val selected = candidates.sortedWith(
+            compareBy<AccessibilityNodeInfo> {
+                val label = listOfNotNull(
+                    it.contentDescription?.toString(), it.text?.toString()
+                ).joinToString(" ").lowercase()
+                if (label.contains("profile") || label.contains("avatar") ||
+                    label.contains("photo") || label.contains("picture")) 0 else 1
+            }.thenByDescending {
+                val bounds = Rect()
+                it.getBoundsInScreen(bounds)
+                bounds.width().toLong() * bounds.height().toLong()
+            }
+        ).firstOrNull { clickHeaderNode(it) }
+        if (selected == null) {
+            fail("Preview opened, but couldn't identify the large creator thumbnail on the right")
+            return
+        }
+        step = Step.OPEN_LIVE
+        toast("Creator profile opened; checking for an active LIVE…")
+        handler.postDelayed({ openLiveFromProfile() }, 1100L)
+    }
+
+    /**
+     * Only tap an explicitly labelled LIVE control on the requested creator's
+     * profile. If TikTok exposes no unambiguous LIVE control, fail closed.
+     */
+    private fun openLiveFromProfile() {
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground before the LIVE check")
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            fail("Couldn't read the creator profile")
+            return
+        }
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        val wanted = normalize(targetName)
+        val profileNameVisible = findNodes(root) { node ->
+            val label = nodeText(node)
+            if (label.isBlank()) false else {
+                val normalized = normalize(label.removePrefix("@"))
+                normalized.startsWith(wanted) || wanted.startsWith(normalized) && normalized.length >= 5
+            }
+        }.any { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.top <= screen.top + (screen.height() * 0.48f).toInt()
+        }
+        if (!profileNameVisible) {
+            fail("Couldn't verify that this is $targetName's profile; not opening a LIVE")
+            return
+        }
+
+        val liveLabels = findNodes(root) { node ->
+            val label = nodeText(node).lowercase()
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            (label == "live" || label.contains("watch live") ||
+                label.contains("live now") || label.contains("is live")) &&
+                bounds.top <= screen.top + (screen.height() * 0.62f).toInt() &&
+                bounds.width() > 0 && bounds.height() > 0
+        }
+        val opened = liveLabels.any { clickLiveControl(it, screen) }
+        if (!opened) {
+            fail("$targetName's profile is open, but TikTok isn't showing a clear active LIVE button")
+            return
+        }
+        step = Step.VERIFY_LIVE
+        toast("Opening $targetName's LIVE…")
+        handler.postDelayed({ verifyLiveOpened() }, 1800L)
+    }
+
+    private fun clickLiveControl(node: AccessibilityNodeInfo, screen: Rect): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        repeat(6) {
+            val candidate = current ?: return false
+            val bounds = Rect()
+            candidate.getBoundsInScreen(bounds)
+            val area = bounds.width().toLong() * bounds.height().toLong()
+            val screenArea = screen.width().toLong() * screen.height().toLong()
+            // Avoid clicking a broad profile container when the LIVE badge itself
+            // is not exposed as a clickable control.
+            if (candidate.isClickable && bounds.width() > 0 && bounds.height() > 0 &&
+                area < screenArea * 0.30 &&
+                candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            current = candidate.parent
+        }
+        return false
+    }
+
+    private fun verifyLiveOpened(attempt: Int = 0) {
+        if (!isTikTokForeground()) {
+            fail("TikTok left the foreground; couldn't confirm the LIVE opened")
+            return
+        }
+        val root = rootInActiveWindow ?: run {
+            fail("Couldn't confirm that $targetName's LIVE opened")
+            return
+        }
+        val labels = findNodes(root) { it.isVisibleToUser }.map { nodeText(it).lowercase() }
+        val allText = labels.joinToString(" ")
+        // Monitor only needs to establish that TikTok is showing a LIVE room.
+        // OCR streamer-name matching is deliberately not a gate for giveaway tapping.
+        val liveRoomSignals = listOf("comment", "gift", "share", "send", "viewer")
+            .count { signal -> allText.contains(signal) }
+        if (liveRoomSignals >= 2) {
+            onMonitorNavigationLiveConfirmed("TikTok LIVE is open. Waiting for the on-screen giveaway timer…")
+        } else if (monitorAutoOpenPending && attempt < 30 && isTikTokForeground()) {
+            // TikTok can finish its transition after the initial verification delay.
+            handler.postDelayed({ verifyLiveOpened(attempt + 1) }, 500L)
+        } else {
+            fail("TikTok was opened, but I couldn't verify $targetName's LIVE. Check the screen before continuing.")
+        }
+    }
+
+    private fun onMonitorNavigationLiveConfirmed(message: String) {
+        if (!monitorAutoOpenPending) {
+            step = Step.IDLE
+            toast(message)
+            return
+        }
+        step = Step.MONITOR_WAIT_TIMER
+        monitorTimerTapInProgress = false
+        toast("$targetName's LIVE is open. Waiting for the giveaway timer on the stream…")
+        handler.removeCallbacks(monitorVerifyRunnable)
+        handler.post(monitorVerifyRunnable)
+    }
+
+    private fun handleMonitorTimerDetected(intent: Intent) {
+        if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER || monitorTimerTapInProgress) return
+        if (!isTikTokForeground()) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (monitorDeadlineElapsedRealtime > 0L && now >= monitorDeadlineElapsedRealtime) {
+            finishMonitorAttempt("Monitor stopped: the HUD giveaway timer reached zero before the comment window opened.")
+            return
+        }
+        if (now - monitorLastTimerTapAt < 900L) return
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return
+        if (monitorTimerTapAttempted && isMonitorCommentWindowVisible(root)) {
+            confirmMonitorGiveawayWindow(root)
+            return
+        }
+        val left = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_LEFT, -1)
+        val top = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_TOP, -1)
+        val right = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_RIGHT, -1)
+        val bottom = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_BOTTOM, -1)
+        if (left < 0 || top < 0 || right <= left || bottom <= top) return
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return
+        val captureWidth = intent.getIntExtra(ScreenCaptureService.EXTRA_CAPTURE_WIDTH, screen.width()).coerceAtLeast(1)
+        val captureHeight = intent.getIntExtra(ScreenCaptureService.EXTRA_CAPTURE_HEIGHT, screen.height()).coerceAtLeast(1)
+        val prefs = getSharedPreferences("overlay_settings", MODE_PRIVATE)
+        val targetSaved = prefs.getBoolean("monitor_giveaway_target_saved", false)
+        val tapX: Float
+        val tapY: Float
+        if (targetSaved) {
+            val targetLeft = prefs.getInt("monitor_giveaway_target_left", 0) / 10000f
+            val targetTop = prefs.getInt("monitor_giveaway_target_top", 0) / 10000f
+            val targetRight = prefs.getInt("monitor_giveaway_target_right", 0) / 10000f
+            val targetBottom = prefs.getInt("monitor_giveaway_target_bottom", 0) / 10000f
+            if (targetRight <= targetLeft || targetBottom <= targetTop) return
+            tapX = screen.left + ((targetLeft + targetRight) * 0.5f * screen.width())
+            tapY = screen.top + (targetTop + (targetBottom - targetTop) * 0.875f) * screen.height()
+        } else {
+            tapX = screen.left + ((left + right) * 0.5f / captureWidth) * screen.width()
+            tapY = screen.top + (top + (bottom - top) * 0.875f) / captureHeight * screen.height()
+        }
+        if (tapX < screen.left || tapX >= screen.right || tapY < screen.top || tapY >= screen.bottom) return
+        android.util.Log.i("GivvyMonitor", "countdown=" + intent.getIntExtra(ScreenCaptureService.EXTRA_SECONDS, -1) + "s bounds=" + left + "," + top + "," + right + "," + bottom + " capture=" + captureWidth + "x" + captureHeight + " screen=" + screen + " targetSaved=" + targetSaved + " tap=" + tapX + "," + tapY)
+        val path = Path().apply { moveTo(tapX, tapY) }
+        val tap = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 85L)).build()
+        monitorTimerTapInProgress = true
+        monitorLastTimerTapAt = now
+        val accepted = dispatchGesture(tap, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                monitorTimerTapInProgress = false
+                monitorTimerTapAttempted = true
+                android.util.Log.i("GivvyMonitor", "tap dispatched; waiting for Send comment panel")
+                handler.removeCallbacks(monitorVerifyRunnable)
+                handler.post(monitorVerifyRunnable)
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                monitorTimerTapInProgress = false
+                android.util.Log.w("GivvyMonitor", "tap cancelled; waiting for next countdown frame")
+            }
+        }, handler)
+        if (!accepted) monitorTimerTapInProgress = false
+    }
+
+    private fun confirmMonitorGiveawayWindow(root: AccessibilityNodeInfo) {
+        if (!monitorAutoOpenPending) return
+        if (clickMonitorSendCommentOnce(root)) {
+            finishMonitorAttempt("Giveaway window confirmed. Send comment tapped once; waiting for the HUD timer to expire.")
+        } else {
+            finishMonitorAttempt("Giveaway window confirmed, but Android could not activate Send comment. No repeat tap was attempted.")
+        }
+    }
+
+    private fun clickMonitorSendCommentOnce(root: AccessibilityNodeInfo): Boolean {
+        if (monitorSendCommentAttempted) return false
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return false
+
+        val button = findNodes(root) { node ->
+            if (!node.isVisibleToUser) return@findNodes false
+            val labels = listOfNotNull(
+                node.text?.toString(),
+                node.contentDescription?.toString(),
+                node.hintText?.toString()
+            )
+            if (labels.none { normalize(it).contains("sendcomment") }) return@findNodes false
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() >= screen.top + (screen.height() * 0.45f).toInt()
+        }.firstOrNull() ?: return false
+
+        // Mark before invoking Accessibility so a second event cannot submit twice.
+        monitorSendCommentAttempted = true
+        var current: AccessibilityNodeInfo? = button
+        repeat(7) {
+            val candidate = current ?: return@repeat
+            val bounds = Rect()
+            candidate.getBoundsInScreen(bounds)
+            val area = bounds.width().toLong() * bounds.height().toLong()
+            val screenArea = screen.width().toLong() * screen.height().toLong()
+            if (candidate.isVisibleToUser && candidate.isEnabled && candidate.isClickable &&
+                bounds.width() > 0 && bounds.height() > 0 && area < screenArea * 0.18 &&
+                candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                android.util.Log.i("GivvyMonitor", "Send comment activated once through Accessibility")
+                return true
+            }
+            current = candidate.parent
+        }
+        android.util.Log.w("GivvyMonitor", "Send comment was identified but no safe clickable Accessibility node was available")
+        return false
+    }
+
+    private fun isMonitorCommentWindowVisible(root: AccessibilityNodeInfo): Boolean {
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.height() <= 0) return false
+        return findNodes(root) { node ->
+            if (!node.isVisibleToUser) return@findNodes false
+            val labels = listOfNotNull(node.text?.toString(), node.contentDescription?.toString(), node.hintText?.toString())
+            if (labels.none { normalize(it).contains("sendcomment") }) return@findNodes false
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() >= screen.top + (screen.height() * 0.45f).toInt()
+        }.isNotEmpty()
+    }
+
+    private fun finishMonitorAttempt(message: String) {
+        handler.removeCallbacks(monitorVerifyRunnable)
+        monitorAutoOpenPending = false
+        monitorTimerTapInProgress = false
+        monitorDeadlineElapsedRealtime = 0L
+        monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
+        step = Step.IDLE
+        toast(message)
+    }
+
+    private fun clickHeaderNode(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        repeat(5) {
+            val candidate = current ?: return false
+            if (candidate.isClickable &&
+                candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            current = candidate.parent
+        }
+        return false
+    }
+
+    private fun isTikTokForeground(): Boolean =
+        rootInActiveWindow?.packageName?.toString() == TIKTOK_PACKAGE
+
+    private fun findNodes(
+        root: AccessibilityNodeInfo,
+        predicate: (AccessibilityNodeInfo) -> Boolean
+    ): List<AccessibilityNodeInfo> {
+        val found = mutableListOf<AccessibilityNodeInfo>()
+        fun visit(node: AccessibilityNodeInfo) {
+            if (predicate(node)) found.add(node)
+            for (index in 0 until node.childCount) {
+                node.getChild(index)?.let(::visit)
+            }
+        }
+        visit(root)
+        return found
+    }
+
+    private fun nodeText(node: AccessibilityNodeInfo): String =
+        sequenceOf(node.text, node.contentDescription, node.hintText)
+            .filterNotNull()
+            .firstOrNull { it.isNotBlank() }
+            ?.toString()
+            .orEmpty()
+            .trim()
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        repeat(7) {
+            val candidate = current ?: return false
+            if (candidate.isClickable &&
+                candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            current = candidate.parent
+        }
+        return false
+    }
+
+    private fun normalize(value: String): String =
+        value.lowercase().filter { it.isLetterOrDigit() }
+
+    private fun fail(message: String) {
+        cancelFetchHudDuplicateWatch()
+        cancelFetchTimerTimeout()
+        fetchRunning = false
+        publishFetchState(false)
+        fetchedStreamNames.clear()
+        step = Step.IDLE
+        monitorAutoOpenPending = false
+        monitorTimerTapInProgress = false
+        monitorDeadlineElapsedRealtime = 0L
+        monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
+        handler.removeCallbacks(monitorVerifyRunnable)
+        softScanPollingActive = false
+        handler.removeCallbacks(softScanPollRunnable)
+        softScanCandidateFound = false
+        refreshObservationActive = false
+        refreshGestureCompleted = false
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
+        handler.removeCallbacksAndMessages(null)
+        toast(message)
+    }
+
+    private fun toast(message: String) {
+        handler.post {
+            GoblinNotice.show(applicationContext, message, Toast.LENGTH_LONG)
+        }
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (fetchRunning && event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
+            stopFetch("Fetch cancelled by Back. TikTok is staying on the current screen; HUD entries are preserved.")
+            return true
+        }
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && step != Step.IDLE) {
+            handler.removeCallbacksAndMessages(null)
+            softScanPollingActive = false
+            softScanCandidateFound = false
+            refreshObservationActive = false
+            refreshGestureCompleted = false
+            coldLaunchPending = false
+            coldLaunchHandoffStarted = false
+            step = Step.IDLE
+            monitorAutoOpenPending = false
+            monitorTimerTapInProgress = false
+            monitorDeadlineElapsedRealtime = 0L
+            monitorLastTimerTapAt = 0L
+            monitorTimerTapAttempted = false
+            handler.removeCallbacks(monitorVerifyRunnable)
+            toast("Goblin sequence cancelled by Back")
+            return true
+        }
+        return super.onKeyEvent(event)
+    }
+
+    private fun containsRecommendedBannerText(value: String): Boolean {
+        val normalized = normalize(value)
+        return normalized.contains("recommended") &&
+            normalized.contains("stream") &&
+            (normalized.contains("watch") || normalized.contains("live"))
+    }
+
+    private fun hasRecommendedLiveBanner(root: AccessibilityNodeInfo): Boolean {
+        // Join all visible labels so a banner split across sibling accessibility
+        // nodes is still recognized.
+        val labels = findNodes(root) { it.isVisibleToUser }.joinToString(" ") { node ->
+            listOfNotNull(node.text?.toString(), node.contentDescription?.toString(),
+                node.hintText?.toString()).joinToString(" ")
+        }
+        return containsRecommendedBannerText(labels)
+    }
+
+    private val fetchBannerWatchRunnable = object : Runnable {
+        override fun run() {
+            if (!fetchRunning) return
+            val root = rootInActiveWindow
+            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                hasRecommendedLiveBanner(root)) {
+                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
+                return
+            }
+            handler.postDelayed(this, 300L)
+        }
+    }
+
+    override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
+        // Check both event text and the live TikTok tree. Do not depend on a
+        // particular accessibility event type being emitted for the banner.
+        if (fetchRunning) {
+            val eventText = event?.text?.joinToString(" ").orEmpty() +
+                " " + event?.contentDescription?.toString().orEmpty()
+            val root = rootInActiveWindow
+            if (containsRecommendedBannerText(eventText) ||
+                (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                    hasRecommendedLiveBanner(root))) {
+                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
+                return
+            }
+        }
+        if (monitorAutoOpenPending && monitorTimerTapAttempted &&
+            event?.packageName?.toString() == TIKTOK_PACKAGE) {
+            val monitorRoot = rootInActiveWindow
+            if (monitorRoot != null && monitorRoot.packageName?.toString() == TIKTOK_PACKAGE &&
+                isMonitorCommentWindowVisible(monitorRoot)) {
+                confirmMonitorGiveawayWindow(monitorRoot)
+            }
+        }
+        // A cold launch may publish the TikTok window event before its root is
+        // readable. Start the same pending navigation from that event; openInbox
+        // retries until TikTok's Accessibility tree is ready.
+        if (coldLaunchPending && step == Step.OPEN_INBOX &&
+            event?.packageName?.toString() == TIKTOK_PACKAGE &&
+            event.eventType == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            // Start handoff on TikTok's window event; Inbox text can appear later.
+            if (isTikTokForeground()) continueColdLaunchIntoInbox()
+        }
+        if (refreshObservationActive && event?.packageName?.toString() == TIKTOK_PACKAGE) {
+            val root = rootInActiveWindow
+            if (root != null && isRefreshIndicatorVisible(root)) refreshIndicatorSeen = true
+        }
+        // Quietly capture an exposed @handle while the user browses TikTok.
+        captureVisibleIdentity()
+    }
+
+    override fun onInterrupt() {
+        cancelFetchHudDuplicateWatch()
+        handler.removeCallbacksAndMessages(null)
+        softScanPollingActive = false
+        softScanCandidateFound = false
+        refreshObservationActive = false
+        refreshGestureCompleted = false
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
+        fetchRunning = false
+        publishFetchState(false)
+        monitorAutoOpenPending = false
+        handler.removeCallbacks(monitorVerifyRunnable)
+        step = Step.IDLE
+    }
+
+    override fun onDestroy() {
+        cancelFetchHudDuplicateWatch()
+        isConnected = false
+        fetchRunning = false
+        publishFetchState(false)
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit().putBoolean("tiktok_live_active", false).apply()
+        try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(fetchControlReceiver) } catch (_: Exception) {}
+        handler.removeCallbacksAndMessages(null)
+        softScanPollingActive = false
+        softScanCandidateFound = false
+        refreshObservationActive = false
+        refreshGestureCompleted = false
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
+        monitorAutoOpenPending = false
+        handler.removeCallbacks(monitorVerifyRunnable)
+        super.onDestroy()
+    }
+
+    companion object {
+        @Volatile
+        var isConnected: Boolean = false
+            private set
+
+        const val ACTION_NAVIGATE = "com.cgparanoia.giveawaytracker.NAVIGATE_TIKTOK_STREAM"
+        const val ACTION_FETCH_START = "com.cgparanoia.giveawaytracker.START_FETCH_AUTOMATION"
+        const val ACTION_FETCH_STOP = "com.cgparanoia.giveawaytracker.STOP_FETCH_AUTOMATION"
+        const val ACTION_FETCH_THRESHOLD_ALERT = "com.cgparanoia.giveawaytracker.FETCH_THRESHOLD_ALERT"
+        const val EXTRA_FETCH_THRESHOLD_STREAM_NAME = "fetch_threshold_stream_name"
+        const val ACTION_FETCH_STATE_CHANGED = "com.cgparanoia.giveawaytracker.FETCH_STATE_CHANGED"
+        const val EXTRA_FETCH_RUNNING = "fetch_running"
+        const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
+        const val EXTRA_FETCH_STREAM_NAME = "fetch_stream_name"
+        const val EXTRA_FETCH_STREAM_ALREADY_PRESENT = "fetch_stream_already_present"
+        const val ACTION_FETCH_RECOMMENDED_LIVE_BANNER = "com.cgparanoia.giveawaytracker.FETCH_RECOMMENDED_LIVE_BANNER"
+        const val ACTION_CAPTURE_IDENTITY = "com.cgparanoia.giveawaytracker.CAPTURE_STREAM_IDENTITY"
+        const val EXTRA_NAME = "stream_name"
+        const val EXTRA_MONITOR_AUTO_OPEN = "monitor_auto_open_giveaway"
+        const val EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME = "monitor_deadline_elapsed_realtime"
+        const val ACTION_HUD_TIMER_EXPIRED = "com.cgparanoia.giveawaytracker.HUD_TIMER_EXPIRED"
+        const val EXTRA_HUD_EXPIRED_STREAM_NAME = "hud_expired_stream_name"
+        private const val TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
+    }
+}
