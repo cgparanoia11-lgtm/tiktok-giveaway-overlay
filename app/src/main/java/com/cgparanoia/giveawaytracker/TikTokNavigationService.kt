@@ -34,6 +34,7 @@ class TikTokNavigationService : AccessibilityService() {
     // One submission attempt per Monitor-selected giveaway window.
     private var monitorSendCommentAttempted = false
     private var monitorSendCommentInProgress = false
+    private var monitorSendCommentConfirmed = false
     // One-shot diagnostics for the current Monitor run.
     private var monitorCountdownDiagnosticShown = false
     private var monitorTapDiagnosticShown = false
@@ -135,6 +136,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorGiveawayTapLocked = false
             monitorSendCommentAttempted = false
             monitorSendCommentInProgress = false
+            monitorSendCommentConfirmed = false
             monitorCountdownDiagnosticShown = false
             monitorTapDiagnosticShown = false
             handler.removeCallbacks(monitorVerifyRunnable)
@@ -778,6 +780,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorGiveawayTapLocked = false
         monitorSendCommentAttempted = false
         monitorSendCommentInProgress = false
+        monitorSendCommentConfirmed = false
         monitorCountdownDiagnosticShown = false
         monitorTapDiagnosticShown = false
         handler.removeCallbacks(monitorVerifyRunnable)
@@ -815,6 +818,7 @@ class TikTokNavigationService : AccessibilityService() {
                 monitorAutoOpenPending &&
                 monitorSendCommentAttempted &&
                 !monitorSendCommentInProgress &&
+                monitorSendCommentConfirmed &&
                 normalize(channel) == normalize(targetName)
 
             if (isCompletedMonitorTarget) {
@@ -2183,6 +2187,7 @@ class TikTokNavigationService : AccessibilityService() {
             val currentButton = findMonitorSendCommentButton(freshRoot)
             if (currentButton == null) {
                 monitorSendCommentInProgress = false
+                monitorSendCommentConfirmed = true
                 android.util.Log.i("GivvyMonitor", "Send comment button disappeared after Accessibility action")
                 toast("Monitor confirmed Send comment was activated.")
                 return@postDelayed
@@ -2309,6 +2314,7 @@ class TikTokNavigationService : AccessibilityService() {
                         isMonitorCommentWindowVisible(verifyRoot)
                     monitorSendCommentInProgress = false
                     if (!stillVisible) {
+                        monitorSendCommentConfirmed = true
                         android.util.Log.i("GivvyMonitor", "Send comment coordinate fallback verified")
                         toast("Monitor confirmed Send comment was activated by the fallback tap.")
                     } else {
@@ -2350,6 +2356,7 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
         monitorAutoOpenPending = false
+        monitorSendCommentConfirmed = false
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
@@ -2418,6 +2425,7 @@ class TikTokNavigationService : AccessibilityService() {
         fetchedStreamNames.clear()
         step = Step.IDLE
         monitorAutoOpenPending = false
+        monitorSendCommentConfirmed = false
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
@@ -2459,6 +2467,7 @@ class TikTokNavigationService : AccessibilityService() {
             coldLaunchHandoffStarted = false
             step = Step.IDLE
             monitorAutoOpenPending = false
+            monitorSendCommentConfirmed = false
             monitorTimerTapInProgress = false
             monitorDeadlineElapsedRealtime = 0L
             monitorLastTimerTapAt = 0L
@@ -2552,6 +2561,7 @@ class TikTokNavigationService : AccessibilityService() {
         fetchRunning = false
         publishFetchState(false)
         monitorAutoOpenPending = false
+        monitorSendCommentConfirmed = false
         monitorGiveawayTapLocked = false
         handler.removeCallbacks(monitorVerifyRunnable)
         step = Step.IDLE
