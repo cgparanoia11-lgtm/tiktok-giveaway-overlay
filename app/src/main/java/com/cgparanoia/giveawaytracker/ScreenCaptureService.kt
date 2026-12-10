@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -239,9 +240,11 @@ class ScreenCaptureService : Service() {
                                     pendingEntryName=""
                                     pendingEntrySince=0L
                                 }
+                                val pinkBagDetected = hasPinkGiveawayBagNearTimer(bitmap, fullResult, width, height)
                                 val update = Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
                                     .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name)
                                     .putExtra(EXTRA_CAPTURED_AT,capturedAt)
+                                    .putExtra(EXTRA_PINK_GIVEAWAY_BAG, pinkBagDetected)
                                 if (thumbnailBytes != null) {
                                     update.putExtra(EXTRA_THUMBNAIL, thumbnailBytes)
                                     lastThumbnailName = thumbnailKey
@@ -360,6 +363,54 @@ class ScreenCaptureService : Service() {
         if(elapsed !in 0L..10000L) return null
         val remaining=lastClearTimerSeconds-(elapsed/1000L).toInt()
         return remaining.takeIf { it in 0..3600 }
+    }
+
+    private fun hasPinkGiveawayBagNearTimer(
+        bitmap: Bitmap,
+        result: com.google.mlkit.vision.text.Text,
+        width: Int,
+        height: Int
+    ): Boolean {
+        val timerPattern = Regex("""(?<!\\d)([0-5]?\\d)\\s*[:：]\\s*([0-5]\\d)(?!\\d)""")
+        val timerBounds = result.textBlocks.flatMap { block ->
+            block.lines.mapNotNull { line ->
+                val bounds = line.boundingBox ?: return@mapNotNull null
+                if (bounds.left > width * 0.80f || bounds.top > height * 0.60f) return@mapNotNull null
+                if (!timerPattern.containsMatchIn(line.text)) return@mapNotNull null
+                bounds
+            }
+        }.minWithOrNull(compareBy<android.graphics.Rect> { it.top }.thenBy { it.left }) ?: return false
+
+        // The pink bag sits beside/around the giveaway countdown. Keep the
+        // color scan anchored to that timer instead of searching the whole
+        // screen, which could mistake pink creator avatars or gifts for it.
+        val horizontalPad = maxOf(timerBounds.height() * 5, (72f * resources.displayMetrics.density).toInt())
+        val verticalPad = maxOf(timerBounds.height() * 2, (28f * resources.displayMetrics.density).toInt())
+        val left = (timerBounds.left - horizontalPad).coerceAtLeast(0)
+        val top = (timerBounds.top - verticalPad).coerceAtLeast(0)
+        val right = (timerBounds.right + horizontalPad).coerceAtMost(width)
+        val bottom = (timerBounds.bottom + verticalPad).coerceAtMost(height)
+        if (right <= left || bottom <= top) return false
+
+        var pinkSamples = 0
+        var y = top
+        while (y < bottom) {
+            var x = left
+            while (x < right) {
+                val pixel = bitmap.getPixel(x, y)
+                val red = Color.red(pixel)
+                val green = Color.green(pixel)
+                val blue = Color.blue(pixel)
+                if (red >= 170 && blue >= 105 && green <= 175 &&
+                    red > green * 1.18f && blue > green * 1.08f) {
+                    pinkSamples++
+                    if (pinkSamples >= 18) return true
+                }
+                x += 2
+            }
+            y += 2
+        }
+        return false
     }
 
     private fun findGiveawayTime(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):Int?{
@@ -512,6 +563,7 @@ class ScreenCaptureService : Service() {
         const val EXTRA_RESULT_CODE="capture_result_code"
         const val EXTRA_DATA="capture_data"
         const val EXTRA_SECONDS="timer_seconds"
+        const val EXTRA_PINK_GIVEAWAY_BAG="pink_giveaway_bag_detected"
         const val EXTRA_CAPTURED_AT="timer_captured_at_elapsed_realtime"
         const val EXTRA_STREAMER="streamer_name"
         const val EXTRA_THUMBNAIL="streamer_thumbnail"
