@@ -121,7 +121,7 @@ class TikTokNavigationService : AccessibilityService() {
         super.onServiceConnected()
         isConnected = true
         getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
-            .putBoolean("tiktok_live_active", isTikTokForeground() && isInsideTikTokLive()).apply()
+            .putBoolean("tiktok_live_active", isTikTokForeground() && isConfirmedTikTokLiveForCapture()).apply()
         val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
@@ -864,6 +864,18 @@ class TikTokNavigationService : AccessibilityService() {
             toast("Saved LIVE link couldn't open; falling back to TikTok search")
             beginSearchNavigation(alreadyBackedOut = true)
         }
+    }
+
+    private fun isConfirmedTikTokLiveForCapture(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return false
+        val allText = findNodes(root) { it.isVisibleToUser }
+            .joinToString(" ") { nodeText(it).lowercase() }
+        val hasChatArea = listOf("say something", "send a message", "live chat", "comment")
+            .any { allText.contains(it) }
+        val roomControls = listOf("gift", "share", "viewer", "likes", "follow")
+            .count { allText.contains(it) }
+        return hasChatArea && roomControls >= 1
     }
 
     private fun isInsideTikTokLive(): Boolean {
@@ -1949,7 +1961,7 @@ class TikTokNavigationService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
         val eventPackage = event?.packageName?.toString()
-        val liveActive = eventPackage == TIKTOK_PACKAGE && isTikTokForeground() && isInsideTikTokLive()
+        val liveActive = eventPackage == TIKTOK_PACKAGE && isTikTokForeground() && isConfirmedTikTokLiveForCapture()
         getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
             .putBoolean("tiktok_live_active", liveActive).apply()
         // Check both event text and the live TikTok tree. Do not depend on a
