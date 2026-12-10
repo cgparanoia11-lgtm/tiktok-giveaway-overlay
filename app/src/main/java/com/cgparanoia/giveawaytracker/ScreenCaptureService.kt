@@ -234,10 +234,17 @@ class ScreenCaptureService : Service() {
                                     pendingEntrySince=0L
                                 }
                                 val pinkBagDetected = hasPinkGiveawayBagNearTimer(bitmap, fullResult, width, height)
+                                val timerBounds = findGiveawayTimeBounds(fullResult, width, height)
                                 val update = Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
                                     .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name)
                                     .putExtra(EXTRA_CAPTURED_AT,capturedAt)
                                     .putExtra(EXTRA_PINK_GIVEAWAY_BAG, pinkBagDetected)
+                                if (timerBounds != null) {
+                                    update.putExtra(EXTRA_TIMER_LEFT, timerBounds.left)
+                                        .putExtra(EXTRA_TIMER_TOP, timerBounds.top)
+                                        .putExtra(EXTRA_TIMER_RIGHT, timerBounds.right)
+                                        .putExtra(EXTRA_TIMER_BOTTOM, timerBounds.bottom)
+                                }
                                 if (thumbnailBytes != null) {
                                     update.putExtra(EXTRA_THUMBNAIL, thumbnailBytes)
                                     lastThumbnailName = thumbnailKey
@@ -442,6 +449,26 @@ class ScreenCaptureService : Service() {
         return candidates.minWithOrNull(compareBy<Triple<Int,Int,Int>> { it.first }.thenBy { it.second })?.third
     }
 
+    private fun findGiveawayTimeBounds(
+        result: com.google.mlkit.vision.text.Text,
+        width: Int,
+        height: Int
+    ): Rect? {
+        val pattern = Regex("""(?<!\\d)([0-5]?\\d)\\s*[:：]\\s*([0-5]\\d)(?!\\d)""")
+        val candidates = result.textBlocks.flatMap { block -> block.lines.mapNotNull { line ->
+            val bounds = line.boundingBox ?: return@mapNotNull null
+            if (bounds.left > width * 0.80f || bounds.top > height * 0.60f) return@mapNotNull null
+            val match = pattern.find(line.text) ?: return@mapNotNull null
+            val minutes = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+            val seconds = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+            val total = minutes * 60 + seconds
+            if (total in 1..3600) Triple(bounds.top, bounds.left, Rect(bounds)) else null
+        } } }
+        return candidates.minWithOrNull(
+            compareBy<Triple<Int, Int, Rect>> { it.first }.thenBy { it.second }
+        )?.third
+    }
+
     private fun streamTargetRect(width:Int,height:Int):android.graphics.Rect? {
         val prefs=getSharedPreferences("overlay_settings",Context.MODE_PRIVATE)
         if(!prefs.getBoolean("stream_target_saved",false))return null
@@ -574,6 +601,10 @@ class ScreenCaptureService : Service() {
         const val EXTRA_SECONDS="timer_seconds"
         const val EXTRA_PINK_GIVEAWAY_BAG="pink_giveaway_bag_detected"
         const val EXTRA_CAPTURED_AT="timer_captured_at_elapsed_realtime"
+        const val EXTRA_TIMER_LEFT="giveaway_timer_left"
+        const val EXTRA_TIMER_TOP="giveaway_timer_top"
+        const val EXTRA_TIMER_RIGHT="giveaway_timer_right"
+        const val EXTRA_TIMER_BOTTOM="giveaway_timer_bottom"
         const val EXTRA_STREAMER="streamer_name"
         const val EXTRA_THUMBNAIL="streamer_thumbnail"
         private const val CHANNEL_ID="giveaway_capture"
