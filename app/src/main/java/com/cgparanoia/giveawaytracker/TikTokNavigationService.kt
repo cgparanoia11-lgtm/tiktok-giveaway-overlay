@@ -112,12 +112,12 @@ class TikTokNavigationService : AccessibilityService() {
                     stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
                 }
                 ScreenCaptureService.ACTION_TIMER_DETECTED -> {
-                    handleMonitorTimerDetected(intent)
                     onFetchTransferDetected(
                         intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
                         intent.getBooleanExtra(ScreenCaptureService.EXTRA_PINK_GIVEAWAY_BAG, false)
                     )
                 }
+                ScreenCaptureService.ACTION_MONITOR_GIVEAWAY_DETECTED -> handleMonitorTimerDetected(intent)
                 ACTION_FETCH_STOP -> if (fetchRunning) {
                     stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
@@ -136,6 +136,7 @@ class TikTokNavigationService : AccessibilityService() {
             addAction(ACTION_FETCH_STREAM_ADDED)
             addAction(ACTION_FETCH_RECOMMENDED_LIVE_BANNER)
             addAction(ScreenCaptureService.ACTION_TIMER_DETECTED)
+            addAction(ScreenCaptureService.ACTION_MONITOR_GIVEAWAY_DETECTED)
             addAction(ScreenCaptureService.ACTION_FETCH_DUPLICATE_CANDIDATE)
             addAction(ACTION_FETCH_STOP)
             addAction(ACTION_FETCH_THRESHOLD_ALERT)
@@ -1876,14 +1877,14 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Couldn't confirm that $targetName's LIVE opened")
             return
         }
-        val labels = findNodes(root) { true }.map { nodeText(it).lowercase() }
+        val labels = findNodes(root) { it.isVisibleToUser }.map { nodeText(it).lowercase() }
         val allText = labels.joinToString(" ")
-        val wanted = normalize(targetName)
-        val nameVisible = labels.any { normalize(it.removePrefix("@")).contains(wanted) }
+        // Monitor only needs to establish that TikTok is showing a LIVE room.
+        // OCR streamer-name matching is deliberately not a gate for giveaway tapping.
         val liveRoomSignals = listOf("comment", "gift", "share", "send", "viewer")
             .count { signal -> allText.contains(signal) }
-        if (nameVisible && liveRoomSignals >= 2) {
-            onMonitorNavigationLiveConfirmed("You're in $targetName's LIVE. Givvy Goblin timers are still running.")
+        if (liveRoomSignals >= 2) {
+            onMonitorNavigationLiveConfirmed("TikTok LIVE is open. Waiting for the on-screen giveaway timer…")
         } else if (monitorAutoOpenPending && attempt < 30 && isTikTokForeground()) {
             // TikTok can finish its transition after the initial verification delay.
             handler.postDelayed({ verifyLiveOpened(attempt + 1) }, 500L)
@@ -1906,8 +1907,8 @@ class TikTokNavigationService : AccessibilityService() {
     private fun handleMonitorTimerDetected(intent: Intent) {
         if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER || monitorTimerTapInProgress) return
         if (!isTikTokForeground()) return
-        val detectedName = intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty()
-        if (normalize(detectedName) != normalize(targetName)) return
+        // This event comes directly from the HUD's giveaway countdown OCR.
+        // Do not require streamer-name OCR or a name match before tapping.
         val left = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_LEFT, -1)
         val top = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_TOP, -1)
         val right = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_RIGHT, -1)
