@@ -291,7 +291,13 @@ class OverlayService : Service() {
   if(!canFireMainAlertNow())return
 
   // Monitor follows accepted main alarms only; critical alarms never reach this path.
-  if(settings.getBoolean("monitor_enabled",false)) openStreamInTikTok(entry.name,monitorAutoOpen=true)
+  if(settings.getBoolean("monitor_enabled",false)) {
+   openStreamInTikTok(
+    entry.name,
+    monitorAutoOpen=true,
+    monitorDeadlineElapsedRealtime=entry.deadlineElapsedRealtime
+   )
+  }
   // Only interrupt an active Fetch when the main threshold alert actually fires.
   if(settings.getBoolean("fetch_threshold_enabled",false) &&
      settings.getBoolean("fetch_running",fetchRunningUi)) {
@@ -1412,7 +1418,11 @@ class OverlayService : Service() {
    GoblinNotice.show(this, "Open Android Settings > Accessibility to enable Givvy Goblin navigation", Toast.LENGTH_LONG)
   }
  }
- private fun openStreamInTikTok(name:String, monitorAutoOpen:Boolean=false) {
+ private fun openStreamInTikTok(
+  name:String,
+  monitorAutoOpen:Boolean=false,
+  monitorDeadlineElapsedRealtime:Long=0L
+ ) {
   val channel=name.trim().removePrefix("@").trim()
   if(channel.isBlank()) {
    GoblinNotice.show(this, "No channel name is available yet", Toast.LENGTH_SHORT)
@@ -1432,6 +1442,12 @@ class OverlayService : Service() {
    .setPackage(packageName)
    .putExtra(TikTokNavigationService.EXTRA_NAME,channel)
    .putExtra(TikTokNavigationService.EXTRA_MONITOR_AUTO_OPEN,monitorAutoOpen)
+  if(monitorAutoOpen) {
+   request.putExtra(
+    TikTokNavigationService.EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME,
+    monitorDeadlineElapsedRealtime
+   )
+  }
   sendBroadcast(request)
  }
  private fun fmt(ms:Long):String{val s=ms.coerceAtLeast(0)/1000;return "%02d:%02d".format(s/60,s%60)}
