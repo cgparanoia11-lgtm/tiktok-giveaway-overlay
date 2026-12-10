@@ -184,7 +184,6 @@ class OverlayService : Service() {
   openStreamInTikTok(selected.name)
  }
  private fun applyMonitorButtonAppearance() {
-  monitorEnabledUi=settings.getBoolean("monitor_enabled",monitorEnabledUi)
   val label=monitorStatusView ?: return
   label.text="Monitor"
   label.setTextColor(0xFF17300B.toInt())
@@ -387,7 +386,7 @@ class OverlayService : Service() {
   return normalizedName(first)==normalizedName(second)
  }
 
- override fun onCreate(){ super.onCreate(); loadSettings(); fetchRunningUi=settings.getBoolean("fetch_running",false); monitorEnabledUi=settings.getBoolean("monitor_enabled",false); wm=getSystemService(WINDOW_SERVICE) as WindowManager
+ override fun onCreate(){ super.onCreate(); loadSettings(); fetchRunningUi=settings.getBoolean("fetch_running",false); monitorEnabledUi=false; settings.edit().putBoolean("monitor_enabled",false).apply(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
   val fetchStateFilter=IntentFilter(TikTokNavigationService.ACTION_FETCH_STATE_CHANGED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(fetchStateReceiver,fetchStateFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(fetchStateReceiver,fetchStateFilter)
   val autoSelectFilter=IntentFilter(ACTION_FETCH_AUTO_SELECT_SHORTEST)
@@ -453,12 +452,12 @@ class OverlayService : Service() {
   applyFetchButtonAppearance()
   val fetch=FrameLayout(this).apply {
    contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
-   minimumWidth=dp(64); minimumHeight=dp(40); isClickable=true; isFocusable=true
+   minimumWidth=dp(52); minimumHeight=dp(32); isClickable=true; isFocusable=true
    addView(fetchVisual,FrameLayout.LayoutParams(-1,-1))
    setOnClickListener {
     if(fetchRunningUi) {
      GoblinNotice.show(this@OverlayService, "Stopping Fetch…", Toast.LENGTH_SHORT)
-     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP).setPackage(packageName))
+     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP).setPackage(packageName).addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
      return@setOnClickListener
     }
     if(!TikTokNavigationService.isConnected) {
@@ -466,7 +465,7 @@ class OverlayService : Service() {
      return@setOnClickListener
     }
     GoblinNotice.show(this@OverlayService, "Fetch requested…", Toast.LENGTH_SHORT)
-    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName))
+    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName).addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
    }
   }
   val monitorLabel=TextView(this).apply {
@@ -477,7 +476,7 @@ class OverlayService : Service() {
   }
   val monitor=FrameLayout(this).apply {
    contentDescription=if(monitorEnabledUi)"Monitor ON — main alarm navigation enabled" else "Monitor OFF — tap to enable"
-   minimumWidth=dp(82); minimumHeight=dp(40); isClickable=true; isFocusable=true
+   minimumWidth=dp(66); minimumHeight=dp(32); isClickable=true; isFocusable=true
    addView(monitorLabel,FrameLayout.LayoutParams(-1,-1))
    setOnClickListener {
     if(!monitorEnabledUi && (!isTikTokNavigationEnabled() || !TikTokNavigationService.isConnected)) {
@@ -502,18 +501,21 @@ class OverlayService : Service() {
   toolbarContent.addView(minimize)
   toolbarContent.addView(settings)
   toolbar.addView(toolbarContent,FrameLayout.LayoutParams(-1,dp(53)))
-  toolbar.addView(fetch,FrameLayout.LayoutParams(dp(64),dp(40),Gravity.TOP or Gravity.START))
-  toolbar.addView(monitor,FrameLayout.LayoutParams(dp(82),dp(40),Gravity.TOP or Gravity.START))
-  // Center the Fetch + Monitor group in the space between the HUD's left edge and Minimize.
+  toolbar.addView(fetch,FrameLayout.LayoutParams(dp(52),dp(32),Gravity.TOP or Gravity.START))
+  toolbar.addView(monitor,FrameLayout.LayoutParams(dp(66),dp(32),Gravity.TOP or Gravity.START))
+  // Keep the compact button group centered in the space left of Minimize.
+  // Its right edge is explicitly kept clear of Minimize so neither control is covered.
   toolbar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-   val minimizeCenter=minimize.left+minimize.width/2f
-   val groupWidth=dp(64+4+82).toFloat()
-   val groupLeft=(minimizeCenter/2f-groupWidth/2f).coerceAtLeast(0f)
+   val groupWidth=dp(52+4+66).toFloat()
+   val availableRight=(minimize.left-dp(8)).coerceAtLeast(0).toFloat()
+   val groupLeft=((availableRight-groupWidth)/2f).coerceAtLeast(0f)
    fetch.x=groupLeft
-   monitor.x=groupLeft+dp(68)
-   fetch.y=dp(6).toFloat()
-   monitor.y=dp(6).toFloat()
+   monitor.x=groupLeft+dp(56)
+   fetch.y=dp(10).toFloat()
+   monitor.y=dp(10).toFloat()
   }
+  fetch.bringToFront()
+  monitor.bringToFront()
   box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
