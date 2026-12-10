@@ -25,6 +25,27 @@ class TikTokNavigationService : AccessibilityService() {
     // Set only for a main-alarm Monitor navigation; manual thumbnail navigation is unaffected.
     private var monitorAutoOpenPending = false
     private var monitorTimerTapInProgress = false
+    private var monitorDeadlineElapsedRealtime = 0L
+    private var monitorLastTimerTapAt = 0L
+    private var monitorTimerTapAttempted = false
+    private val monitorVerifyRunnable = object : Runnable {
+        override fun run() {
+            if (!monitorAutoOpenPending) return
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (monitorDeadlineElapsedRealtime > 0L && now >= monitorDeadlineElapsedRealtime) {
+                finishMonitorAttempt("Monitor stopped: the HUD giveaway timer reached zero before the comment window opened.")
+                return
+            }
+            val root = rootInActiveWindow
+            if (monitorTimerTapAttempted && root != null &&
+                root.packageName?.toString() == TIKTOK_PACKAGE &&
+                isMonitorCommentWindowVisible(root)) {
+                finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
+                return
+            }
+            handler.postDelayed(this, 180L)
+        }
+    }
     private var pendingIdentityName = ""
     private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
@@ -92,6 +113,10 @@ class TikTokNavigationService : AccessibilityService() {
             }
             monitorAutoOpenPending = intent.getBooleanExtra(EXTRA_MONITOR_AUTO_OPEN, false)
             monitorTimerTapInProgress = false
+            monitorDeadlineElapsedRealtime = intent.getLongExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L)
+            monitorLastTimerTapAt = 0L
+            monitorTimerTapAttempted = false
+            handler.removeCallbacks(monitorVerifyRunnable)
             toast("Goblin navigation received: $name")
             beginNavigation(name)
         }
@@ -1905,41 +1930,98 @@ class TikTokNavigationService : AccessibilityService() {
         step = Step.MONITOR_WAIT_TIMER
         monitorTimerTapInProgress = false
         toast("$targetName's LIVE is open. Waiting for the giveaway timer on the stream…")
+        handler.removeCallbacks(monitorVerifyRunnable)
+        handler.post(monitorVerifyRunnable)
     }
 
     private fun handleMonitorTimerDetected(intent: Intent) {
         if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER || monitorTimerTapInProgress) return
         if (!isTikTokForeground()) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (monitorDeadlineElapsedRealtime > 0L && now >= monitorDeadlineElapsedRealtime) {
+            finishMonitorAttempt("Monitor stopped: the HUD giveaway timer reached zero before the comment window opened.")
+            return
+        }
+        if (now - monitorLastTimerTapAt < 900L) return
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return
+        if (monitorTimerTapAttempted && isMonitorCommentWindowVisible(root)) {
+            finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
+            return
+        }
         val left = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_LEFT, -1)
         val top = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_TOP, -1)
         val right = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_RIGHT, -1)
         val bottom = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_BOTTOM, -1)
         if (left < 0 || top < 0 || right <= left || bottom <= top) return
-        val root = rootInActiveWindow ?: return
-        if (root.packageName?.toString() != TIKTOK_PACKAGE) return
         val screen = Rect()
         root.getBoundsInScreen(screen)
-        val timerBounds = Rect(left, top, right, bottom)
-        if (!Rect.intersects(screen, timerBounds)) return
-        val x = timerBounds.centerX().toFloat()
-        val y = timerBounds.centerY().toFloat()
-        val path = Path().apply { moveTo(x, y) }
+        if (screen.width() <= 0 || screen.height() <= 0) return
+        val captureWidth = intent.getIntExtra(ScreenCaptureService.EXTRA_CAPTURE_WIDTH, screen.width()).coerceAtLeast(1)
+        val captureHeight = intent.getIntExtra(ScreenCaptureService.EXTRA_CAPTURE_HEIGHT, screen.height()).coerceAtLeast(1)
+        val prefs = getSharedPreferences("overlay_settings", MODE_PRIVATE)
+        val targetSaved = prefs.getBoolean("monitor_giveaway_target_saved", false)
+        val tapX: Float
+        val tapY: Float
+        if (targetSaved) {
+            val targetLeft = prefs.getInt("monitor_giveaway_target_left", 0) / 10000f
+            val targetTop = prefs.getInt("monitor_giveaway_target_top", 0) / 10000f
+            val targetRight = prefs.getInt("monitor_giveaway_target_right", 0) / 10000f
+            val targetBottom = prefs.getInt("monitor_giveaway_target_bottom", 0) / 10000f
+            if (targetRight <= targetLeft || targetBottom <= targetTop) return
+            tapX = screen.left + ((targetLeft + targetRight) * 0.5f * screen.width())
+            tapY = screen.top + (targetTop + (targetBottom - targetTop) * 0.875f) * screen.height()
+        } else {
+            tapX = screen.left + ((left + right) * 0.5f / captureWidth) * screen.width()
+            tapY = screen.top + (top + (bottom - top) * 0.875f) / captureHeight * screen.height()
+        }
+        if (tapX < screen.left || tapX >= screen.right || tapY < screen.top || tapY >= screen.bottom) return
+        android.util.Log.i("GivvyMonitor", "countdown=" + intent.getIntExtra(ScreenCaptureService.EXTRA_SECONDS, -1) + "s bounds=" + left + "," + top + "," + right + "," + bottom + " capture=" + captureWidth + "x" + captureHeight + " screen=" + screen + " targetSaved=" + targetSaved + " tap=" + tapX + "," + tapY)
+        val path = Path().apply { moveTo(tapX, tapY) }
         val tap = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 85L)).build()
         monitorTimerTapInProgress = true
+        monitorLastTimerTapAt = now
         val accepted = dispatchGesture(tap, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
-                monitorAutoOpenPending = false
-                step = Step.IDLE
-                toast("Tapped $targetName's actual on-stream giveaway timer.")
+                monitorTimerTapAttempted = true
+                android.util.Log.i("GivvyMonitor", "tap dispatched; waiting for Send comment panel")
+                handler.removeCallbacks(monitorVerifyRunnable)
+                handler.post(monitorVerifyRunnable)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
-                // Keep waiting; the next OCR timer frame will provide a fresh target.
+                android.util.Log.w("GivvyMonitor", "tap cancelled; waiting for next countdown frame")
             }
         }, handler)
         if (!accepted) monitorTimerTapInProgress = false
+    }
+
+    private fun isMonitorCommentWindowVisible(root: AccessibilityNodeInfo): Boolean {
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.height() <= 0) return false
+        return findNodes(root) { node ->
+            if (!node.isVisibleToUser) return@findNodes false
+            val labels = listOfNotNull(node.text?.toString(), node.contentDescription?.toString(), node.hintText?.toString())
+            if (labels.none { normalize(it).contains("sendcomment") }) return@findNodes false
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() >= screen.top + (screen.height() * 0.45f).toInt()
+        }.isNotEmpty()
+    }
+
+    private fun finishMonitorAttempt(message: String) {
+        handler.removeCallbacks(monitorVerifyRunnable)
+        monitorAutoOpenPending = false
+        monitorTimerTapInProgress = false
+        monitorDeadlineElapsedRealtime = 0L
+        monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
+        step = Step.IDLE
+        toast(message)
     }
 
     private fun clickHeaderNode(node: AccessibilityNodeInfo): Boolean {
@@ -2002,6 +2084,10 @@ class TikTokNavigationService : AccessibilityService() {
         step = Step.IDLE
         monitorAutoOpenPending = false
         monitorTimerTapInProgress = false
+        monitorDeadlineElapsedRealtime = 0L
+        monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
+        handler.removeCallbacks(monitorVerifyRunnable)
         softScanPollingActive = false
         handler.removeCallbacks(softScanPollRunnable)
         softScanCandidateFound = false
@@ -2035,6 +2121,10 @@ class TikTokNavigationService : AccessibilityService() {
             step = Step.IDLE
             monitorAutoOpenPending = false
             monitorTimerTapInProgress = false
+            monitorDeadlineElapsedRealtime = 0L
+            monitorLastTimerTapAt = 0L
+            monitorTimerTapAttempted = false
+            handler.removeCallbacks(monitorVerifyRunnable)
             toast("Goblin sequence cancelled by Back")
             return true
         }
@@ -2085,6 +2175,14 @@ class TikTokNavigationService : AccessibilityService() {
                 return
             }
         }
+        if (monitorAutoOpenPending && monitorTimerTapAttempted &&
+            event?.packageName?.toString() == TIKTOK_PACKAGE) {
+            val monitorRoot = rootInActiveWindow
+            if (monitorRoot != null && monitorRoot.packageName?.toString() == TIKTOK_PACKAGE &&
+                isMonitorCommentWindowVisible(monitorRoot)) {
+                finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
+            }
+        }
         // A cold launch may publish the TikTok window event before its root is
         // readable. Start the same pending navigation from that event; openInbox
         // retries until TikTok's Accessibility tree is ready.
@@ -2113,6 +2211,8 @@ class TikTokNavigationService : AccessibilityService() {
         coldLaunchHandoffStarted = false
         fetchRunning = false
         publishFetchState(false)
+        monitorAutoOpenPending = false
+        handler.removeCallbacks(monitorVerifyRunnable)
         step = Step.IDLE
     }
 
@@ -2132,6 +2232,8 @@ class TikTokNavigationService : AccessibilityService() {
         refreshGestureCompleted = false
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
+        monitorAutoOpenPending = false
+        handler.removeCallbacks(monitorVerifyRunnable)
         super.onDestroy()
     }
 
@@ -2154,6 +2256,7 @@ class TikTokNavigationService : AccessibilityService() {
         const val ACTION_CAPTURE_IDENTITY = "com.cgparanoia.giveawaytracker.CAPTURE_STREAM_IDENTITY"
         const val EXTRA_NAME = "stream_name"
         const val EXTRA_MONITOR_AUTO_OPEN = "monitor_auto_open_giveaway"
+        const val EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME = "monitor_deadline_elapsed_realtime"
         private const val TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
     }
 }
