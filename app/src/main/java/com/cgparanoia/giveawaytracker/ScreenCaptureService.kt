@@ -151,7 +151,6 @@ class ScreenCaptureService : Service() {
                             }
                             val now=SystemClock.elapsedRealtime()
                             val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
-                            val liveActive = prefs.getBoolean("tiktok_live_active", false)
                             val detectedSeconds=findGiveawayTime(fullResult,width,height)
                             
                             // OCR coordinates stay in full-screen bitmap space. The
@@ -220,7 +219,7 @@ class ScreenCaptureService : Service() {
                             // A visible name change is a hard handoff boundary. Do not send
                             // anything until OCR confirms the new name; never use the previous
                             // channel's extrapolated timer during that transition.
-                            val seconds=if (!liveActive) null else when {
+                            val seconds=when {
                                 candidateIsDifferentChannel -> null
                                 !nameConfirmedForThisFrame -> null
                                 isNewEntry -> detectedSeconds ?: recentCandidateTimer
@@ -231,14 +230,14 @@ class ScreenCaptureService : Service() {
                             val requestedAt=manualAddRequestedAt
                             if(requestedAt!=0L && requestedAt<=capturedAt) {
                                 manualAddRequestedAt=0L
-                                val manualSeconds=if(liveActive && nameConfirmedForThisFrame && !candidateIsDifferentChannel) seconds ?: -1 else -1
+                                val manualSeconds=if(nameConfirmedForThisFrame && !candidateIsDifferentChannel) seconds ?: -1 else -1
                                 val response=Intent(ACTION_MANUAL_ADD_RESULT).setPackage(packageName)
                                     .putExtra(EXTRA_STREAMER,if(manualSeconds>0) name else "")
                                     .putExtra(EXTRA_SECONDS,manualSeconds)
                                     .putExtra(EXTRA_CAPTURED_AT,capturedAt)
                                 sendBroadcast(response)
                             }
-                            if (liveActive && prefs.getBoolean("fetch_running", false) &&
+                            if (prefs.getBoolean("fetch_running", false) &&
                                 nameConfirmedForThisFrame && !candidateIsDifferentChannel && candidate.isNotBlank()) {
                                 val probeThumbnail = createStreamerThumbnail(
                                     bitmap, fullResult, candidate, width, height, target
