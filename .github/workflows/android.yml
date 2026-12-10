@@ -1,5 +1,5 @@
 name: Build Android APK
-# Build 374: thumbnail-assisted duplicate matching, stable name confirmation, and strict LIVE-only timer capture.
+# Build 374: thumbnail-assisted duplicate matching, stable name confirmation, and strict LIVE-only timer capture with overlay-safe state tracking.
 # V2 Goblin uses a persistent signing key so builds install as in-place updates.
 on:
   workflow_dispatch:
