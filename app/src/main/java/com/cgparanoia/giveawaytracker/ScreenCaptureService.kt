@@ -474,8 +474,12 @@ class ScreenCaptureService : Service() {
         // vertical relationship instead of centering the crop on the text.
         val density = resources.displayMetrics.density
         val lineHeight = bounds.height().toFloat()
-        val side = maxOf(lineHeight * 2.4f, 40f * density)
-            .toInt().coerceIn((40f * density).toInt(), (72f * density).toInt())
+        // Tighten the crop by exactly 1dp while retaining the established
+        // 2dp right/down alignment that matches TikTok's header avatar.
+        val oneDp = (density + 0.5f).toInt()
+        val side = (maxOf(lineHeight * 2.4f, 40f * density)
+            .toInt().coerceIn((40f * density).toInt(), (72f * density).toInt()) - oneDp)
+            .coerceAtLeast(1)
         val gap = (6f * density).toInt()
         val offset = (2f * density).toInt()
         val left = bounds.left - side - gap + offset
