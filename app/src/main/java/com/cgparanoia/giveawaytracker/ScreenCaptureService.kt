@@ -40,6 +40,7 @@ class ScreenCaptureService : Service() {
     private var lastSentSeconds = -1
     private var lastSentName = ""
     private var lastThumbnailName = ""
+    private var lastThumbnailTargetRevision = -1
     // Keep the last clear countdown reading so brief visual overlays do not interrupt tracking.
     private var lastClearTimerSeconds = -1
     private var lastClearTimerAt = 0L
@@ -104,7 +105,7 @@ class ScreenCaptureService : Service() {
                 .addOnSuccessListener { fullResult ->
                     val target = streamTargetRect(width, height)
                     if (target == null) {
-                        handleRecognizedFrame(bitmap, fullResult, fullResult, width, height, null, capturedAt)
+                        handleRecognizedFrame(bitmap, fullResult, fullResult, width, height, null, bitmap, capturedAt)
                         bitmap.recycle()
                         processing = false
                     } else {
@@ -114,16 +115,16 @@ class ScreenCaptureService : Service() {
                             null
                         }
                         if (targetBitmap == null) {
-                            handleRecognizedFrame(bitmap, fullResult, null, width, height, target, capturedAt)
+                            handleRecognizedFrame(bitmap, fullResult, null, width, height, target, null, capturedAt)
                             bitmap.recycle()
                             processing = false
                         } else {
                             recognizer.process(InputImage.fromBitmap(targetBitmap, 0))
                                 .addOnSuccessListener { streamResult ->
-                                    handleRecognizedFrame(bitmap, fullResult, streamResult, width, height, target, capturedAt)
+                                    handleRecognizedFrame(bitmap, fullResult, streamResult, width, height, target, targetBitmap, capturedAt)
                                 }
                                 .addOnFailureListener {
-                                    handleRecognizedFrame(bitmap, fullResult, null, width, height, target, capturedAt)
+                                    handleRecognizedFrame(bitmap, fullResult, null, width, height, target, targetBitmap, capturedAt)
                                 }
                                 .addOnCompleteListener {
                                     targetBitmap.recycle()
@@ -150,8 +151,15 @@ class ScreenCaptureService : Service() {
         width: Int,
         height: Int,
         target: android.graphics.Rect?,
+        streamBitmap: Bitmap?,
         capturedAt: Long
     ) {
+                            val targetRevision = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+                                .getInt("stream_target_revision", 0)
+                            if (targetRevision != lastThumbnailTargetRevision) {
+                                lastThumbnailName = ""
+                                lastThumbnailTargetRevision = targetRevision
+                            }
                             val now=SystemClock.elapsedRealtime()
                             val detectedSeconds=findGiveawayTime(fullResult,width,height)
                             
@@ -169,8 +177,21 @@ class ScreenCaptureService : Service() {
                                 getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
                                     .contains("thumbnail_v4_$thumbnailKey")
                             val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank() &&
-                                thumbnailKey != lastThumbnailName && !thumbnailAlreadyCached)
-                                createStreamerThumbnail(bitmap, fullResult, candidate, width, height, target) else null
+                                streamBitmap != null && streamResult != null &&
+                                thumbnailKey != lastThumbnailName && !thumbnailAlreadyCached) {
+                                // Use the exact same bitmap and OCR coordinate space that produced
+                                // the stream name. When targeting is enabled, this bitmap is the
+                                // selected screen crop, so thumbnail pixels outside it are
+                                // physically unavailable to this routine.
+                                createStreamerThumbnail(
+                                    streamBitmap,
+                                    streamResult,
+                                    candidate,
+                                    streamBitmap.width,
+                                    streamBitmap.height,
+                                    android.graphics.Rect(0, 0, streamBitmap.width, streamBitmap.height)
+                                )
+                            } else null
                             val candidateKey=normalizeChannelName(candidate)
                             val stableKey=normalizeChannelName(name)
         
