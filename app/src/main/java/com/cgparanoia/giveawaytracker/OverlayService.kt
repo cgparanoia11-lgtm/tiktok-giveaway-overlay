@@ -989,6 +989,16 @@ class OverlayService : Service() {
    settings.edit().putInt("stream_target_left",b[0]).putInt("stream_target_top",b[1])
     .putInt("stream_target_right",b[2]).putInt("stream_target_bottom",b[3])
     .putBoolean("stream_target_saved",true).apply()
+   // A newly locked region changes the source pixels for creator thumbnails.
+   // Drop cached crops so the next confirmed giveaway entry captures from this box.
+   val cachedThumbnailKeys=settings.getStringSet("thumbnail_cache_keys",emptySet())?.toSet() ?: emptySet()
+   val cacheEditor=settings.edit()
+   cachedThumbnailKeys.forEach { key ->
+    cacheEditor.remove("thumbnail_v4_$key").remove("thumbnail_v3_$key")
+   }
+   cacheEditor.remove("thumbnail_cache_keys")
+    .putInt("stream_target_revision",settings.getInt("stream_target_revision",0)+1)
+    .apply()
    Toast.makeText(this@OverlayService,"Stream targeting area saved",Toast.LENGTH_LONG).show()
    closeCarouselTargeting()
   },LinearLayout.LayoutParams(0,dp(48),1f))
