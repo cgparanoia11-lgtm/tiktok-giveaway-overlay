@@ -139,6 +139,10 @@ class ScreenCaptureService : Service() {
         streamBitmap: Bitmap?,
         capturedAt: Long
     ) {
+                            if (hasRecommendedLiveBanner(fullResult, height)) {
+                                sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_RECOMMENDED_LIVE_BANNER)
+                                    .setPackage(packageName))
+                            }
                             val targetRevision = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
                                 .getInt("stream_target_revision", 0)
                             if (targetRevision != lastThumbnailTargetRevision) {
@@ -260,6 +264,23 @@ class ScreenCaptureService : Service() {
         buffer.rewind();padded.copyPixelsFromBuffer(buffer)
         val cropped=Bitmap.createBitmap(padded,0,0,image.width,image.height);padded.recycle();cropped
     }catch(_:Exception){null}
+
+    private fun hasRecommendedLiveBanner(
+        result: com.google.mlkit.vision.text.Text,
+        screenHeight: Int
+    ): Boolean {
+        // TikTok's "Watch recommended LIVE streams" banner is a top-of-screen
+        // message. Restrict matching to OCR lines in the top 30% to avoid
+        // stopping because a viewer mentions recommendations in chat.
+        val topText = result.textBlocks.flatMap { block -> block.lines }
+            .filter { line -> (line.boundingBox?.top ?: screenHeight) <= screenHeight * 0.30f }
+            .joinToString(" ") { it.text }
+            .lowercase()
+            .filter { it.isLetterOrDigit() }
+        return topText.contains("recommended") &&
+            topText.contains("stream") &&
+            (topText.contains("watch") || topText.contains("live"))
+    }
 
     private fun normalizeChannelName(value:String):String =
         value.lowercase().filter { it.isLetterOrDigit() }

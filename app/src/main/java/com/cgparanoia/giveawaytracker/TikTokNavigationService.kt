@@ -89,7 +89,13 @@ class TikTokNavigationService : AccessibilityService() {
     private val fetchControlReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                ACTION_FETCH_STREAM_ADDED -> onFetchStreamAdded(intent.getStringExtra(EXTRA_FETCH_STREAM_NAME).orEmpty())
+                ACTION_FETCH_STREAM_ADDED -> onFetchStreamAdded(
+                    intent.getStringExtra(EXTRA_FETCH_STREAM_NAME).orEmpty(),
+                    intent.getBooleanExtra(EXTRA_FETCH_STREAM_ALREADY_PRESENT, false)
+                )
+                ACTION_FETCH_RECOMMENDED_LIVE_BANNER -> if (fetchRunning) {
+                    stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.")
+                }
                 ScreenCaptureService.ACTION_TIMER_DETECTED -> onFetchTransferDetected(
                     intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
                     intent.getBooleanExtra(ScreenCaptureService.EXTRA_PINK_GIVEAWAY_BAG, false)
@@ -107,6 +113,7 @@ class TikTokNavigationService : AccessibilityService() {
         val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
+            addAction(ACTION_FETCH_RECOMMENDED_LIVE_BANNER)
             addAction(ScreenCaptureService.ACTION_TIMER_DETECTED)
             addAction(ACTION_FETCH_STOP)
         }
@@ -138,6 +145,7 @@ class TikTokNavigationService : AccessibilityService() {
         targetName = ""
         fetchRunning = true
         publishFetchState(true)
+        handler.post(fetchBannerWatchRunnable)
         step = Step.OPEN_INBOX
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
@@ -214,11 +222,18 @@ class TikTokNavigationService : AccessibilityService() {
         beginFetchTransferVerification(name, receiptConfirmed = false, pinkBagDetected = pinkBagDetected)
     }
 
-    private fun onFetchStreamAdded(name: String) {
+    private fun onFetchStreamAdded(name: String, alreadyPresent: Boolean) {
         if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
         val key = normalize(name)
         if (key.isBlank()) return
         val isNew = fetchedStreamNames.add(key)
+        if (alreadyPresent) {
+            // OverlayService has confirmed this channel already had a HUD row.
+            // No transfer/receipt wait is needed; move on immediately.
+            toast("$name is already in the HUD. Skipping to the next LIVE…")
+            advanceFetchToNextLive()
+            return
+        }
         beginFetchTransferVerification(name, receiptConfirmed = true, pinkBagDetected = false)
         if (isNew) toast("Giveaway timer found. Added $name to the HUD. Checking overlay receipt…")
     }
@@ -1701,29 +1716,47 @@ class TikTokNavigationService : AccessibilityService() {
         return super.onKeyEvent(event)
     }
 
-    private fun hasRecommendedLiveBanner(root: AccessibilityNodeInfo): Boolean {
-        val wanted = "watch recommended live streams"
-        fun visit(node: AccessibilityNodeInfo?): Boolean {
-            if (node == null) return false
-            val text = node.text?.toString().orEmpty()
-            val description = node.contentDescription?.toString().orEmpty()
-            if (normalize("$text $description").contains(normalize(wanted))) return true
-            for (i in 0 until node.childCount) {
-                if (visit(node.getChild(i))) return true
-            }
-            return false
-        }
-        return visit(root)
+    private fun containsRecommendedBannerText(value: String): Boolean {
+        val normalized = normalize(value)
+        return normalized.contains("recommended") &&
+            normalized.contains("stream") &&
+            (normalized.contains("watch") || normalized.contains("live"))
     }
 
-    override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
-        // The TikTok recommendation banner is a terminal Fetch signal. Stop
-        // immediately when its visible accessibility text appears; do not swipe.
-        if (fetchRunning && event?.packageName?.toString() == TIKTOK_PACKAGE) {
+    private fun hasRecommendedLiveBanner(root: AccessibilityNodeInfo): Boolean {
+        // Join all visible labels so a banner split across sibling accessibility
+        // nodes is still recognized.
+        val labels = findNodes(root) { it.isVisibleToUser }.joinToString(" ") { node ->
+            listOfNotNull(node.text?.toString(), node.contentDescription?.toString(),
+                node.hintText?.toString()).joinToString(" ")
+        }
+        return containsRecommendedBannerText(labels)
+    }
+
+    private val fetchBannerWatchRunnable = object : Runnable {
+        override fun run() {
+            if (!fetchRunning) return
             val root = rootInActiveWindow
             if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
                 hasRecommendedLiveBanner(root)) {
-                stopFetch("TikTok recommended LIVE streams. Fetch stopped; your HUD entries are preserved.")
+                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.")
+                return
+            }
+            handler.postDelayed(this, 300L)
+        }
+    }
+
+    override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
+        // Check both event text and the live TikTok tree. Do not depend on a
+        // particular accessibility event type being emitted for the banner.
+        if (fetchRunning) {
+            val eventText = event?.text?.joinToString(" ").orEmpty() +
+                " " + event?.contentDescription?.toString().orEmpty()
+            val root = rootInActiveWindow
+            if (containsRecommendedBannerText(eventText) ||
+                (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                    hasRecommendedLiveBanner(root))) {
+                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.")
                 return
             }
         }
@@ -1786,6 +1819,8 @@ class TikTokNavigationService : AccessibilityService() {
         const val EXTRA_FETCH_RUNNING = "fetch_running"
         const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
         const val EXTRA_FETCH_STREAM_NAME = "fetch_stream_name"
+        const val EXTRA_FETCH_STREAM_ALREADY_PRESENT = "fetch_stream_already_present"
+        const val ACTION_FETCH_RECOMMENDED_LIVE_BANNER = "com.cgparanoia.giveawaytracker.FETCH_RECOMMENDED_LIVE_BANNER"
         const val ACTION_CAPTURE_IDENTITY = "com.cgparanoia.giveawaytracker.CAPTURE_STREAM_IDENTITY"
         const val EXTRA_NAME = "stream_name"
         private const val TIKTOK_PACKAGE = "com.zhiliaoapp.musically"

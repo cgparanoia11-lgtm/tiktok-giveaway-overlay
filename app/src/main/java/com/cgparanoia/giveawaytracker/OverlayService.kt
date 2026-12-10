@@ -253,6 +253,7 @@ class OverlayService : Service() {
     // it must not leave Fetch stuck on a valid giveaway.
     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STREAM_ADDED).setPackage(packageName)
      .putExtra(TikTokNavigationService.EXTRA_FETCH_STREAM_NAME,label)
+     .putExtra(TikTokNavigationService.EXTRA_FETCH_STREAM_ALREADY_PRESENT,existing!=null)
      .putExtra(ScreenCaptureService.EXTRA_SECONDS,seconds))
    }
   }
