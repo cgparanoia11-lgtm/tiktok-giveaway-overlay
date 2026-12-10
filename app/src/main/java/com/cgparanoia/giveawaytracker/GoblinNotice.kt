@@ -12,8 +12,8 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Shows Givvy Goblin status messages in the center of the display, including
- * while TikTok is in the foreground. Falls back to a centered system Toast
+ * Shows Givvy Goblin status messages centered within the bottom quarter of the display,
+ * including while TikTok is in the foreground. Falls back to a bottom-centered system Toast
  * before overlay permission has been granted.
  */
 object GoblinNotice {
@@ -27,7 +27,8 @@ object GoblinNotice {
             val appContext = context.applicationContext
             if (!Settings.canDrawOverlays(appContext)) {
                 Toast.makeText(appContext, message, duration).apply {
-                    setGravity(Gravity.CENTER, 0, 0)
+                    val bottomOffset = (appContext.resources.displayMetrics.heightPixels / 8).coerceAtLeast(1)
+                    setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, bottomOffset)
                 }.show()
                 return@post
             }
@@ -67,9 +68,10 @@ object GoblinNotice {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                gravity = Gravity.CENTER
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 x = 0
-                y = 0
+                // Place the notice center in the middle of the screen's bottom quarter.
+                y = (appContext.resources.displayMetrics.heightPixels / 8 - dp(35)).coerceAtLeast(dp(8))
             }
             try {
                 manager.addView(notice, params)
@@ -81,7 +83,8 @@ object GoblinNotice {
                 handler.postDelayed(dismiss, delay)
             } catch (_: Exception) {
                 Toast.makeText(appContext, message, duration).apply {
-                    setGravity(Gravity.CENTER, 0, 0)
+                    val bottomOffset = (appContext.resources.displayMetrics.heightPixels / 8).coerceAtLeast(1)
+                    setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, bottomOffset)
                 }.show()
             }
         }
