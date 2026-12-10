@@ -52,7 +52,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
-    private enum class Step { IDLE, OPEN_INBOX, FETCH_VERIFY_LIVE, FETCH_WAIT_TIMER, FETCH_ADVANCING, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
+    private enum class Step { IDLE, OPEN_INBOX, FETCH_VERIFY_LIVE, FETCH_WAIT_TIMER, FETCH_ADVANCING, FETCH_SETTLING_NEXT_LIVE, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
 
     private val identityReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -86,6 +86,9 @@ class TikTokNavigationService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 ACTION_FETCH_STREAM_ADDED -> onFetchStreamAdded(intent.getStringExtra(EXTRA_FETCH_STREAM_NAME).orEmpty())
+                ACTION_FETCH_STOP -> if (fetchRunning) {
+                    stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
+                }
                 ACTION_FETCH_STOP_THRESHOLD_ALARM -> if (fetchRunning) {
                     stopFetch("Timer threshold alarm activated. Fetch stopped; your HUD entries are preserved.")
                 }
@@ -99,6 +102,7 @@ class TikTokNavigationService : AccessibilityService() {
         val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
+            addAction(ACTION_FETCH_STOP)
             addAction(ACTION_FETCH_STOP_THRESHOLD_ALARM)
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -128,6 +132,7 @@ class TikTokNavigationService : AccessibilityService() {
         fetchedStreamNames.clear()
         targetName = ""
         fetchRunning = true
+        publishFetchState(true)
         step = Step.OPEN_INBOX
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
@@ -169,12 +174,12 @@ class TikTokNavigationService : AccessibilityService() {
         val timeout = Runnable {
             fetchTimerTimeout = null
             if (fetchRunning && step == Step.FETCH_WAIT_TIMER) {
-                toast("No giveaway timer found within 5 seconds. Skipping this LIVE…")
+                toast("No giveaway timer found within 7 seconds. Skipping this LIVE…")
                 advanceFetchToNextLive()
             }
         }
         fetchTimerTimeout = timeout
-        handler.postDelayed(timeout, 5_000L)
+        handler.postDelayed(timeout, 7_000L)
     }
 
     private fun cancelFetchTimerTimeout() {
@@ -184,9 +189,12 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun onFetchStreamAdded(name: String) {
         if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
-        cancelFetchTimerTimeout()
         val key = normalize(name)
+        // Ignore blank/duplicate OCR broadcasts WITHOUT cancelling this LIVE's
+        // timeout. Otherwise a stale frame from the previous channel can leave
+        // Fetch parked forever and prevent the next swipe.
         if (key.isBlank() || key in fetchedStreamNames) return
+        cancelFetchTimerTimeout()
         fetchedStreamNames.add(key)
         toast("Giveaway timer found. Added $name to the HUD. Fetching the next LIVE…")
         advanceFetchToNextLive()
@@ -212,25 +220,33 @@ class TikTokNavigationService : AccessibilityService() {
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 if (!fetchRunning || step != Step.FETCH_ADVANCING) return
-                // Mark the next LIVE as scan-eligible immediately after the swipe.
-                // A fast timer capture during the settling delay must not be discarded.
-                step = Step.FETCH_WAIT_TIMER
-                handler.postDelayed({
-                    if (fetchRunning && step == Step.FETCH_WAIT_TIMER) {
-                        if (!isTikTokForeground()) {
-                            stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
-                        } else {
-                            toast("Scanning this LIVE for a giveaway timer (5 seconds)…")
-                            startFetchTimerTimeout()
-                        }
-                    }
-                }, 1400L)
+                // Keep OCR broadcasts gated while TikTok transitions to the next
+                // LIVE. Only begin the 7-second scan after the new LIVE view is ready.
+                step = Step.FETCH_SETTLING_NEXT_LIVE
+                handler.postDelayed({ verifyNextFetchLive() }, 1400L)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 if (fetchRunning) stopFetch("TikTok cancelled the page swipe. Fetch stopped; your HUD entries are preserved.")
             }
         }, handler)
         if (!accepted) stopFetch("Android rejected the vertical page swipe. Fetch stopped.")
+    }
+
+    private fun verifyNextFetchLive(attempt: Int = 0) {
+        if (!fetchRunning || step != Step.FETCH_SETTLING_NEXT_LIVE) return
+        if (!isTikTokForeground()) {
+            stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
+            return
+        }
+        if (isInsideTikTokLive()) {
+            step = Step.FETCH_WAIT_TIMER
+            toast("Next LIVE is ready. Scanning for a giveaway timer (7 seconds)…")
+            startFetchTimerTimeout()
+        } else if (attempt < 12) {
+            handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 400L)
+        } else {
+            stopFetch("The swipe completed, but the next LIVE could not be verified. Fetch stopped; your HUD entries are preserved.")
+        }
     }
 
     private fun verifyFetchLiveOpened(attempt: Int = 0) {
@@ -241,7 +257,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
         if (isInsideTikTokLive()) {
             step = Step.FETCH_WAIT_TIMER
-            toast("LIVE opened. Scanning for a giveaway timer (5 seconds)…")
+            toast("LIVE opened. Scanning for a giveaway timer (7 seconds)…")
             startFetchTimerTimeout()
         } else if (attempt < 18) {
             handler.postDelayed({ verifyFetchLiveOpened(attempt + 1) }, 450L)
@@ -320,6 +336,7 @@ class TikTokNavigationService : AccessibilityService() {
     private fun stopFetch(message: String) {
         cancelFetchTimerTimeout()
         fetchRunning = false
+        publishFetchState(false)
         step = Step.IDLE
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
@@ -330,6 +347,13 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         fetchedStreamNames.clear()
         toast(message)
+    }
+
+    private fun publishFetchState(running: Boolean) {
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("fetch_running", running).apply()
+        sendBroadcast(Intent(ACTION_FETCH_STATE_CHANGED).setPackage(packageName)
+            .putExtra(EXTRA_FETCH_RUNNING, running))
     }
 
     private fun beginNavigation(name: String) {
@@ -1481,6 +1505,7 @@ class TikTokNavigationService : AccessibilityService() {
     private fun fail(message: String) {
         cancelFetchTimerTimeout()
         fetchRunning = false
+        publishFetchState(false)
         fetchedStreamNames.clear()
         step = Step.IDLE
         softScanPollingActive = false
@@ -1562,12 +1587,14 @@ class TikTokNavigationService : AccessibilityService() {
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
         fetchRunning = false
+        publishFetchState(false)
         step = Step.IDLE
     }
 
     override fun onDestroy() {
         isConnected = false
         fetchRunning = false
+        publishFetchState(false)
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(fetchControlReceiver) } catch (_: Exception) {}
@@ -1588,6 +1615,9 @@ class TikTokNavigationService : AccessibilityService() {
 
         const val ACTION_NAVIGATE = "com.cgparanoia.giveawaytracker.NAVIGATE_TIKTOK_STREAM"
         const val ACTION_FETCH_START = "com.cgparanoia.giveawaytracker.START_FETCH_AUTOMATION"
+        const val ACTION_FETCH_STOP = "com.cgparanoia.giveawaytracker.STOP_FETCH_AUTOMATION"
+        const val ACTION_FETCH_STATE_CHANGED = "com.cgparanoia.giveawaytracker.FETCH_STATE_CHANGED"
+        const val EXTRA_FETCH_RUNNING = "fetch_running"
         const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
         const val ACTION_FETCH_STOP_THRESHOLD_ALARM = "com.cgparanoia.giveawaytracker.FETCH_STOP_THRESHOLD_ALARM"
         const val EXTRA_FETCH_STREAM_NAME = "fetch_stream_name"
