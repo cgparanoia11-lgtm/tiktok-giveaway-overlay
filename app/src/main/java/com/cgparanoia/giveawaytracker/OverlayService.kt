@@ -202,6 +202,7 @@ class OverlayService : Service() {
    if(seconds>0 && detectedName.isNotBlank()) {
     val label=detectedName
     val existing=active.firstOrNull { namesReferToSameChannel(it.name,label) }
+    var thumbnailReady=false
     if(existing!=null) {
      // Re-anchor the monotonic deadline to fresh, channel-confirmed screen reads.
      // A narrow tolerance filters OCR jumps while correcting drift accumulated
@@ -214,18 +215,24 @@ class OverlayService : Service() {
       existing.millis=(observedDeadline-SystemClock.elapsedRealtime()).coerceAtLeast(0L)
      }
      if(thumbnail!=null)existing.thumbnail=thumbnail
+     thumbnailReady=existing.thumbnail!=null
     } else {
      val newEntry=Entry(label,seconds*1000L,thumbnail=thumbnail ?: loadThumbnail(nameKey),
       deadlineElapsedRealtime=capturedAt+seconds*1000L)
      active.add(newEntry)
+     thumbnailReady=newEntry.thumbnail!=null
      requestStreamIdentity(label)
      maybeFireAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
      maybeFireCriticalAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
     }
     refresh()
-    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STREAM_ADDED).setPackage(packageName)
-     .putExtra(TikTokNavigationService.EXTRA_FETCH_STREAM_NAME,label)
-     .putExtra(ScreenCaptureService.EXTRA_SECONDS,seconds))
+    // Fetch advances only after the HUD row contains all three pieces:
+    // stream name, giveaway timer, and a captured or cached thumbnail.
+    if(thumbnailReady) {
+     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STREAM_ADDED).setPackage(packageName)
+      .putExtra(TikTokNavigationService.EXTRA_FETCH_STREAM_NAME,label)
+      .putExtra(ScreenCaptureService.EXTRA_SECONDS,seconds))
+    }
    }
   }
  }
