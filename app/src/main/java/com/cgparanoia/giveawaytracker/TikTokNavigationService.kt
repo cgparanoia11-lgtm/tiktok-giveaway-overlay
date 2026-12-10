@@ -441,7 +441,7 @@ class TikTokNavigationService : AccessibilityService() {
         val metrics = android.util.DisplayMetrics()
         @Suppress("DEPRECATION")
         (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(metrics)
-        val startX = metrics.widthPixels / 2
+        val startX = metrics.widthPixels / 4
         val startY = metrics.heightPixels / 2
         val endY = (startY + (metrics.heightPixels * 0.38f).toInt())
             .coerceAtMost(metrics.heightPixels - 1)
