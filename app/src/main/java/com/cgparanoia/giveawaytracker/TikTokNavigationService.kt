@@ -27,6 +27,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorTimerTapInProgress = false
     private var monitorDeadlineElapsedRealtime = 0L
     private var monitorLastTimerTapAt = 0L
+    private var monitorTimerTapAttempted = false
     private val monitorVerifyRunnable = object : Runnable {
         override fun run() {
             if (!monitorAutoOpenPending) return
@@ -36,7 +37,8 @@ class TikTokNavigationService : AccessibilityService() {
                 return
             }
             val root = rootInActiveWindow
-            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+            if (monitorTimerTapAttempted && root != null &&
+                root.packageName?.toString() == TIKTOK_PACKAGE &&
                 isMonitorCommentWindowVisible(root)) {
                 finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
                 return
@@ -115,6 +117,7 @@ class TikTokNavigationService : AccessibilityService() {
                 EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L
             )
             monitorLastTimerTapAt = 0L
+            monitorTimerTapAttempted = false
             handler.removeCallbacks(monitorVerifyRunnable)
             toast("Goblin navigation received: $name")
             beginNavigation(name)
@@ -1929,6 +1932,9 @@ class TikTokNavigationService : AccessibilityService() {
         step = Step.MONITOR_WAIT_TIMER
         monitorTimerTapInProgress = false
         toast("$targetName's LIVE is open. Waiting for the giveaway timer on the stream…")
+        // Start the deadline watch immediately, even before the first timer OCR hit.
+        handler.removeCallbacks(monitorVerifyRunnable)
+        handler.post(monitorVerifyRunnable)
     }
 
     private fun handleMonitorTimerDetected(intent: Intent) {
@@ -1941,7 +1947,8 @@ class TikTokNavigationService : AccessibilityService() {
         }
         if (now - monitorLastTimerTapAt < 900L) return
         val currentRoot = rootInActiveWindow
-        if (currentRoot != null && currentRoot.packageName?.toString() == TIKTOK_PACKAGE &&
+        if (monitorTimerTapAttempted && currentRoot != null &&
+            currentRoot.packageName?.toString() == TIKTOK_PACKAGE &&
             isMonitorCommentWindowVisible(currentRoot)) {
             finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
             return
@@ -1967,6 +1974,7 @@ class TikTokNavigationService : AccessibilityService() {
         val accepted = dispatchGesture(tap, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
+                monitorTimerTapAttempted = true
                 // A completed tap is not success. Keep Monitor active and verify
                 // the exact bottom comment panel; otherwise fresh timer OCR can retry.
                 handler.removeCallbacks(monitorVerifyRunnable)
@@ -2005,6 +2013,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
         step = Step.IDLE
         toast(message)
     }
@@ -2071,6 +2080,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
         handler.removeCallbacks(monitorVerifyRunnable)
         softScanPollingActive = false
         handler.removeCallbacks(softScanPollRunnable)
@@ -2107,6 +2117,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorTimerTapInProgress = false
             monitorDeadlineElapsedRealtime = 0L
             monitorLastTimerTapAt = 0L
+            monitorTimerTapAttempted = false
             handler.removeCallbacks(monitorVerifyRunnable)
             toast("Goblin sequence cancelled by Back")
             return true
@@ -2158,7 +2169,8 @@ class TikTokNavigationService : AccessibilityService() {
                 return
             }
         }
-        if (monitorAutoOpenPending && event?.packageName?.toString() == TIKTOK_PACKAGE) {
+        if (monitorAutoOpenPending && monitorTimerTapAttempted &&
+            event?.packageName?.toString() == TIKTOK_PACKAGE) {
             val monitorRoot = rootInActiveWindow
             if (monitorRoot != null && monitorRoot.packageName?.toString() == TIKTOK_PACKAGE &&
                 isMonitorCommentWindowVisible(monitorRoot)) {
