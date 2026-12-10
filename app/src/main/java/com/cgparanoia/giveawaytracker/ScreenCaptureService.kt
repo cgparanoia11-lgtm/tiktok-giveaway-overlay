@@ -56,19 +56,8 @@ class ScreenCaptureService : Service() {
     private var pendingTimerCandidateKey = ""
     private var pendingTimerSeconds = -1
     private var pendingTimerAt = 0L
-    // Timestamp the request so only a screen frame captured after the tap can answer it.
-    @Volatile private var manualAddRequestedAt = 0L
-    private val manualAddReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            manualAddRequestedAt = SystemClock.elapsedRealtime()
-        }
-    }
-
     override fun onCreate() {
         super.onCreate()
-        val filter = IntentFilter(ACTION_MANUAL_ADD_REQUEST)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(manualAddReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        else registerReceiver(manualAddReceiver, filter)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -224,18 +213,6 @@ class ScreenCaptureService : Service() {
                                 !nameConfirmedForThisFrame -> null
                                 isNewEntry -> detectedSeconds ?: recentCandidateTimer
                                 else -> detectedSeconds ?: estimateOccludedTimer(now)
-                            }
-                            // Manual add is answered from a newly captured frame and the same
-                            // stabilized-name / channel-confirmation checks used by auto detection.
-                            val requestedAt=manualAddRequestedAt
-                            if(requestedAt!=0L && requestedAt<=capturedAt) {
-                                manualAddRequestedAt=0L
-                                val manualSeconds=if(nameConfirmedForThisFrame && !candidateIsDifferentChannel) seconds ?: -1 else -1
-                                val response=Intent(ACTION_MANUAL_ADD_RESULT).setPackage(packageName)
-                                    .putExtra(EXTRA_STREAMER,if(manualSeconds>0) name else "")
-                                    .putExtra(EXTRA_SECONDS,manualSeconds)
-                                    .putExtra(EXTRA_CAPTURED_AT,capturedAt)
-                                sendBroadcast(response)
                             }
                             if (prefs.getBoolean("fetch_running", false) &&
                                 nameConfirmedForThisFrame && !candidateIsDifferentChannel && candidate.isNotBlank()) {
@@ -586,13 +563,11 @@ class ScreenCaptureService : Service() {
         val manager=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(NotificationChannel(CHANNEL_ID,"Giveaway auto-detection",NotificationManager.IMPORTANCE_LOW))
     }}
-    override fun onDestroy(){try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
+    override fun onDestroy(){virtualDisplay?.release();imageReader?.close();projection?.stop();worker?.quitSafely();try{recognizer.close()}catch(_:Exception){};super.onDestroy()}
     override fun onBind(intent:Intent?):IBinder?=null
     companion object{
         const val ACTION_TIMER_DETECTED="com.cgparanoia.giveawaytracker.TIMER_DETECTED"
         const val ACTION_FETCH_DUPLICATE_CANDIDATE="com.cgparanoia.giveawaytracker.FETCH_DUPLICATE_CANDIDATE"
-        const val ACTION_MANUAL_ADD_REQUEST="com.cgparanoia.giveawaytracker.MANUAL_ADD_REQUEST"
-        const val ACTION_MANUAL_ADD_RESULT="com.cgparanoia.giveawaytracker.MANUAL_ADD_RESULT"
         const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
         const val EXTRA_RESULT_CODE="capture_result_code"
         const val EXTRA_DATA="capture_data"
