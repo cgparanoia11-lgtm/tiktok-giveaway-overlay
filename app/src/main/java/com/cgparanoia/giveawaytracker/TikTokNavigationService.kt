@@ -806,8 +806,51 @@ class TikTokNavigationService : AccessibilityService() {
         pendingHudExpiryClosures.remove(key)?.let { handler.removeCallbacks(it) }
         val closeRunnable = Runnable {
             pendingHudExpiryClosures.remove(key)
-            // This is deliberately narrower than a normal Back action: only close
-            // the Send comment giveaway panel while still on the same LIVE room.
+
+            // The Monitor handoff is intentionally limited to the exact stream
+            // selected by the main-alert handoff and only after Send comment's
+            // single attempt has finished. The HUD expiry event starts the
+            // existing two-second delay above; no other stream can trigger this.
+            val isCompletedMonitorTarget =
+                monitorAutoOpenPending &&
+                monitorSendCommentAttempted &&
+                !monitorSendCommentInProgress &&
+                normalize(channel) == normalize(targetName)
+
+            if (isCompletedMonitorTarget) {
+                if (fetchRunning || step != Step.MONITOR_WAIT_TIMER || !isTikTokForeground()) {
+                    return@Runnable
+                }
+                if (!isCurrentTikTokLive(channel)) return@Runnable
+                val root = rootInActiveWindow ?: return@Runnable
+                if (root.packageName?.toString() != TIKTOK_PACKAGE ||
+                    !isMonitorCommentWindowVisible(root)) return@Runnable
+
+                // First Back closes only the giveaway/comment panel. Fetch is
+                // restarted afterward through its existing entry point, which
+                // retains its normal LIVE-to-Inbox navigation behavior.
+                if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                    toast("Monitor couldn't close the giveaway window. Fetch was not restarted.")
+                    return@Runnable
+                }
+
+                monitorAutoOpenPending = false
+                monitorTimerTapInProgress = false
+                monitorDeadlineElapsedRealtime = 0L
+                monitorLastTimerTapAt = 0L
+                monitorTimerTapAttempted = false
+                monitorGiveawayTapLocked = false
+                handler.removeCallbacks(monitorVerifyRunnable)
+                handler.removeCallbacks(monitorTargetWatchRunnable)
+                step = Step.IDLE
+                toast("Giveaway window closed. Restarting Fetch…")
+                handler.postDelayed({
+                    if (!fetchRunning && step == Step.IDLE) beginFetch()
+                }, 250L)
+                return@Runnable
+            }
+
+            // Preserve the original expiry behavior for non-Monitor streams.
             if (fetchRunning || step != Step.IDLE || !isTikTokForeground()) return@Runnable
             if (!isCurrentTikTokLive(channel)) return@Runnable
             val root = rootInActiveWindow ?: return@Runnable
