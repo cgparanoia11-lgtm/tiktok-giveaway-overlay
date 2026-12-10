@@ -25,6 +25,9 @@ class TikTokNavigationService : AccessibilityService() {
     private var fetchRunning = false
     private val fetchedStreamNames = mutableSetOf<String>()
     private var fetchTimerTimeout: Runnable? = null
+    private var fetchTransferCheckRunnable: Runnable? = null
+    private var pendingFetchTransferKey = ""
+    private var fetchTransferReceiptConfirmed = false
     private var lastNavigationRequestAt = 0L
     // Keep the original thumbnail request alive while TikTok cold-starts.
     private var coldLaunchPending = false
@@ -86,6 +89,7 @@ class TikTokNavigationService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 ACTION_FETCH_STREAM_ADDED -> onFetchStreamAdded(intent.getStringExtra(EXTRA_FETCH_STREAM_NAME).orEmpty())
+                ScreenCaptureService.ACTION_TIMER_DETECTED -> onFetchTransferDetected(intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty())
                 ACTION_FETCH_STOP -> if (fetchRunning) {
                     stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
@@ -99,6 +103,7 @@ class TikTokNavigationService : AccessibilityService() {
         val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
+            addAction(ScreenCaptureService.ACTION_TIMER_DETECTED)
             addAction(ACTION_FETCH_STOP)
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -142,9 +147,9 @@ class TikTokNavigationService : AccessibilityService() {
                 stopFetch("Android couldn't leave the current LIVE to open Inbox.")
                 return
             }
-            handler.postDelayed({ openInbox() }, 800L)
+            handler.postDelayed({ if (fetchRunning && step == Step.OPEN_INBOX) openInbox(allowLoadWait = true) }, 800L)
         } else {
-            openInbox()
+            openInbox(allowLoadWait = true)
         }
     }
 
@@ -199,17 +204,66 @@ class TikTokNavigationService : AccessibilityService() {
         fetchTimerTimeout = null
     }
 
+    // The raw timer event starts a bounded receipt window. OverlayService sends
+    // ACTION_FETCH_STREAM_ADDED only after it has accepted the stream into the HUD.
+    private fun onFetchTransferDetected(name: String) {
+        beginFetchTransferVerification(name, receiptConfirmed = false)
+    }
+
     private fun onFetchStreamAdded(name: String) {
         if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
         val key = normalize(name)
-        // Ignore blank/duplicate OCR broadcasts WITHOUT cancelling this LIVE's
-        // timeout. Otherwise a stale frame from the previous channel can leave
-        // Fetch parked forever and prevent the next swipe.
-        if (key.isBlank() || key in fetchedStreamNames) return
+        if (key.isBlank()) return
+        val isNew = fetchedStreamNames.add(key)
+        beginFetchTransferVerification(name, receiptConfirmed = true)
+        if (isNew) toast("Giveaway timer found. Added $name to the HUD. Checking overlay receipt…")
+    }
+
+    private fun beginFetchTransferVerification(name: String, receiptConfirmed: Boolean) {
+        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        val key = normalize(name)
+        if (key.isBlank()) return
+        if (pendingFetchTransferKey == key) {
+            if (receiptConfirmed) fetchTransferReceiptConfirmed = true
+            return
+        }
         cancelFetchTimerTimeout()
-        fetchedStreamNames.add(key)
-        toast("Giveaway timer found. Added $name to the HUD. Fetching the next LIVE…")
-        advanceFetchToNextLive()
+        cancelFetchTransferCheck()
+        pendingFetchTransferKey = key
+        fetchTransferReceiptConfirmed = receiptConfirmed
+
+        // Check the overlay's receipt after one second. If no acknowledgement
+        // arrived, allow one final second, then continue regardless.
+        val firstCheck = Runnable {
+            fetchTransferCheckRunnable = null
+            if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || pendingFetchTransferKey != key) return@Runnable
+            if (fetchTransferReceiptConfirmed) {
+                toast("Overlay receipt confirmed. Fetching the next LIVE…")
+                advanceFetchToNextLive()
+            } else {
+                val finalCheck = Runnable {
+                    fetchTransferCheckRunnable = null
+                    if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || pendingFetchTransferKey != key) return@Runnable
+                    if (!fetchTransferReceiptConfirmed) {
+                        toast("Overlay receipt wasn't confirmed within 2 seconds. Continuing Fetch anyway…")
+                    } else {
+                        toast("Overlay receipt confirmed. Fetching the next LIVE…")
+                    }
+                    advanceFetchToNextLive()
+                }
+                fetchTransferCheckRunnable = finalCheck
+                handler.postDelayed(finalCheck, 1_000L)
+            }
+        }
+        fetchTransferCheckRunnable = firstCheck
+        handler.postDelayed(firstCheck, 1_000L)
+    }
+
+    private fun cancelFetchTransferCheck() {
+        fetchTransferCheckRunnable?.let { handler.removeCallbacks(it) }
+        fetchTransferCheckRunnable = null
+        pendingFetchTransferKey = ""
+        fetchTransferReceiptConfirmed = false
     }
 
     private fun advanceFetchToNextLive() {
@@ -217,6 +271,7 @@ class TikTokNavigationService : AccessibilityService() {
                 Step.FETCH_WAIT_TIMER, Step.FETCH_VERIFY_LIVE, Step.FETCH_SETTLING_NEXT_LIVE
             )) return
         cancelFetchTimerTimeout()
+        cancelFetchTransferCheck()
         if (!isTikTokForeground()) {
             stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
             return
@@ -394,6 +449,7 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun stopFetch(message: String) {
         cancelFetchTimerTimeout()
+        cancelFetchTransferCheck()
         fetchRunning = false
         publishFetchState(false)
         step = Step.IDLE
