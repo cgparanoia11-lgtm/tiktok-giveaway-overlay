@@ -143,21 +143,20 @@ class ScreenCaptureService : Service() {
                             val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
                             val detectedSeconds=findGiveawayTime(fullResult,width,height)
 
-                            // Monitor-only raw giveaway signal. This is a separate broadcast;
-                            // the normal ACTION_TIMER_DETECTED event below remains untouched
-                            // and continues carrying the confirmed name, timer and thumbnail
-                            // into the HUD exactly as it did in Build 403.
-                            if (detectedSeconds != null) {
-                                val monitorTimerBounds = findGiveawayTimeBounds(fullResult, width, height)
-                                if (monitorTimerBounds != null) {
-                                    sendBroadcast(Intent(ACTION_MONITOR_GIVEAWAY_DETECTED).setPackage(packageName)
-                                        .putExtra(EXTRA_SECONDS, detectedSeconds)
-                                        .putExtra(EXTRA_TIMER_LEFT, monitorTimerBounds.left)
-                                        .putExtra(EXTRA_TIMER_TOP, monitorTimerBounds.top)
-                                        .putExtra(EXTRA_TIMER_RIGHT, monitorTimerBounds.right)
-                                        .putExtra(EXTRA_TIMER_BOTTOM, monitorTimerBounds.bottom)
-                                        .putExtra(EXTRA_CAPTURED_AT, capturedAt))
-                                }
+                            // Monitor gets one OCR match containing both the recognized
+                            // countdown and its exact rectangle. Its optional target region
+                            // is independent of the HUD's existing timer/name/thumbnail path.
+                            val monitorMatch=findMonitorGiveawayMatch(fullResult,width,height)
+                            if (monitorMatch != null) {
+                                sendBroadcast(Intent(ACTION_MONITOR_GIVEAWAY_DETECTED).setPackage(packageName)
+                                    .putExtra(EXTRA_SECONDS, monitorMatch.first)
+                                    .putExtra(EXTRA_TIMER_LEFT, monitorMatch.second.left)
+                                    .putExtra(EXTRA_TIMER_TOP, monitorMatch.second.top)
+                                    .putExtra(EXTRA_TIMER_RIGHT, monitorMatch.second.right)
+                                    .putExtra(EXTRA_TIMER_BOTTOM, monitorMatch.second.bottom)
+                                    .putExtra(EXTRA_CAPTURED_AT, capturedAt)
+                                    .putExtra(EXTRA_CAPTURE_WIDTH, width)
+                                    .putExtra(EXTRA_CAPTURE_HEIGHT, height))
                             }
 
                             // OCR coordinates stay in full-screen bitmap space. The
@@ -448,6 +447,41 @@ class ScreenCaptureService : Service() {
         return false
     }
 
+    private fun monitorGiveawayTargetRect(width:Int,height:Int):Rect? {
+        val prefs=getSharedPreferences("overlay_settings",Context.MODE_PRIVATE)
+        if(!prefs.getBoolean("monitor_giveaway_target_saved",false))return null
+        val left=prefs.getInt("monitor_giveaway_target_left",0)/10000f
+        val top=prefs.getInt("monitor_giveaway_target_top",0)/10000f
+        val right=prefs.getInt("monitor_giveaway_target_right",0)/10000f
+        val bottom=prefs.getInt("monitor_giveaway_target_bottom",0)/10000f
+        val rect=Rect((left*width).toInt().coerceIn(0,width),
+            (top*height).toInt().coerceIn(0,height),
+            (right*width).toInt().coerceIn(0,width),
+            (bottom*height).toInt().coerceIn(0,height))
+        return rect.takeIf { it.width()>0 && it.height()>0 }
+    }
+
+    private fun findMonitorGiveawayMatch(
+        result:com.google.mlkit.vision.text.Text,width:Int,height:Int
+    ):Pair<Int,Rect>? {
+        val target=monitorGiveawayTargetRect(width,height)
+        val pattern=Regex("""(?<!\d)([0-5]?\d)\s*[:：]\s*([0-5]\d)(?!\d)""")
+        val candidates=result.textBlocks.flatMap { block -> block.lines.mapNotNull { line ->
+            val bounds=line.boundingBox ?: return@mapNotNull null
+            if(target!=null) {
+                if(!target.contains(bounds))return@mapNotNull null
+            } else if(bounds.left>width*0.80f || bounds.top>height*0.60f) {
+                return@mapNotNull null
+            }
+            val match=pattern.find(line.text) ?: return@mapNotNull null
+            val minutes=match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+            val seconds=match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+            val total=minutes*60+seconds
+            if(total in 1..3600) Triple(bounds.top,bounds.left,Pair(total,Rect(bounds))) else null
+        } }
+        return candidates.minWithOrNull(compareBy<Triple<Int,Int,Pair<Int,Rect>>> { it.first }.thenBy { it.second })?.third
+    }
+
     private fun findGiveawayTime(result:com.google.mlkit.vision.text.Text,width:Int,height:Int):Int?{
         // TikTok can place the giveaway countdown directly below the floating
         // gift/Galaxy bar. Keep the scan focused on the upper-left half, but
@@ -624,6 +658,8 @@ class ScreenCaptureService : Service() {
         const val EXTRA_TIMER_TOP="giveaway_timer_top"
         const val EXTRA_TIMER_RIGHT="giveaway_timer_right"
         const val EXTRA_TIMER_BOTTOM="giveaway_timer_bottom"
+        const val EXTRA_CAPTURE_WIDTH="giveaway_capture_width"
+        const val EXTRA_CAPTURE_HEIGHT="giveaway_capture_height"
         const val EXTRA_STREAMER="streamer_name"
         const val EXTRA_THUMBNAIL="streamer_thumbnail"
         private const val CHANNEL_ID="giveaway_capture"
