@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.graphics.Path
 import android.accessibilityservice.GestureDescription
 import android.net.Uri
@@ -29,6 +32,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var pendingFetchTransferKey = ""
     private var fetchTransferReceiptConfirmed = false
     private var fetchHudDuplicateWatchActive = false
+    private var fetchHudDuplicateCandidateKey = ""
+    private var fetchHudDuplicateCandidateCount = 0
     private var pendingFetchPinkBagDetected = false
     private var lastNavigationRequestAt = 0L
     // Keep the original thumbnail request alive while TikTok cold-starts.
@@ -90,6 +95,10 @@ class TikTokNavigationService : AccessibilityService() {
     private val fetchControlReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
+                ScreenCaptureService.ACTION_FETCH_DUPLICATE_CANDIDATE -> onFetchDuplicateCandidate(
+                    intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
+                    intent.getByteArrayExtra(ScreenCaptureService.EXTRA_THUMBNAIL)
+                )
                 ACTION_FETCH_STREAM_ADDED -> onFetchStreamAdded(
                     intent.getStringExtra(EXTRA_FETCH_STREAM_NAME).orEmpty(),
                     intent.getBooleanExtra(EXTRA_FETCH_STREAM_ALREADY_PRESENT, false)
@@ -111,11 +120,14 @@ class TikTokNavigationService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         isConnected = true
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("tiktok_live_active", isTikTokForeground() && isInsideTikTokLive()).apply()
         val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
             addAction(ACTION_FETCH_RECOMMENDED_LIVE_BANNER)
             addAction(ScreenCaptureService.ACTION_TIMER_DETECTED)
+            addAction(ScreenCaptureService.ACTION_FETCH_DUPLICATE_CANDIDATE)
             addAction(ACTION_FETCH_STOP)
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -482,8 +494,62 @@ class TikTokNavigationService : AccessibilityService() {
     // guarded transition, so a timer/receipt callback cannot cause a second swipe.
     private fun startFetchHudDuplicateWatch() {
         cancelFetchHudDuplicateWatch()
+        fetchHudDuplicateCandidateKey = ""
+        fetchHudDuplicateCandidateCount = 0
         fetchHudDuplicateWatchActive = true
         handler.post(fetchHudDuplicateWatchRunnable)
+    }
+
+    private fun confirmFetchDuplicate(key: String, displayName: String) {
+        if (key == fetchHudDuplicateCandidateKey) fetchHudDuplicateCandidateCount++
+        else {
+            fetchHudDuplicateCandidateKey = key
+            fetchHudDuplicateCandidateCount = 1
+        }
+        if (fetchHudDuplicateCandidateCount >= 2 && fetchRunning && step == Step.FETCH_WAIT_TIMER) {
+            toast("${displayName} matches a stream already in the HUD. Skipping this channel…")
+            advanceFetchToNextLive()
+        }
+    }
+
+    private fun thumbnailHash(bytes: ByteArray): Long? {
+        val source = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val tiny = Bitmap.createScaledBitmap(source, 8, 8, true)
+        if (tiny !== source) source.recycle()
+        val luminance = IntArray(64)
+        var total = 0L
+        for (y in 0 until 8) for (x in 0 until 8) {
+            val pixel = tiny.getPixel(x, y)
+            val value = (((pixel shr 16) and 0xff) * 299 +
+                ((pixel shr 8) and 0xff) * 587 + (pixel and 0xff) * 114) / 1000
+            luminance[y * 8 + x] = value
+            total += value
+        }
+        tiny.recycle()
+        val average = total / 64
+        var hash = 0L
+        for (i in luminance.indices) if (luminance[i] >= average) hash = hash or (1L shl i)
+        return hash
+    }
+
+    private fun onFetchDuplicateCandidate(name: String, thumbnailBytes: ByteArray?) {
+        if (!fetchRunning || step != Step.FETCH_WAIT_TIMER || name.isBlank() || thumbnailBytes == null) return
+        val currentName = normalize(name)
+        if (currentName.length < 4) return
+        val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+        val hudNames = prefs.getStringSet("active_hud_names", emptySet()) ?: emptySet()
+        val currentHash = thumbnailHash(thumbnailBytes) ?: return
+        for (hudName in hudNames) {
+            val hudKey = normalize(hudName)
+            if (minOf(currentName.length, hudKey.length) < 4 || currentName.take(4) != hudKey.take(4)) continue
+            val encoded = prefs.getString("thumbnail_v4_$hudKey", null) ?: continue
+            val storedBytes = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { continue }
+            val storedHash = thumbnailHash(storedBytes) ?: continue
+            if (java.lang.Long.bitCount(currentHash xor storedHash) <= 12) {
+                confirmFetchDuplicate("thumb:${currentName.take(5)}:${hudKey}", name)
+                return
+            }
+        }
     }
 
     private fun cancelFetchHudDuplicateWatch() {
@@ -500,9 +566,11 @@ class TikTokNavigationService : AccessibilityService() {
             }
             val duplicateName = findVisibleHudDuplicate()
             if (duplicateName != null) {
-                toast("$duplicateName is already in the HUD. Skipping this channel and moving on…")
-                advanceFetchToNextLive()
-                return
+                confirmFetchDuplicate("name:${normalize(duplicateName)}", duplicateName)
+                if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+            } else if (fetchHudDuplicateCandidateKey.startsWith("name:")) {
+                fetchHudDuplicateCandidateKey = ""
+                fetchHudDuplicateCandidateCount = 0
             }
             handler.postDelayed(this, 250L)
         }
@@ -629,6 +697,7 @@ class TikTokNavigationService : AccessibilityService() {
         cancelFetchHudDuplicateWatch()
         fetchRunning = false
         publishFetchState(false)
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit().putBoolean("tiktok_live_active", false).apply()
         step = Step.IDLE
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
@@ -1879,6 +1948,10 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
+        val eventPackage = event?.packageName?.toString()
+        val liveActive = eventPackage == TIKTOK_PACKAGE && isTikTokForeground() && isInsideTikTokLive()
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("tiktok_live_active", liveActive).apply()
         // Check both event text and the live TikTok tree. Do not depend on a
         // particular accessibility event type being emitted for the banner.
         if (fetchRunning) {
