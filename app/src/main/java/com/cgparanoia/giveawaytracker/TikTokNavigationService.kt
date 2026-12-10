@@ -91,9 +91,6 @@ class TikTokNavigationService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 ACTION_FETCH_STREAM_ADDED -> onFetchStreamAdded(intent.getStringExtra(EXTRA_FETCH_STREAM_NAME).orEmpty())
-                ACTION_FETCH_STOP_THRESHOLD_ALARM -> if (fetchRunning) {
-                    stopFetch("Timer threshold alarm activated. Fetch stopped; your HUD entries are preserved.")
-                }
             }
         }
     }
@@ -107,7 +104,6 @@ class TikTokNavigationService : AccessibilityService() {
         }
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
-            addAction(ACTION_FETCH_STOP_THRESHOLD_ALARM)
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             registerReceiver(requestReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -178,12 +174,12 @@ class TikTokNavigationService : AccessibilityService() {
         val timeout = Runnable {
             fetchTimerTimeout = null
             if (fetchRunning && step == Step.FETCH_WAIT_TIMER) {
-                toast("No giveaway timer found within 5 seconds. Skipping this LIVE…")
+                toast("No giveaway timer found within 7 seconds. Skipping this LIVE…")
                 advanceFetchToNextLive()
             }
         }
         fetchTimerTimeout = timeout
-        handler.postDelayed(timeout, 5_000L)
+        handler.postDelayed(timeout, 7_000L)
     }
 
     private fun cancelFetchTimerTimeout() {
@@ -229,7 +225,7 @@ class TikTokNavigationService : AccessibilityService() {
                         if (!isTikTokForeground()) {
                             stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
                         } else {
-                            toast("Scanning this LIVE for a giveaway timer (5 seconds)…")
+                            toast("Scanning this LIVE for a giveaway timer (7 seconds)…")
                             startFetchTimerTimeout()
                         }
                     }
@@ -250,7 +246,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
         if (isInsideTikTokLive()) {
             step = Step.FETCH_WAIT_TIMER
-            toast("LIVE opened. Scanning for a giveaway timer (5 seconds)…")
+            toast("LIVE opened. Scanning for a giveaway timer (7 seconds)…")
             startFetchTimerTimeout()
         } else if (attempt < 18) {
             handler.postDelayed({ verifyFetchLiveOpened(attempt + 1) }, 450L)
@@ -1609,7 +1605,6 @@ class TikTokNavigationService : AccessibilityService() {
         const val ACTION_FETCH_STATE = "com.cgparanoia.giveawaytracker.FETCH_AUTOMATION_STATE"
         const val EXTRA_FETCH_RUNNING = "fetch_automation_running"
         const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
-        const val ACTION_FETCH_STOP_THRESHOLD_ALARM = "com.cgparanoia.giveawaytracker.FETCH_STOP_THRESHOLD_ALARM"
         const val EXTRA_FETCH_STREAM_NAME = "fetch_stream_name"
         const val ACTION_CAPTURE_IDENTITY = "com.cgparanoia.giveawaytracker.CAPTURE_STREAM_IDENTITY"
         const val EXTRA_NAME = "stream_name"
