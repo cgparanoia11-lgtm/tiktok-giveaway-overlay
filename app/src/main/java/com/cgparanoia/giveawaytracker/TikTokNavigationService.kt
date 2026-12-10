@@ -1907,11 +1907,17 @@ class TikTokNavigationService : AccessibilityService() {
         }
         val labels = findNodes(root) { it.isVisibleToUser }.map { nodeText(it).lowercase() }
         val allText = labels.joinToString(" ")
-        // Monitor only needs to establish that TikTok is showing a LIVE room.
-        // OCR streamer-name matching is deliberately not a gate for giveaway tapping.
-        val liveRoomSignals = listOf("comment", "gift", "share", "send", "viewer")
+        // TikTok exposes different accessibility labels across LIVE layouts.
+        // Require one LIVE-specific signal, or two of the broader room controls;
+        // a fixed two-label threshold incorrectly rejects visibly open LIVE rooms.
+        // Streamer-name matching remains deliberately outside this gate.
+        val strongLiveRoomSignals = listOf(
+            "comment", "gift", "viewer", "live chat", "say something", "send a message"
+        )
+        val hasStrongLiveRoomSignal = strongLiveRoomSignals.any { signal -> allText.contains(signal) }
+        val broadLiveRoomSignals = listOf("share", "send")
             .count { signal -> allText.contains(signal) }
-        if (liveRoomSignals >= 2) {
+        if (hasStrongLiveRoomSignal || broadLiveRoomSignals >= 2) {
             onMonitorNavigationLiveConfirmed("TikTok LIVE is open. Waiting for the on-screen giveaway timer…")
         } else if (monitorAutoOpenPending && attempt < 30 && isTikTokForeground()) {
             // TikTok can finish its transition after the initial verification delay.
