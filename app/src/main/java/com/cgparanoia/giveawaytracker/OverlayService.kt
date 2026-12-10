@@ -1258,7 +1258,7 @@ class OverlayService : Service() {
    super.onDraw(canvas)
    val rect=android.graphics.RectF(l*width,t*height,r*width,b*height)
    canvas.drawRect(rect,fill)
-   canvas.drawRect(rect.left,rect.top,rect.right,rect.top+rect.height()*0.75f,tapFill)
+   canvas.drawRect(rect.left,rect.top+rect.height()*0.75f,rect.right,rect.bottom,tapFill)
    canvas.drawRect(rect,stroke)
    canvas.drawCircle(rect.right,rect.bottom,dp(14).toFloat(),handle)
    val label=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE;textSize=dp(12).toFloat();setShadowLayer(3f,1f,1f,Color.BLACK) }
