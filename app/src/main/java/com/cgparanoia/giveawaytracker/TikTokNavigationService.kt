@@ -2299,33 +2299,47 @@ class TikTokNavigationService : AccessibilityService() {
         }, if (accessibilityAccepted) 550L else 180L)
     }
 
+    private fun monitorAccessibilitySubtreeLabel(node: AccessibilityNodeInfo): String {
+        val labels = mutableListOf<String>()
+        val ownLabels = listOfNotNull(
+            node.text?.toString(),
+            node.contentDescription?.toString(),
+            node.hintText?.toString()
+        ).filter { it.isNotBlank() }
+        labels.addAll(ownLabels)
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            labels.add(monitorAccessibilitySubtreeLabel(child))
+        }
+        return labels.joinToString(" ")
+    }
+
+    private fun isMonitorSendCommentLabel(node: AccessibilityNodeInfo): Boolean {
+        val label = normalize(monitorAccessibilitySubtreeLabel(node))
+        return label.contains("send") && label.contains("comment")
+    }
+
     private fun findMonitorSendCommentButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val screen = Rect()
         root.getBoundsInScreen(screen)
         if (screen.width() <= 0 || screen.height() <= 0) return null
         return findNodes(root) { node ->
-            if (!node.isVisibleToUser) return@findNodes false
-            val labels = listOfNotNull(
-                node.text?.toString(),
-                node.contentDescription?.toString(),
-                node.hintText?.toString()
-            )
-            if (labels.none { normalize(it).contains("sendcomment") }) return@findNodes false
+            if (!node.isVisibleToUser || !isMonitorSendCommentLabel(node)) return@findNodes false
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
-            bounds.width() > 0 && bounds.height() > 0 &&
-                bounds.centerY() >= screen.top + (screen.height() * 0.45f).toInt()
+            isSafeMonitorSendCommentBounds(bounds, screen)
         }.firstOrNull()
     }
 
     private fun isSafeMonitorSendCommentBounds(bounds: Rect, screen: Rect): Boolean {
         if (bounds.width() <= 0 || bounds.height() <= 0) return false
-        if (bounds.centerY() < screen.top + (screen.height() * 0.45f).toInt()) return false
         val area = bounds.width().toLong() * bounds.height().toLong()
         val screenArea = screen.width().toLong() * screen.height().toLong()
+        val bottomQuarterTop = screen.top + (screen.height() * 0.75f).toInt()
         return screenArea > 0L && area < screenArea * 0.18 &&
-            bounds.centerX() in screen.left until screen.right &&
-            bounds.centerY() in screen.top until screen.bottom
+            bounds.left >= screen.left && bounds.right <= screen.right &&
+            bounds.top >= screen.top && bounds.bottom <= screen.bottom &&
+            bounds.centerY() >= bottomQuarterTop
     }
 
     private fun findMonitorSendCommentTapBounds(
@@ -2435,15 +2449,12 @@ class TikTokNavigationService : AccessibilityService() {
     private fun isMonitorCommentWindowVisible(root: AccessibilityNodeInfo): Boolean {
         val screen = Rect()
         root.getBoundsInScreen(screen)
-        if (screen.height() <= 0) return false
+        if (screen.width() <= 0 || screen.height() <= 0) return false
         return findNodes(root) { node ->
-            if (!node.isVisibleToUser) return@findNodes false
-            val labels = listOfNotNull(node.text?.toString(), node.contentDescription?.toString(), node.hintText?.toString())
-            if (labels.none { normalize(it).contains("sendcomment") }) return@findNodes false
+            if (!node.isVisibleToUser || !isMonitorSendCommentLabel(node)) return@findNodes false
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
-            bounds.width() > 0 && bounds.height() > 0 &&
-                bounds.centerY() >= screen.top + (screen.height() * 0.45f).toInt()
+            isSafeMonitorSendCommentBounds(bounds, screen)
         }.isNotEmpty()
     }
 
