@@ -474,9 +474,10 @@ class TikTokNavigationService : AccessibilityService() {
         }.firstOrNull()?.let { nodeText(it).trim().removePrefix("@").trim() }
     }
 
-    // Give TikTok a short opportunity to expose the creator name after LIVE
-    // navigation. The duplicate check runs immediately and retries briefly;
-    // giveaway timer scanning does not begin until this early check completes.
+    // TikTok can report the LIVE room before it exposes the creator label.
+    // Keep checking the live accessibility tree for up to five seconds so the
+    // HUD duplicate check has time to see the fully loaded channel identity.
+    // Giveaway timer scanning does not begin until this early check completes.
     private fun checkHudDuplicateBeforeGiveaway(attempt: Int, expectedStep: Step, nextLive: Boolean) {
         if (!fetchRunning || step != expectedStep) return
         if (!isTikTokForeground()) {
@@ -489,7 +490,10 @@ class TikTokNavigationService : AccessibilityService() {
             advanceFetchToNextLive()
             return
         }
-        if (attempt < 8) {
+        // Sample every 250 ms for a full five-second loading window. This is
+        // deliberately limited to the early HUD check; matching and the later
+        // duplicate safeguards remain unchanged.
+        if (attempt < 20) {
             handler.postDelayed({
                 checkHudDuplicateBeforeGiveaway(attempt + 1, expectedStep, nextLive)
             }, 250L)
