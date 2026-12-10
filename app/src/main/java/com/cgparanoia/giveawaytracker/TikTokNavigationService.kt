@@ -524,7 +524,7 @@ class TikTokNavigationService : AccessibilityService() {
     /**
      * After pull-to-refresh completes, wait until the visible Inbox carousel
      * names stop changing before beginning the existing target scan/swipe loop.
-     * This is deliberately isolated from the scan, match, and tap logic.
+     * Only the post-refresh handoff is delayed; matching and navigation stay unchanged.
      */
     private fun waitForInboxCarouselSettled(
         previousSignature: String = "",
