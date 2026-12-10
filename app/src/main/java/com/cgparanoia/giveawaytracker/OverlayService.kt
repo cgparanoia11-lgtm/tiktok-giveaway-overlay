@@ -738,6 +738,18 @@ class OverlayService : Service() {
      },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(8) })
      val saved=settings.getBoolean("carousel_target_saved",false)
      description(if(saved) "A carousel location is saved. You can reopen the box to adjust it." else "No location saved yet. Set and lock the box before using thumbnail navigation.")
+     body.addView(solidButton("Stream Targeting") {
+      settingsDialog?.dismiss()
+      showStreamTargeting()
+     },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(10) })
+     val streamSaved=settings.getBoolean("stream_target_saved",false)
+     description(if(streamSaved) "A stream name and thumbnail scan area is saved. Only text and thumbnail data inside this box can identify a stream." else "No stream scan area saved. Until one is set, the existing name scan behavior remains unchanged.")
+     body.addView(solidButton("Clear Stream Targeting") {
+      settings.edit().remove("stream_target_left").remove("stream_target_top")
+       .remove("stream_target_right").remove("stream_target_bottom")
+       .putBoolean("stream_target_saved",false).apply()
+      renderTab("Targeting")
+     })
      body.addView(solidButton("Clear Saved Location") {
       settings.edit().remove("carousel_target_left").remove("carousel_target_top")
        .remove("carousel_target_right").remove("carousel_target_bottom")
@@ -913,11 +925,51 @@ class OverlayService : Service() {
    Toast.makeText(this,"Couldn't open carousel targeting overlay",Toast.LENGTH_LONG).show()
   }
  }
+ private fun showStreamTargeting() {
+  if(targetingView!=null)return
+  val saved=settings.getBoolean("stream_target_saved",false)
+  val left=if(saved)settings.getInt("stream_target_left",0) else 0
+  val top=if(saved)settings.getInt("stream_target_top",0) else 0
+  val right=if(saved)settings.getInt("stream_target_right",6000) else 6000
+  val bottom=if(saved)settings.getInt("stream_target_bottom",2500) else 2500
+  val selection=CarouselTargetView(this,left/10000f,top/10000f,right/10000f,bottom/10000f,"STREAM NAME + THUMBNAIL")
+  val frame=FrameLayout(this).apply { setBackgroundColor(0x33000000) }
+  frame.addView(selection,FrameLayout.LayoutParams(-1,-1))
+  val instructions=TextView(this).apply {
+   text="Place the green box around BOTH the stream name and its thumbnail. Drag inside to move; drag the bottom-right handle to resize. Goblin will ignore stream-identification text and thumbnail areas outside this box."
+   textSize=14f;setTextColor(Color.WHITE);gravity=Gravity.CENTER
+   setPadding(dp(12),dp(10),dp(12),dp(10));background=rounded(0xFF202432.toInt(),245)
+  }
+  frame.addView(instructions,FrameLayout.LayoutParams(-1,dp(84),Gravity.TOP))
+  val controls=LinearLayout(this).apply {
+   orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER
+   setPadding(dp(10),dp(8),dp(10),dp(8));setBackgroundColor(0xEE202432.toInt())
+  }
+  controls.addView(Button(this).apply { text="Cancel";setOnClickListener { closeCarouselTargeting() } },LinearLayout.LayoutParams(0,dp(52),1f).apply { rightMargin=dp(8) })
+  controls.addView(Button(this).apply { text="Lock Stream Area";setOnClickListener {
+   val b=selection.normalizedBounds()
+   settings.edit().putInt("stream_target_left",b[0]).putInt("stream_target_top",b[1])
+    .putInt("stream_target_right",b[2]).putInt("stream_target_bottom",b[3])
+    .putBoolean("stream_target_saved",true).apply()
+   Toast.makeText(this@OverlayService,"Stream targeting area saved",Toast.LENGTH_LONG).show()
+   closeCarouselTargeting()
+  } },LinearLayout.LayoutParams(0,dp(52),1f))
+  frame.addView(controls,FrameLayout.LayoutParams(-1,dp(68),Gravity.BOTTOM))
+  val params=WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.MATCH_PARENT,
+   if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
+   WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT
+  ).apply { gravity=Gravity.TOP or Gravity.START }
+  targetingView=frame
+  try { wm.addView(frame,params) } catch(e:Exception) {
+   targetingView=null
+   Toast.makeText(this,"Couldn't open stream targeting overlay",Toast.LENGTH_LONG).show()
+  }
+ }
  private fun closeCarouselTargeting() {
   targetingView?.let { try{wm.removeView(it)}catch(_:Exception){} }
   targetingView=null
  }
- private inner class CarouselTargetView(context:Context,private var l:Float,private var t:Float,private var r:Float,private var b:Float):View(context) {
+ private inner class CarouselTargetView(context:Context,private var l:Float,private var t:Float,private var r:Float,private var b:Float,private val targetLabel:String="CAROUSEL TARGET"):View(context) {
   private val fill=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0x334CAF50 }
   private val stroke=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0xFF39FF65.toInt();style=Paint.Style.STROKE;strokeWidth=dp(3).toFloat() }
   private val handle=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0xFF39FF65.toInt();style=Paint.Style.FILL }
@@ -927,7 +979,7 @@ class OverlayService : Service() {
    val rect=android.graphics.RectF(l*width,t*height,r*width,b*height)
    canvas.drawRect(rect,fill);canvas.drawRect(rect,stroke);canvas.drawCircle(rect.right,rect.bottom,dp(16).toFloat(),handle)
    val label=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE;textSize=dp(13).toFloat();setShadowLayer(3f,1f,1f,Color.BLACK) }
-   canvas.drawText("CAROUSEL TARGET",rect.left+dp(8),rect.top+dp(24),label)
+   canvas.drawText(targetLabel,rect.left+dp(8),rect.top+dp(24),label)
   }
   override fun onTouchEvent(event:android.view.MotionEvent):Boolean {
    when(event.action) {
