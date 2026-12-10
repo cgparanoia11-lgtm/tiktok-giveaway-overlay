@@ -28,6 +28,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var fetchTransferCheckRunnable: Runnable? = null
     private var pendingFetchTransferKey = ""
     private var fetchTransferReceiptConfirmed = false
+    private var fetchHudDuplicateWatchActive = false
     private var pendingFetchPinkBagDetected = false
     private var lastNavigationRequestAt = 0L
     // Keep the original thumbnail request alive while TikTok cold-starts.
@@ -381,6 +382,7 @@ class TikTokNavigationService : AccessibilityService() {
             )) return
         cancelFetchTimerTimeout()
         cancelFetchTransferCheck()
+        cancelFetchHudDuplicateWatch()
         if (!isTikTokForeground()) {
             stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
             return
@@ -474,29 +476,47 @@ class TikTokNavigationService : AccessibilityService() {
         }.firstOrNull()?.let { nodeText(it).trim().removePrefix("@").trim() }
     }
 
-    // Give TikTok a short opportunity to expose the creator name after LIVE
-    // navigation. The duplicate check runs immediately and retries briefly;
-    // giveaway timer scanning does not begin until this early check completes.
-    private fun checkHudDuplicateBeforeGiveaway(attempt: Int, expectedStep: Step, nextLive: Boolean) {
+    // Keep checking the visible LIVE creator name while giveaway detection and
+    // the HUD receipt workflow run. A confident existing-HUD match takes
+    // navigation control immediately; advanceFetchToNextLive is the single
+    // guarded transition, so a timer/receipt callback cannot cause a second swipe.
+    private fun startFetchHudDuplicateWatch() {
+        cancelFetchHudDuplicateWatch()
+        fetchHudDuplicateWatchActive = true
+        handler.post(fetchHudDuplicateWatchRunnable)
+    }
+
+    private fun cancelFetchHudDuplicateWatch() {
+        fetchHudDuplicateWatchActive = false
+        handler.removeCallbacks(fetchHudDuplicateWatchRunnable)
+    }
+
+    private val fetchHudDuplicateWatchRunnable = object : Runnable {
+        override fun run() {
+            if (!fetchHudDuplicateWatchActive) return
+            if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) {
+                cancelFetchHudDuplicateWatch()
+                return
+            }
+            val duplicateName = findVisibleHudDuplicate()
+            if (duplicateName != null) {
+                toast("$duplicateName is already in the HUD. Skipping this channel and moving on…")
+                advanceFetchToNextLive()
+                return
+            }
+            handler.postDelayed(this, 250L)
+        }
+    }
+
+    private fun beginFetchGiveawayScan(nextLive: Boolean, expectedStep: Step) {
         if (!fetchRunning || step != expectedStep) return
         if (!isTikTokForeground()) {
-            stopFetch("TikTok left the foreground before the LIVE check completed.")
-            return
-        }
-        val duplicateName = findVisibleHudDuplicate()
-        if (duplicateName != null) {
-            toast("$duplicateName is already in the HUD. Skipping giveaway verification and moving on…")
-            advanceFetchToNextLive()
-            return
-        }
-        if (attempt < 8) {
-            handler.postDelayed({
-                checkHudDuplicateBeforeGiveaway(attempt + 1, expectedStep, nextLive)
-            }, 250L)
+            stopFetch("TikTok left the foreground before the LIVE scan started.")
             return
         }
         cancelFetchTimerTimeout()
         step = Step.FETCH_WAIT_TIMER
+        startFetchHudDuplicateWatch()
         if (nextLive) {
             toast("Next LIVE is ready. Scanning for a giveaway timer (8 seconds)…")
         } else {
@@ -512,7 +532,7 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
-            checkHudDuplicateBeforeGiveaway(0, Step.FETCH_SETTLING_NEXT_LIVE, true)
+            beginFetchGiveawayScan(nextLive = true, expectedStep = Step.FETCH_SETTLING_NEXT_LIVE)
         } else {
             // Keep checking during the 8-second LIVE-open window. Its timeout
             // owns the fallback and will trigger the upward swipe automatically.
@@ -527,7 +547,7 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
-            checkHudDuplicateBeforeGiveaway(0, Step.FETCH_VERIFY_LIVE, false)
+            beginFetchGiveawayScan(nextLive = false, expectedStep = Step.FETCH_VERIFY_LIVE)
         } else {
             // A non-LIVE Inbox item is not a fatal error. The 8-second
             // live-open timeout will advance to the next channel by swiping.
@@ -606,6 +626,7 @@ class TikTokNavigationService : AccessibilityService() {
     private fun stopFetch(message: String) {
         cancelFetchTimerTimeout()
         cancelFetchTransferCheck()
+        cancelFetchHudDuplicateWatch()
         fetchRunning = false
         publishFetchState(false)
         step = Step.IDLE
@@ -1784,6 +1805,7 @@ class TikTokNavigationService : AccessibilityService() {
         value.lowercase().filter { it.isLetterOrDigit() }
 
     private fun fail(message: String) {
+        cancelFetchHudDuplicateWatch()
         cancelFetchTimerTimeout()
         fetchRunning = false
         publishFetchState(false)
@@ -1888,6 +1910,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        cancelFetchHudDuplicateWatch()
         handler.removeCallbacksAndMessages(null)
         softScanPollingActive = false
         softScanCandidateFound = false
@@ -1901,6 +1924,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        cancelFetchHudDuplicateWatch()
         isConnected = false
         fetchRunning = false
         publishFetchState(false)
