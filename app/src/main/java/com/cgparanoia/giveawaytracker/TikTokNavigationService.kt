@@ -154,7 +154,8 @@ class TikTokNavigationService : AccessibilityService() {
                     stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
                 ACTION_FETCH_THRESHOLD_ALERT -> onFetchThresholdAlert(
-                    intent.getStringExtra(EXTRA_FETCH_THRESHOLD_STREAM_NAME).orEmpty()
+                    intent.getStringExtra(EXTRA_FETCH_THRESHOLD_STREAM_NAME).orEmpty(),
+                    intent.getLongExtra(EXTRA_FETCH_THRESHOLD_DEADLINE, 0L)
                 )
                 ACTION_HUD_TIMER_EXPIRED -> scheduleGiveawayWindowClose(
                     intent.getStringExtra(EXTRA_HUD_EXPIRED_STREAM_NAME).orEmpty()
@@ -741,25 +742,35 @@ class TikTokNavigationService : AccessibilityService() {
         else toast("Opening the LIVE stream just left of carousel center: ${first.second}")
     }
 
-    private fun onFetchThresholdAlert(name: String) {
+    private fun onFetchThresholdAlert(name: String, deadlineElapsedRealtime: Long) {
         if (!fetchRunning) return
         val channel = name.trim().removePrefix("@").trim()
         if (channel.isBlank()) return
 
-        // If the visible LIVE room already matches the alerting HUD entry, stop
-        // Fetch without backing out or starting another navigation sequence.
+        // Stop Fetch first, then hand its exact threshold-triggering HUD entry
+        // directly into Monitor's normal LIVE-verification/giveaway-entry flow.
         val alreadyOnTarget = isCurrentTikTokLive(channel)
-        stopFetch("Fetch stopped by threshold alert for $channel.", returnToInbox = false)
+        stopFetch("Fetch stopped by threshold alert for $channel. Monitor taking over…", returnToInbox = false)
+
+        monitorAutoOpenPending = true
+        monitorTimerTapInProgress = false
+        monitorDeadlineElapsedRealtime = deadlineElapsedRealtime
+        monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
+        monitorSendCommentAttempted = false
+        handler.removeCallbacks(monitorVerifyRunnable)
+
         if (alreadyOnTarget) {
-            toast("Already on $channel's LIVE. Fetch ended; no navigation needed.")
+            onMonitorNavigationLiveConfirmed("Fetch ended on the target LIVE. Monitor is taking over…")
             return
         }
 
-        // Let the stop state publish before handing the target to the existing
-        // thumbnail/carousel navigation flow. beginNavigation handles leaving
-        // the current LIVE when necessary.
+        // Allow the Fetch stopped state to publish before Monitor starts its
+        // existing target-channel navigation sequence.
         handler.postDelayed({
-            if (!fetchRunning && step == Step.IDLE) beginNavigation(channel)
+            if (!fetchRunning && monitorAutoOpenPending && step == Step.IDLE) {
+                beginNavigation(channel)
+            }
         }, 250L)
     }
 
@@ -2329,6 +2340,7 @@ class TikTokNavigationService : AccessibilityService() {
         const val ACTION_FETCH_STOP = "com.cgparanoia.giveawaytracker.STOP_FETCH_AUTOMATION"
         const val ACTION_FETCH_THRESHOLD_ALERT = "com.cgparanoia.giveawaytracker.FETCH_THRESHOLD_ALERT"
         const val EXTRA_FETCH_THRESHOLD_STREAM_NAME = "fetch_threshold_stream_name"
+        const val EXTRA_FETCH_THRESHOLD_DEADLINE = "fetch_threshold_deadline_elapsed_realtime"
         const val ACTION_FETCH_STATE_CHANGED = "com.cgparanoia.giveawaytracker.FETCH_STATE_CHANGED"
         const val EXTRA_FETCH_RUNNING = "fetch_running"
         const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
