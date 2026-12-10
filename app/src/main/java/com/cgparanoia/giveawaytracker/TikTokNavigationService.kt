@@ -28,6 +28,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorDeadlineElapsedRealtime = 0L
     private var monitorLastTimerTapAt = 0L
     private var monitorTimerTapAttempted = false
+    private val pendingHudExpiryClosures = mutableMapOf<String, Runnable>()
     private val monitorVerifyRunnable = object : Runnable {
         override fun run() {
             if (!monitorAutoOpenPending) return
@@ -152,6 +153,9 @@ class TikTokNavigationService : AccessibilityService() {
                 ACTION_FETCH_THRESHOLD_ALERT -> onFetchThresholdAlert(
                     intent.getStringExtra(EXTRA_FETCH_THRESHOLD_STREAM_NAME).orEmpty()
                 )
+                ACTION_HUD_TIMER_EXPIRED -> scheduleGiveawayWindowClose(
+                    intent.getStringExtra(EXTRA_HUD_EXPIRED_STREAM_NAME).orEmpty()
+                )
             }
         }
     }
@@ -168,6 +172,7 @@ class TikTokNavigationService : AccessibilityService() {
             addAction(ScreenCaptureService.ACTION_FETCH_DUPLICATE_CANDIDATE)
             addAction(ACTION_FETCH_STOP)
             addAction(ACTION_FETCH_THRESHOLD_ALERT)
+            addAction(ACTION_HUD_TIMER_EXPIRED)
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             registerReceiver(requestReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -753,6 +758,30 @@ class TikTokNavigationService : AccessibilityService() {
         handler.postDelayed({
             if (!fetchRunning && step == Step.IDLE) beginNavigation(channel)
         }, 250L)
+    }
+
+    private fun scheduleGiveawayWindowClose(name: String) {
+        val channel = name.trim().removePrefix("@").trim()
+        val key = normalize(channel)
+        if (key.isBlank()) return
+
+        // Replace only a duplicate pending expiry for this same channel.
+        pendingHudExpiryClosures.remove(key)?.let { handler.removeCallbacks(it) }
+        val closeRunnable = Runnable {
+            pendingHudExpiryClosures.remove(key)
+            // This is deliberately narrower than a normal Back action: only close
+            // the Send comment giveaway panel while still on the same LIVE room.
+            if (fetchRunning || step != Step.IDLE || !isTikTokForeground()) return@Runnable
+            if (!isCurrentTikTokLive(channel)) return@Runnable
+            val root = rootInActiveWindow ?: return@Runnable
+            if (root.packageName?.toString() != TIKTOK_PACKAGE ||
+                !isMonitorCommentWindowVisible(root)) return@Runnable
+            if (performGlobalAction(GLOBAL_ACTION_BACK)) {
+                toast("Giveaway window closed. Staying in the LIVE stream.")
+            }
+        }
+        pendingHudExpiryClosures[key] = closeRunnable
+        handler.postDelayed(closeRunnable, 2000L)
     }
 
     private fun isCurrentTikTokLive(name: String): Boolean {
@@ -2257,6 +2286,8 @@ class TikTokNavigationService : AccessibilityService() {
         const val EXTRA_NAME = "stream_name"
         const val EXTRA_MONITOR_AUTO_OPEN = "monitor_auto_open_giveaway"
         const val EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME = "monitor_deadline_elapsed_realtime"
+        const val ACTION_HUD_TIMER_EXPIRED = "com.cgparanoia.giveawaytracker.HUD_TIMER_EXPIRED"
+        const val EXTRA_HUD_EXPIRED_STREAM_NAME = "hud_expired_stream_name"
         private const val TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
     }
 }
