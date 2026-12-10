@@ -142,7 +142,23 @@ class ScreenCaptureService : Service() {
                             val now=SystemClock.elapsedRealtime()
                             val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
                             val detectedSeconds=findGiveawayTime(fullResult,width,height)
-                            
+
+                            // Monitor gets the same raw countdown detection used by the HUD,
+                            // before streamer-name stabilization or channel matching. Send the
+                            // actual on-stream text bounds immediately whenever OCR sees it.
+                            if (detectedSeconds != null) {
+                                val monitorTimerBounds = findGiveawayTimeBounds(fullResult, width, height)
+                                if (monitorTimerBounds != null) {
+                                    sendBroadcast(Intent(ACTION_MONITOR_GIVEAWAY_DETECTED).setPackage(packageName)
+                                        .putExtra(EXTRA_SECONDS, detectedSeconds)
+                                        .putExtra(EXTRA_TIMER_LEFT, monitorTimerBounds.left)
+                                        .putExtra(EXTRA_TIMER_TOP, monitorTimerBounds.top)
+                                        .putExtra(EXTRA_TIMER_RIGHT, monitorTimerBounds.right)
+                                        .putExtra(EXTRA_TIMER_BOTTOM, monitorTimerBounds.bottom)
+                                        .putExtra(EXTRA_CAPTURED_AT, capturedAt))
+                                }
+                            }
+
                             // OCR coordinates stay in full-screen bitmap space. The
                             // target rectangle filters which name line may identify a stream.
                             val candidate = findStreamerName(fullResult, width, height, target)
@@ -595,6 +611,7 @@ class ScreenCaptureService : Service() {
     override fun onBind(intent:Intent?):IBinder?=null
     companion object{
         const val ACTION_TIMER_DETECTED="com.cgparanoia.giveawaytracker.TIMER_DETECTED"
+        const val ACTION_MONITOR_GIVEAWAY_DETECTED="com.cgparanoia.giveawaytracker.MONITOR_GIVEAWAY_DETECTED"
         const val ACTION_FETCH_DUPLICATE_CANDIDATE="com.cgparanoia.giveawaytracker.FETCH_DUPLICATE_CANDIDATE"
         const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
         const val EXTRA_RESULT_CODE="capture_result_code"
