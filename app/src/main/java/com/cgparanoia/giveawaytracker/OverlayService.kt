@@ -105,7 +105,7 @@ class OverlayService : Service() {
  private val manualAddTimeout=Runnable {
   if(manualAddPending) {
    manualAddPending=false
-   Toast.makeText(this,"Manual add timed out. Make sure automatic timer detection is running.",Toast.LENGTH_LONG).show()
+   GoblinNotice.show(this, "Manual add timed out. Make sure automatic timer detection is running.", Toast.LENGTH_LONG)
   }
  }
  private var lastAlertAt=0L
@@ -157,7 +157,7 @@ class OverlayService : Service() {
    val capturedAt=intent?.getLongExtra(ScreenCaptureService.EXTRA_CAPTURED_AT,SystemClock.elapsedRealtime())
     ?: SystemClock.elapsedRealtime()
    if(name.isBlank() || seconds<=0) {
-    Toast.makeText(this@OverlayService,"Couldn't confirm this channel and giveaway timer. Keep the Live visible and try again.",Toast.LENGTH_LONG).show()
+    GoblinNotice.show(this@OverlayService, "Couldn't confirm this channel and giveaway timer. Keep the Live visible and try again.", Toast.LENGTH_LONG)
     return
    }
    val existing=active.firstOrNull { namesReferToSameChannel(it.name,name) }
@@ -167,7 +167,7 @@ class OverlayService : Service() {
    } else {
     val key=normalizedName(name)
     if(key in ignoredNames) {
-     Toast.makeText(this@OverlayService,"That channel is on your Ignore List.",Toast.LENGTH_SHORT).show()
+     GoblinNotice.show(this@OverlayService, "That channel is on your Ignore List.", Toast.LENGTH_SHORT)
      return
     }
     val entry=Entry(name,seconds*1000L,thumbnail=loadThumbnail(key),
@@ -177,7 +177,7 @@ class OverlayService : Service() {
     maybeFireAlert(entry,Long.MAX_VALUE,entry.millis,true)
     maybeFireCriticalAlert(entry,Long.MAX_VALUE,entry.millis,true)
    }
-   Toast.makeText(this@OverlayService,"Added $name",Toast.LENGTH_SHORT).show()
+   GoblinNotice.show(this@OverlayService, "Added $name", Toast.LENGTH_SHORT)
    refresh()
   }
  }
@@ -425,7 +425,7 @@ class OverlayService : Service() {
   val addCurrent=TextView(this).apply { text="+"; textSize=25f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(9),0,dp(9),0); contentDescription="Manually add current channel"; setOnClickListener {
    if(manualAddPending)return@setOnClickListener
    manualAddPending=true
-   Toast.makeText(this@OverlayService,"Checking current channel…",Toast.LENGTH_SHORT).show()
+   GoblinNotice.show(this@OverlayService, "Checking current channel…", Toast.LENGTH_SHORT)
    manualAddHandler.removeCallbacks(manualAddTimeout)
    manualAddHandler.postDelayed(manualAddTimeout,3500L)
    sendBroadcast(Intent(ScreenCaptureService.ACTION_MANUAL_ADD_REQUEST).setPackage(packageName))
@@ -471,15 +471,15 @@ class OverlayService : Service() {
    }
    setOnClickListener {
     if(fetchRunningUi) {
-     Toast.makeText(this@OverlayService,"Stopping Fetch…",Toast.LENGTH_SHORT).show()
+     GoblinNotice.show(this@OverlayService, "Stopping Fetch…", Toast.LENGTH_SHORT)
      sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP).setPackage(packageName))
      return@setOnClickListener
     }
     if(!TikTokNavigationService.isConnected) {
-     Toast.makeText(this@OverlayService,"Enable Givvy Goblin's TikTok navigation Accessibility service to use Fetch.",Toast.LENGTH_LONG).show()
+     GoblinNotice.show(this@OverlayService, "Enable Givvy Goblin's TikTok navigation Accessibility service to use Fetch.", Toast.LENGTH_LONG)
      return@setOnClickListener
     }
-    Toast.makeText(this@OverlayService,"Fetch requested…",Toast.LENGTH_SHORT).show()
+    GoblinNotice.show(this@OverlayService, "Fetch requested…", Toast.LENGTH_SHORT)
     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName))
    }
   }
@@ -699,7 +699,7 @@ class OverlayService : Service() {
      body.addView(solidButton("Test Main") {
       if(settings.getBoolean("alert_sound_enabled",true)) playMainAlertSound()
       if(settings.getBoolean("alert_vibration_enabled",true)) vibrateMainAlert()
-      Toast.makeText(this@OverlayService,"Testing main alert",Toast.LENGTH_SHORT).show()
+      GoblinNotice.show(this@OverlayService, "Testing main alert", Toast.LENGTH_SHORT)
      },LinearLayout.LayoutParams(dp(150),dp(44)).apply {
       gravity=Gravity.CENTER_HORIZONTAL
       topMargin=dp(6)
@@ -731,7 +731,7 @@ class OverlayService : Service() {
      body.addView(solidButton("Test Critical") {
       if(settings.getBoolean("critical_sound_enabled",true)) playCriticalAlertSound()
       if(settings.getBoolean("critical_vibration_enabled",true)) vibrateCriticalAlert()
-      Toast.makeText(this@OverlayService,"Testing critical alert",Toast.LENGTH_SHORT).show()
+      GoblinNotice.show(this@OverlayService, "Testing critical alert", Toast.LENGTH_SHORT)
      },LinearLayout.LayoutParams(dp(150),dp(44)).apply {
       gravity=Gravity.CENTER_HORIZONTAL
       topMargin=dp(6)
@@ -997,7 +997,7 @@ class OverlayService : Service() {
    settings.edit().putInt("carousel_target_left",b[0]).putInt("carousel_target_top",b[1])
     .putInt("carousel_target_right",b[2]).putInt("carousel_target_bottom",b[3])
     .putBoolean("carousel_target_saved",true).apply()
-   Toast.makeText(this@OverlayService,"Carousel location saved",Toast.LENGTH_LONG).show()
+   GoblinNotice.show(this@OverlayService, "Carousel location saved", Toast.LENGTH_LONG)
    closeCarouselTargeting()
   } },LinearLayout.LayoutParams(0,dp(52),1f))
   frame.addView(controls,FrameLayout.LayoutParams(-1,dp(68),Gravity.BOTTOM))
@@ -1008,7 +1008,7 @@ class OverlayService : Service() {
   targetingView=frame
   try { wm.addView(frame,params) } catch(e:Exception) {
    targetingView=null
-   Toast.makeText(this,"Couldn't open carousel targeting overlay",Toast.LENGTH_LONG).show()
+   GoblinNotice.show(this, "Couldn't open carousel targeting overlay", Toast.LENGTH_LONG)
   }
  }
  private fun showStreamTargeting() {
@@ -1086,7 +1086,7 @@ class OverlayService : Service() {
    cacheEditor.remove("thumbnail_cache_keys")
     .putInt("stream_target_revision",settings.getInt("stream_target_revision",0)+1)
     .apply()
-   Toast.makeText(this@OverlayService,"Stream targeting area saved",Toast.LENGTH_LONG).show()
+   GoblinNotice.show(this@OverlayService, "Stream targeting area saved", Toast.LENGTH_LONG)
    closeCarouselTargeting()
   },LinearLayout.LayoutParams(0,dp(48),1f))
   controls.addView(buttonRow,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
@@ -1099,7 +1099,7 @@ class OverlayService : Service() {
   targetingView=frame
   try { wm.addView(frame,params) } catch(e:Exception) {
    targetingView=null
-   Toast.makeText(this,"Couldn't open stream targeting overlay",Toast.LENGTH_LONG).show()
+   GoblinNotice.show(this, "Couldn't open stream targeting overlay", Toast.LENGTH_LONG)
   }
  }
  private fun closeCarouselTargeting() {
@@ -1358,25 +1358,25 @@ class OverlayService : Service() {
   try {
    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
   } catch(_:Exception) {
-   Toast.makeText(this,"Open Android Settings > Accessibility to enable Givvy Goblin navigation",Toast.LENGTH_LONG).show()
+   GoblinNotice.show(this, "Open Android Settings > Accessibility to enable Givvy Goblin navigation", Toast.LENGTH_LONG)
   }
  }
  private fun openStreamInTikTok(name:String) {
   val channel=name.trim().removePrefix("@").trim()
   if(channel.isBlank()) {
-   Toast.makeText(this,"No channel name is available yet",Toast.LENGTH_SHORT).show()
+   GoblinNotice.show(this, "No channel name is available yet", Toast.LENGTH_SHORT)
    return
   }
   if(!isTikTokNavigationEnabled()) {
-   Toast.makeText(this,"Enable Givvy Goblin under Android Accessibility to use channel navigation",Toast.LENGTH_LONG).show()
+   GoblinNotice.show(this, "Enable Givvy Goblin under Android Accessibility to use channel navigation", Toast.LENGTH_LONG)
    openAccessibilitySettings()
    return
   }
   if(!TikTokNavigationService.isConnected) {
-   Toast.makeText(this,"Goblin navigation isn't connected. Turn its Accessibility service off and back on, then try again.",Toast.LENGTH_LONG).show()
+   GoblinNotice.show(this, "Goblin navigation isn't connected. Turn its Accessibility service off and back on, then try again.", Toast.LENGTH_LONG)
    return
   }
-  Toast.makeText(this,"Goblin received the thumbnail tap. Switching to $channel…",Toast.LENGTH_LONG).show()
+  GoblinNotice.show(this, "Goblin received the thumbnail tap. Switching to $channel…", Toast.LENGTH_LONG)
   val request=Intent(TikTokNavigationService.ACTION_NAVIGATE)
    .setPackage(packageName)
    .putExtra(TikTokNavigationService.EXTRA_NAME,channel)
