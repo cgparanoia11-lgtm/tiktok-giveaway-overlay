@@ -50,7 +50,7 @@ class MainActivity : Activity() {
     private fun startGoblinFlow() {
         if (!Settings.canDrawOverlays(this)) {
             waitingForOverlayPermission = true
-            Toast.makeText(this, "Allow Givvy Goblin to display over other apps, then return here.", Toast.LENGTH_LONG).show()
+            GoblinNotice.show(this, "Allow Givvy Goblin to display over other apps, then return here.", Toast.LENGTH_LONG)
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
@@ -69,7 +69,7 @@ class MainActivity : Activity() {
             if (Settings.canDrawOverlays(this)) {
                 requestScreenCapturePermission()
             } else {
-                Toast.makeText(this, "Overlay permission is needed to start Goblin.", Toast.LENGTH_LONG).show()
+                GoblinNotice.show(this, "Overlay permission is needed to start Goblin.", Toast.LENGTH_LONG)
             }
         }
     }
@@ -93,10 +93,10 @@ class MainActivity : Activity() {
                 startActivity(tikTokIntent)
                 finish()
             } else {
-                Toast.makeText(this, "Goblin is running, but TikTok was not found. Open TikTok manually.", Toast.LENGTH_LONG).show()
+                GoblinNotice.show(this, "Goblin is running, but TikTok was not found. Open TikTok manually.", Toast.LENGTH_LONG)
             }
         } else {
-            Toast.makeText(this, "Screen sharing was not approved. Goblin was not started.", Toast.LENGTH_LONG).show()
+            GoblinNotice.show(this, "Screen sharing was not approved. Goblin was not started.", Toast.LENGTH_LONG)
         }
     }
 }
