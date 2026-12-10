@@ -279,7 +279,7 @@ class OverlayService : Service() {
   if(!reachedThreshold || entry.alertFired)return
 
   // Consume this stream's one main-alert opportunity immediately. If the global
-  // cooldown is active, skip it permanently—never queue or replay it later.
+  // cooldown is active, skip it permanently; this stream cannot replay later.
   entry.alertFired=true
 
   val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
