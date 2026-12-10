@@ -75,7 +75,7 @@ object GoblinNotice {
                 manager.addView(notice, params)
                 currentView = notice
                 currentManager = manager
-                val delay = if (duration == Toast.LENGTH_SHORT) 2200L else 3500L
+                val delay = if (duration == Toast.LENGTH_SHORT) 1600L else 2500L
                 val dismiss = Runnable { dismissCurrent() }
                 dismissRunnable = dismiss
                 handler.postDelayed(dismiss, delay)
