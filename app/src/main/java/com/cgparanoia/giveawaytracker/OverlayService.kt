@@ -108,15 +108,15 @@ class OverlayService : Service() {
  }
  private var ticker:CountDownTimer?=null
  private var lastAlertAt=0L
- // The main alert cooldown always follows the selected Goblin Alerts threshold.
+ private val pendingMainAlerts=mutableListOf<Entry>()
+ // The main alert cooldown follows the selected threshold, measured from the
+ // moment a main alarm is actually started—not when a timer first crosses it.
  private fun canFireMainAlertNow():Boolean {
   val cooldownMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
   val now=SystemClock.elapsedRealtime()
-  if(lastAlertAt!=0L && now-lastAlertAt<cooldownMs)return false
-  lastAlertAt=now
-  return true
+  return lastAlertAt==0L || now-lastAlertAt>=cooldownMs
  }
- data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var deadlineElapsedRealtime:Long=SystemClock.elapsedRealtime()+millis)
+ data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var mainAlertPending:Boolean=false,var deadlineElapsedRealtime:Long=SystemClock.elapsedRealtime()+millis)
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun loadThumbnail(key:String):Bitmap? {
   return try {
@@ -273,25 +273,60 @@ class OverlayService : Service() {
  // while requiring a substantial exact prefix to avoid merging unrelated users.
  private fun maybeFireAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
   val thresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
-  val crossed=(isNewEntry && newMillis<=thresholdMs) || (previousMillis>thresholdMs && newMillis<=thresholdMs)
-  if(!crossed || entry.alertFired)return
-  // Suppressed alerts are not queued; this giveaway can alert only once.
-  entry.alertFired=true
+  // Once below threshold, remain eligible until the cooldown allows the alarm.
+  // This also covers a newly detected timer that is already under threshold.
+  val eligible=(isNewEntry && newMillis<=thresholdMs) || newMillis<=thresholdMs
+  if(!eligible || entry.alertFired)return
   val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
-  if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled))return
-  if(!canFireMainAlertNow())return
-  // Monitor follows accepted main alarms only; critical alarms never reach this path.
-  if(settings.getBoolean("monitor_enabled",false)) openStreamInTikTok(entry.name)
-  // Only interrupt an active Fetch when the main threshold alert actually fires.
-  if(settings.getBoolean("fetch_threshold_enabled",false) &&
-     settings.getBoolean("fetch_running",fetchRunningUi)) {
-   sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_THRESHOLD_ALERT)
-    .setPackage(packageName)
-    .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_STREAM_NAME,entry.name))
+  // Respect mute/disabled settings without leaving a surprise alert queued.
+  if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled)) {
+   entry.alertFired=true
+   entry.mainAlertPending=false
+   pendingMainAlerts.remove(entry)
+   return
   }
-  if(soundEnabled) playMainAlertSound()
-  if(vibrationEnabled) vibrateMainAlert()
+  if(!entry.mainAlertPending) {
+   entry.mainAlertPending=true
+   pendingMainAlerts.add(entry)
+  }
+  tryFirePendingMainAlerts()
+ }
+ private fun tryFirePendingMainAlerts() {
+  val iterator=pendingMainAlerts.iterator()
+  while(iterator.hasNext()) {
+   val entry=iterator.next()
+   if(entry.alertFired) {
+    entry.mainAlertPending=false
+    iterator.remove()
+    continue
+   }
+   val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
+   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
+   if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled)) {
+    entry.alertFired=true
+    entry.mainAlertPending=false
+    iterator.remove()
+    continue
+   }
+   // Do not consume the cooldown until an alarm is actually started.
+   if(!canFireMainAlertNow())continue
+   // Monitor follows accepted main alarms only; critical alarms never reach this path.
+   if(settings.getBoolean("monitor_enabled",false)) openStreamInTikTok(entry.name)
+   // Only interrupt an active Fetch when the main threshold alert actually fires.
+   if(settings.getBoolean("fetch_threshold_enabled",false) &&
+      settings.getBoolean("fetch_running",fetchRunningUi)) {
+    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_THRESHOLD_ALERT)
+     .setPackage(packageName)
+     .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_STREAM_NAME,entry.name))
+   }
+   if(soundEnabled) playMainAlertSound()
+   if(vibrationEnabled) vibrateMainAlert()
+   lastAlertAt=SystemClock.elapsedRealtime()
+   entry.alertFired=true
+   entry.mainAlertPending=false
+   iterator.remove()
+  }
  }
  private fun maybeFireCriticalAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
   if(!settings.getBoolean("critical_timer_enabled",false) || entry.criticalAlertFired)return
@@ -1436,6 +1471,8 @@ class OverlayService : Service() {
     maybeFireAlert(entry,previousMillis,nextMillis,false)
     maybeFireCriticalAlert(entry,previousMillis,nextMillis,false)
    }
+   // Pending main alerts survive timer-row removal and fire as soon as cooldown expires.
+   tryFirePendingMainAlerts()
    // Remove completed channels immediately; no expired rows are retained.
    active.removeAll{it.millis<=0}
    refresh()
