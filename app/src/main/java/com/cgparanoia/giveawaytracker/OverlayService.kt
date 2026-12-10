@@ -68,6 +68,7 @@ class OverlayService : Service() {
  private var fetchRunningUi=false
  private var fetchStatusView:ImageView?=null
   private var monitorStatusView:TextView?=null
+  private var monitorButtonView:FrameLayout?=null
   private var monitorEnabledUi=false
  private var opacity=210
  private var panelWidth=300
@@ -185,8 +186,9 @@ class OverlayService : Service() {
  private fun applyMonitorButtonAppearance() {
   monitorEnabledUi=settings.getBoolean("monitor_enabled",monitorEnabledUi)
   val label=monitorStatusView ?: return
-  label.text="Monitor"
+  label.text=if(monitorEnabledUi)"Monitor ON" else "Monitor OFF"
   label.alpha=if(monitorEnabledUi)1f else 0.72f
+  monitorButtonView?.contentDescription=if(monitorEnabledUi)"Monitor ON — main alarm navigation enabled" else "Monitor OFF — tap to enable"
   label.background=GradientDrawable().apply {
    setColor(if(monitorEnabledUi)0xDD269A32.toInt() else 0xCC303744.toInt())
    cornerRadius=dp(5).toFloat()
@@ -513,6 +515,7 @@ class OverlayService : Service() {
    }
   }
   monitorStatusView=monitorLabel
+  monitorButtonView=monitor
   applyMonitorButtonAppearance()
   toolbar.addView(toolbarContent,FrameLayout.LayoutParams(-1,dp(53)))
   toolbar.addView(fetch,FrameLayout.LayoutParams(dp(112),dp(53),Gravity.TOP or Gravity.START))
