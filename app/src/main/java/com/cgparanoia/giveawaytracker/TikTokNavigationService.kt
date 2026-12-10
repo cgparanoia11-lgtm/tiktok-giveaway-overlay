@@ -38,6 +38,55 @@ class TikTokNavigationService : AccessibilityService() {
     // Give TikTok a brief moment to render the post-tap panel before a missing
     // Send comment button is treated as a negative result.
     private var monitorSendCommentCheckAfterElapsedRealtime = 0L
+    // After Send comment succeeds, wait for this exact stream's HUD row to vanish.
+    private var monitorHudClearWatchActive = false
+    private val monitorHudClearWatchRunnable = object : Runnable {
+        override fun run() {
+            if (!monitorHudClearWatchActive || !monitorAutoOpenPending ||
+                !monitorSendCommentConfirmed) {
+                monitorHudClearWatchActive = false
+                return
+            }
+            val wanted = normalize(targetName)
+            val activeNames = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+                .getStringSet("active_hud_names", emptySet()) ?: emptySet()
+            val stillInHud = wanted.isNotBlank() && activeNames.any { normalize(it) == wanted }
+            if (!stillInHud) {
+                monitorHudClearWatchActive = false
+                android.util.Log.i("GivvyMonitor", "Associated HUD row cleared; waiting 2 seconds before one Back press")
+                toast("HUD entry cleared. Waiting 2 seconds before returning to Fetch…")
+                handler.postDelayed({
+                    if (!monitorAutoOpenPending || !monitorSendCommentConfirmed ||
+                        fetchRunning || step != Step.MONITOR_WAIT_TIMER || !isTikTokForeground()) return@postDelayed
+                    if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                        toast("Monitor couldn't press Back after the HUD cleared. Fetch was not restarted.")
+                        monitorAutoOpenPending = false
+                        monitorSendCommentConfirmed = false
+                        step = Step.IDLE
+                        return@postDelayed
+                    }
+                    monitorAutoOpenPending = false
+                    monitorSendCommentConfirmed = false
+                    monitorSendCommentAttempted = false
+                    monitorSendCommentInProgress = false
+                    monitorTimerTapInProgress = false
+                    monitorDeadlineElapsedRealtime = 0L
+                    monitorLastTimerTapAt = 0L
+                    monitorTimerTapAttempted = false
+                    monitorGiveawayTapLocked = false
+                    handler.removeCallbacks(monitorVerifyRunnable)
+                    handler.removeCallbacks(monitorTargetWatchRunnable)
+                    step = Step.IDLE
+                    toast("Back pressed once. Restarting Fetch…")
+                    handler.postDelayed({
+                        if (!fetchRunning && step == Step.IDLE) beginFetch()
+                    }, 250L)
+                }, 2000L)
+                return
+            }
+            handler.postDelayed(this, 250L)
+        }
+    }
     // One-shot diagnostics for the current Monitor run.
     private var monitorCountdownDiagnosticShown = false
     private var monitorTapDiagnosticShown = false
@@ -859,35 +908,10 @@ class TikTokNavigationService : AccessibilityService() {
                 normalize(channel) == normalize(targetName)
 
             if (isCompletedMonitorTarget) {
-                if (fetchRunning || step != Step.MONITOR_WAIT_TIMER || !isTikTokForeground()) {
-                    return@Runnable
-                }
-                if (!isCurrentTikTokLive(channel)) return@Runnable
-                val root = rootInActiveWindow ?: return@Runnable
-                if (root.packageName?.toString() != TIKTOK_PACKAGE ||
-                    !isMonitorCommentWindowVisible(root)) return@Runnable
-
-                // First Back closes only the giveaway/comment panel. Fetch is
-                // restarted afterward through its existing entry point, which
-                // retains its normal LIVE-to-Inbox navigation behavior.
-                if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-                    toast("Monitor couldn't close the giveaway window. Fetch was not restarted.")
-                    return@Runnable
-                }
-
-                monitorAutoOpenPending = false
-                monitorTimerTapInProgress = false
-                monitorDeadlineElapsedRealtime = 0L
-                monitorLastTimerTapAt = 0L
-                monitorTimerTapAttempted = false
-                monitorGiveawayTapLocked = false
-                handler.removeCallbacks(monitorVerifyRunnable)
-                handler.removeCallbacks(monitorTargetWatchRunnable)
-                step = Step.IDLE
-                toast("Giveaway window closed. Restarting Fetch…")
-                handler.postDelayed({
-                    if (!fetchRunning && step == Step.IDLE) beginFetch()
-                }, 250L)
+                // The successful Send comment tap is not the handoff trigger.
+                // Wait for this exact stream's HUD row to disappear, then the
+                // watcher waits two more seconds before one Back and Fetch.
+                startMonitorHudClearWatch()
                 return@Runnable
             }
 
@@ -2268,7 +2292,8 @@ class TikTokNavigationService : AccessibilityService() {
                 monitorSendCommentInProgress = false
                 monitorSendCommentConfirmed = true
                 android.util.Log.i("GivvyMonitor", "Visual Send comment button tap completed")
-                toast("Found the red Send comment bar and tapped it.")
+                toast("Found the red Send comment bar and tapped it. Waiting for its HUD entry to clear.")
+                startMonitorHudClearWatch()
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
@@ -2282,6 +2307,15 @@ class TikTokNavigationService : AccessibilityService() {
             android.util.Log.w("GivvyMonitor", "Android rejected visual Send comment tap; no retry")
             toast("Android rejected the Send comment tap. No repeat tap will be sent.")
         }
+    }
+
+    private fun startMonitorHudClearWatch() {
+        if (!monitorAutoOpenPending || !monitorSendCommentConfirmed ||
+            step != Step.MONITOR_WAIT_TIMER || monitorHudClearWatchActive) return
+        monitorHudClearWatchActive = true
+        handler.removeCallbacks(monitorHudClearWatchRunnable)
+        android.util.Log.i("GivvyMonitor", "Waiting for HUD removal of ${normalize(targetName)} before Back/Fetch")
+        handler.post(monitorHudClearWatchRunnable)
     }
 
     private fun continueFetchWhenSendCommentIsMissing() {
