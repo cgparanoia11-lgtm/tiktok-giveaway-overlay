@@ -274,6 +274,9 @@ class TikTokNavigationService : AccessibilityService() {
     // The raw timer event starts a bounded receipt window. OverlayService sends
     // ACTION_FETCH_STREAM_ADDED only after it has accepted the stream into the HUD.
     private fun onFetchTransferDetected(name: String, pinkBagDetected: Boolean) {
+        // Screen-capture timer broadcasts can continue briefly after Fetch stops.
+        // Ignore late events so they cannot restart navigation or spam notices.
+        if (!fetchRunning) return
         if (hudAlreadyContains(name)) {
             toast("$name is already in the HUD. Skipping the giveaway scan and moving on…")
             advanceFetchToNextLive()
