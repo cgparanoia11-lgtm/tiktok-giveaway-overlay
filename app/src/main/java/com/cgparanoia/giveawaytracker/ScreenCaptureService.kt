@@ -246,6 +246,9 @@ class ScreenCaptureService : Service() {
                                     update.putExtra(EXTRA_THUMBNAIL, thumbnailBytes)
                                     lastThumbnailName = thumbnailKey
                                 }
+                                sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_TRANSFER_PENDING)
+                                    .setPackage(packageName)
+                                    .putExtra(TikTokNavigationService.EXTRA_FETCH_STREAM_NAME, name))
                                 sendBroadcast(update)
                             }
         
