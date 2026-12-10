@@ -33,6 +33,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorGiveawayTapLocked = false
     // One submission attempt per Monitor-selected giveaway window.
     private var monitorSendCommentAttempted = false
+    private var monitorSendCommentInProgress = false
     // One-shot diagnostics for the current Monitor run.
     private var monitorCountdownDiagnosticShown = false
     private var monitorTapDiagnosticShown = false
@@ -133,6 +134,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorTimerTapAttempted = false
             monitorGiveawayTapLocked = false
             monitorSendCommentAttempted = false
+            monitorSendCommentInProgress = false
             monitorCountdownDiagnosticShown = false
             monitorTapDiagnosticShown = false
             handler.removeCallbacks(monitorVerifyRunnable)
@@ -775,6 +777,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorTimerTapAttempted = false
         monitorGiveawayTapLocked = false
         monitorSendCommentAttempted = false
+        monitorSendCommentInProgress = false
         monitorCountdownDiagnosticShown = false
         monitorTapDiagnosticShown = false
         handler.removeCallbacks(monitorVerifyRunnable)
@@ -2102,21 +2105,62 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun confirmMonitorGiveawayWindow(root: AccessibilityNodeInfo) {
-        if (!monitorAutoOpenPending) return
-        if (clickMonitorSendCommentOnce(root)) {
-            finishMonitorAttempt("Giveaway window confirmed. Send comment tapped once; waiting for the HUD timer to expire.")
-        } else {
-            finishMonitorAttempt("Giveaway window confirmed, but Android could not activate Send comment. No repeat tap was attempted.")
+        if (!monitorAutoOpenPending || monitorSendCommentAttempted || monitorSendCommentInProgress) return
+        val button = findMonitorSendCommentButton(root) ?: return
+        val targetBounds = findMonitorSendCommentTapBounds(button, root)
+        if (targetBounds == null) {
+            toast("Monitor found Send comment, but couldn't get safe button bounds. No tap was sent.")
+            return
         }
+
+        // One submission attempt per giveaway. The coordinate fallback below is
+        // part of this same attempt and can run only once.
+        monitorSendCommentAttempted = true
+        monitorSendCommentInProgress = true
+        val accessibilityAccepted = performMonitorSendCommentAccessibilityClick(button, root)
+        android.util.Log.i(
+            "GivvyMonitor",
+            "Send comment accessibility click accepted=$accessibilityAccepted bounds=$targetBounds"
+        )
+        toast(
+            if (accessibilityAccepted) {
+                "Monitor sent the Send comment accessibility click. Verifying…"
+            } else {
+                "Monitor couldn't activate Send comment through Accessibility. Checking one safe fallback…"
+            }
+        )
+        handler.postDelayed({
+            if (!monitorAutoOpenPending || !monitorSendCommentInProgress) return@postDelayed
+            val freshRoot = rootInActiveWindow
+            if (freshRoot == null || freshRoot.packageName?.toString() != TIKTOK_PACKAGE) {
+                monitorSendCommentInProgress = false
+                toast("Monitor couldn't verify Send comment because TikTok's screen was no longer available. No repeat tap.")
+                return@postDelayed
+            }
+            val currentButton = findMonitorSendCommentButton(freshRoot)
+            if (currentButton == null) {
+                monitorSendCommentInProgress = false
+                android.util.Log.i("GivvyMonitor", "Send comment button disappeared after Accessibility action")
+                toast("Monitor confirmed Send comment was activated.")
+                return@postDelayed
+            }
+            if (!currentButton.isEnabled) {
+                monitorSendCommentInProgress = false
+                android.util.Log.i("GivvyMonitor", "Send comment button became disabled; fallback suppressed")
+                toast("Send comment changed state after the Accessibility click. No fallback tap was sent.")
+                return@postDelayed
+            }
+            // Only use coordinate fallback if the same button remains visible and enabled.
+            // Re-find its current bounds immediately before the one allowed fallback.
+            dispatchMonitorSendCommentFallback(freshRoot)
+        }, if (accessibilityAccepted) 550L else 180L)
     }
 
-    private fun clickMonitorSendCommentOnce(root: AccessibilityNodeInfo): Boolean {
-        if (monitorSendCommentAttempted) return false
+    private fun findMonitorSendCommentButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val screen = Rect()
         root.getBoundsInScreen(screen)
-        if (screen.width() <= 0 || screen.height() <= 0) return false
-
-        val button = findNodes(root) { node ->
+        if (screen.width() <= 0 || screen.height() <= 0) return null
+        return findNodes(root) { node ->
             if (!node.isVisibleToUser) return@findNodes false
             val labels = listOfNotNull(
                 node.text?.toString(),
@@ -2128,27 +2172,120 @@ class TikTokNavigationService : AccessibilityService() {
             node.getBoundsInScreen(bounds)
             bounds.width() > 0 && bounds.height() > 0 &&
                 bounds.centerY() >= screen.top + (screen.height() * 0.45f).toInt()
-        }.firstOrNull() ?: return false
+        }.firstOrNull()
+    }
 
-        // Mark before invoking Accessibility so a second event cannot submit twice.
-        monitorSendCommentAttempted = true
+    private fun isSafeMonitorSendCommentBounds(bounds: Rect, screen: Rect): Boolean {
+        if (bounds.width() <= 0 || bounds.height() <= 0) return false
+        if (bounds.centerY() < screen.top + (screen.height() * 0.45f).toInt()) return false
+        val area = bounds.width().toLong() * bounds.height().toLong()
+        val screenArea = screen.width().toLong() * screen.height().toLong()
+        return screenArea > 0L && area < screenArea * 0.18 &&
+            bounds.centerX() in screen.left until screen.right &&
+            bounds.centerY() in screen.top until screen.bottom
+    }
+
+    private fun findMonitorSendCommentTapBounds(
+        button: AccessibilityNodeInfo,
+        root: AccessibilityNodeInfo
+    ): Rect? {
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return null
+        var current: AccessibilityNodeInfo? = button
+        var fallback: Rect? = null
+        repeat(7) {
+            val candidate = current ?: return@repeat
+            val bounds = Rect()
+            candidate.getBoundsInScreen(bounds)
+            if (candidate.isVisibleToUser && isSafeMonitorSendCommentBounds(bounds, screen)) {
+                if (fallback == null) fallback = Rect(bounds)
+                if (candidate.isClickable) return Rect(bounds)
+            }
+            current = candidate.parent
+        }
+        return fallback
+    }
+
+    private fun performMonitorSendCommentAccessibilityClick(
+        button: AccessibilityNodeInfo,
+        root: AccessibilityNodeInfo
+    ): Boolean {
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
         var current: AccessibilityNodeInfo? = button
         repeat(7) {
             val candidate = current ?: return@repeat
             val bounds = Rect()
             candidate.getBoundsInScreen(bounds)
-            val area = bounds.width().toLong() * bounds.height().toLong()
-            val screenArea = screen.width().toLong() * screen.height().toLong()
-            if (candidate.isVisibleToUser && candidate.isEnabled && candidate.isClickable &&
-                bounds.width() > 0 && bounds.height() > 0 && area < screenArea * 0.18 &&
+            if (candidate.isVisibleToUser && candidate.isEnabled &&
+                candidate.isClickable && isSafeMonitorSendCommentBounds(bounds, screen) &&
                 candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                android.util.Log.i("GivvyMonitor", "Send comment activated once through Accessibility")
                 return true
             }
             current = candidate.parent
         }
-        android.util.Log.w("GivvyMonitor", "Send comment was identified but no safe clickable Accessibility node was available")
         return false
+    }
+
+    private fun dispatchMonitorSendCommentFallback(root: AccessibilityNodeInfo) {
+        if (!monitorAutoOpenPending || !monitorSendCommentInProgress) return
+        if (!isMonitorCommentWindowVisible(root)) {
+            monitorSendCommentInProgress = false
+            toast("Monitor confirmed the Send comment button is no longer visible.")
+            return
+        }
+        val button = findMonitorSendCommentButton(root)
+        if (button == null || !button.isEnabled) {
+            monitorSendCommentInProgress = false
+            toast("Send comment is no longer enabled. No coordinate tap was sent.")
+            return
+        }
+        val bounds = findMonitorSendCommentTapBounds(button, root)
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (bounds == null || !isSafeMonitorSendCommentBounds(bounds, screen)) {
+            monitorSendCommentInProgress = false
+            toast("Monitor couldn't get safe, current Send comment bounds. No coordinate tap was sent.")
+            return
+        }
+        val tapX = bounds.exactCenterX()
+        val tapY = bounds.exactCenterY()
+        android.util.Log.i("GivvyMonitor", "Send comment coordinate fallback bounds=$bounds tap=$tapX,$tapY")
+        val path = Path().apply { moveTo(tapX, tapY) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 85L))
+            .build()
+        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                handler.postDelayed({
+                    if (!monitorAutoOpenPending || !monitorSendCommentInProgress) return@postDelayed
+                    val verifyRoot = rootInActiveWindow
+                    val stillVisible = verifyRoot != null &&
+                        verifyRoot.packageName?.toString() == TIKTOK_PACKAGE &&
+                        isMonitorCommentWindowVisible(verifyRoot)
+                    monitorSendCommentInProgress = false
+                    if (!stillVisible) {
+                        android.util.Log.i("GivvyMonitor", "Send comment coordinate fallback verified")
+                        toast("Monitor confirmed Send comment was activated by the fallback tap.")
+                    } else {
+                        android.util.Log.w("GivvyMonitor", "Send comment fallback completed but button remained visible; no retry")
+                        toast("Monitor sent one fallback tap, but TikTok did not confirm activation. No repeat tap; Monitor will continue watching.")
+                    }
+                }, 450L)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                monitorSendCommentInProgress = false
+                android.util.Log.w("GivvyMonitor", "Send comment coordinate fallback was cancelled")
+                toast("Monitor's one fallback tap was cancelled. No repeat tap; Monitor will continue watching.")
+            }
+        }, handler)
+        if (!accepted) {
+            monitorSendCommentInProgress = false
+            android.util.Log.w("GivvyMonitor", "Android rejected Send comment coordinate fallback")
+            toast("Android rejected Monitor's one fallback tap. No repeat tap; Monitor will continue watching.")
+        }
     }
 
     private fun isMonitorCommentWindowVisible(root: AccessibilityNodeInfo): Boolean {
