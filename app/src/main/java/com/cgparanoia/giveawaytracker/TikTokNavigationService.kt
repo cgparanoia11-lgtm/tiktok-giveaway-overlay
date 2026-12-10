@@ -1961,9 +1961,14 @@ class TikTokNavigationService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
         val eventPackage = event?.packageName?.toString()
-        val liveActive = eventPackage == TIKTOK_PACKAGE && isTikTokForeground() && isConfirmedTikTokLiveForCapture()
-        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
-            .putBoolean("tiktok_live_active", liveActive).apply()
+        if (eventPackage == TIKTOK_PACKAGE) {
+            val liveActive = isTikTokForeground() && isConfirmedTikTokLiveForCapture()
+            getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+                .putBoolean("tiktok_live_active", liveActive).apply()
+        } else if (!isTikTokForeground()) {
+            getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+                .putBoolean("tiktok_live_active", false).apply()
+        }
         // Check both event text and the live TikTok tree. Do not depend on a
         // particular accessibility event type being emitted for the banner.
         if (fetchRunning) {
