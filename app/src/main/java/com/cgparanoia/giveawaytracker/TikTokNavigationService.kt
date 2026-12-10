@@ -71,6 +71,11 @@ class TikTokNavigationService : AccessibilityService() {
                 beginFetch()
                 return
             }
+            if (intent?.action == ACTION_FETCH_STOP) {
+                if (fetchRunning) stopFetch("Fetch stopped manually. TikTok is staying on the current screen; HUD entries are preserved.")
+                else toast("Fetch is idle.")
+                return
+            }
             if (intent?.action != ACTION_NAVIGATE) return
             val name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty()
             if (name.isBlank()) {
@@ -96,7 +101,10 @@ class TikTokNavigationService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         isConnected = true
-        val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
+        val filter = IntentFilter(ACTION_NAVIGATE).apply {
+            addAction(ACTION_FETCH_START)
+            addAction(ACTION_FETCH_STOP)
+        }
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
             addAction(ACTION_FETCH_STOP_THRESHOLD_ALARM)
@@ -128,6 +136,7 @@ class TikTokNavigationService : AccessibilityService() {
         fetchedStreamNames.clear()
         targetName = ""
         fetchRunning = true
+        publishFetchState()
         step = Step.OPEN_INBOX
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
@@ -320,6 +329,7 @@ class TikTokNavigationService : AccessibilityService() {
     private fun stopFetch(message: String) {
         cancelFetchTimerTimeout()
         fetchRunning = false
+        publishFetchState()
         step = Step.IDLE
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
@@ -330,6 +340,11 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         fetchedStreamNames.clear()
         toast(message)
+    }
+
+    private fun publishFetchState() {
+        sendBroadcast(Intent(ACTION_FETCH_STATE).setPackage(packageName)
+            .putExtra(EXTRA_FETCH_RUNNING, fetchRunning))
     }
 
     private fun beginNavigation(name: String) {
@@ -1562,12 +1577,14 @@ class TikTokNavigationService : AccessibilityService() {
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
         fetchRunning = false
+        publishFetchState()
         step = Step.IDLE
     }
 
     override fun onDestroy() {
         isConnected = false
         fetchRunning = false
+        publishFetchState()
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(fetchControlReceiver) } catch (_: Exception) {}
@@ -1588,6 +1605,9 @@ class TikTokNavigationService : AccessibilityService() {
 
         const val ACTION_NAVIGATE = "com.cgparanoia.giveawaytracker.NAVIGATE_TIKTOK_STREAM"
         const val ACTION_FETCH_START = "com.cgparanoia.giveawaytracker.START_FETCH_AUTOMATION"
+        const val ACTION_FETCH_STOP = "com.cgparanoia.giveawaytracker.STOP_FETCH_AUTOMATION"
+        const val ACTION_FETCH_STATE = "com.cgparanoia.giveawaytracker.FETCH_AUTOMATION_STATE"
+        const val EXTRA_FETCH_RUNNING = "fetch_automation_running"
         const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
         const val ACTION_FETCH_STOP_THRESHOLD_ALARM = "com.cgparanoia.giveawaytracker.FETCH_STOP_THRESHOLD_ALARM"
         const val EXTRA_FETCH_STREAM_NAME = "fetch_stream_name"
