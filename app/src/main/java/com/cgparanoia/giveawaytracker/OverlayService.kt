@@ -53,6 +53,9 @@ private class GoblinHeaderArtView(context:Context):View(context) {
  }
 }
 
+internal const val ACTION_FETCH_AUTO_SELECT_SHORTEST =
+ "com.cgparanoia.giveawaytracker.FETCH_AUTO_SELECT_SHORTEST"
+
 class OverlayService : Service() {
  private lateinit var wm:WindowManager
  private var bubble:TextView?=null
@@ -187,6 +190,34 @@ class OverlayService : Service() {
    settings.edit().putBoolean("fetch_running",fetchRunningUi).apply()
    applyFetchButtonAppearance()
   }
+ }
+ private val fetchAutoSelectReceiver = object : BroadcastReceiver() {
+  override fun onReceive(context:Context?, intent:Intent?) {
+   if(intent?.action != ACTION_FETCH_AUTO_SELECT_SHORTEST)return
+   autoSelectShortestHudEntry()
+  }
+ }
+ private fun autoSelectShortestHudEntry() {
+  val now=SystemClock.elapsedRealtime()
+  active.forEach { it.millis=(it.deadlineElapsedRealtime-now).coerceAtLeast(0L) }
+  active.removeAll { it.millis<=0L }
+  // Select the actual shortest active timer. If its thumbnail is unavailable,
+  // do nothing rather than silently navigating to a different channel.
+  val selected=active.minByOrNull { it.millis }
+  if(selected==null) {
+   refresh()
+   GoblinNotice.show(this, "Fetch finished. No active HUD timers remain.", Toast.LENGTH_LONG)
+   return
+  }
+  if(selected.thumbnail==null) selected.thumbnail=loadThumbnail(normalizedName(selected.name))
+  refresh()
+  if(selected.thumbnail==null) {
+   GoblinNotice.show(this, "Fetch finished, but the shortest-timer stream has no thumbnail to select.", Toast.LENGTH_LONG)
+   return
+  }
+  GoblinNotice.show(this, "Fetch finished. Selecting ${selected.name}, the shortest remaining timer…", Toast.LENGTH_LONG)
+  // Use the same navigation action as tapping this row's thumbnail.
+  openStreamInTikTok(selected.name)
  }
  private fun applyFetchButtonAppearance() {
   fetchRunningUi=settings.getBoolean("fetch_running",fetchRunningUi)
@@ -371,6 +402,8 @@ class OverlayService : Service() {
  override fun onCreate(){ super.onCreate(); loadSettings(); fetchRunningUi=settings.getBoolean("fetch_running",false); wm=getSystemService(WINDOW_SERVICE) as WindowManager
   val fetchStateFilter=IntentFilter(TikTokNavigationService.ACTION_FETCH_STATE_CHANGED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(fetchStateReceiver,fetchStateFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(fetchStateReceiver,fetchStateFilter)
+  val autoSelectFilter=IntentFilter(ACTION_FETCH_AUTO_SELECT_SHORTEST)
+  if(Build.VERSION.SDK_INT>=33) registerReceiver(fetchAutoSelectReceiver,autoSelectFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(fetchAutoSelectReceiver,autoSelectFilter)
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
   val manualFilter=IntentFilter(ScreenCaptureService.ACTION_MANUAL_ADD_RESULT)
@@ -1406,6 +1439,6 @@ class OverlayService : Service() {
   }
   override fun onFinish(){}
  }.start()}
- override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchStateReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchStateReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchAutoSelectReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
