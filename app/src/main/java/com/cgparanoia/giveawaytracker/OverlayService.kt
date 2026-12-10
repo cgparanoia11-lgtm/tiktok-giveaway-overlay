@@ -61,6 +61,8 @@ class OverlayService : Service() {
  private var bubbleParams:WindowManager.LayoutParams?=null
  private var expanded=false
  private var settingsDialog:AlertDialog?=null
+ private var fetchRunningUi=false
+ private var fetchStatusView:TextView?=null
  private var opacity=210
  private var panelWidth=300
  private var panelHeight=420
@@ -177,6 +179,26 @@ class OverlayService : Service() {
    }
    Toast.makeText(this@OverlayService,"Added $name",Toast.LENGTH_SHORT).show()
    refresh()
+  }
+ }
+ private val fetchStateReceiver = object : BroadcastReceiver() {
+  override fun onReceive(context:Context?, intent:Intent?) {
+   fetchRunningUi=intent?.getBooleanExtra(TikTokNavigationService.EXTRA_FETCH_RUNNING,false) ?: false
+   settings.edit().putBoolean("fetch_running",fetchRunningUi).apply()
+   applyFetchButtonAppearance()
+  }
+ }
+ private fun applyFetchButtonAppearance() {
+  fetchRunningUi=settings.getBoolean("fetch_running",fetchRunningUi)
+  val view=fetchStatusView ?: return
+  view.text=if(fetchRunningUi)"Stop" else "Fetch"
+  view.contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
+  view.setTextColor(if(fetchRunningUi)Color.WHITE else 0xFF17300B.toInt())
+  view.background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+   if(fetchRunningUi) intArrayOf(0xFFFF8A80.toInt(),0xFFE53935.toInt(),0xFFB71C1C.toInt())
+   else intArrayOf(0xFFD5FF85.toInt(),0xFF8FF52D.toInt(),0xFF4DAD16.toInt())).apply {
+   cornerRadius=dp(5).toFloat()
+   setStroke(dp(1),if(fetchRunningUi)0xFFFFB4AB.toInt() else 0xFFCCFF8A.toInt())
   }
  }
  private val timerReceiver = object : BroadcastReceiver() {
@@ -347,7 +369,9 @@ class OverlayService : Service() {
   return normalizedName(first)==normalizedName(second)
  }
 
- override fun onCreate(){ super.onCreate(); loadSettings(); wm=getSystemService(WINDOW_SERVICE) as WindowManager
+ override fun onCreate(){ super.onCreate(); loadSettings(); fetchRunningUi=settings.getBoolean("fetch_running",false); wm=getSystemService(WINDOW_SERVICE) as WindowManager
+  val fetchStateFilter=IntentFilter(TikTokNavigationService.ACTION_FETCH_STATE_CHANGED)
+  if(Build.VERSION.SDK_INT>=33) registerReceiver(fetchStateReceiver,fetchStateFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(fetchStateReceiver,fetchStateFilter)
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
   val manualFilter=IntentFilter(ScreenCaptureService.ACTION_MANUAL_ADD_RESULT)
@@ -420,8 +444,10 @@ class OverlayService : Service() {
    isClickable=false
    isFocusable=false
   }
+  fetchStatusView=fetchVisual
+  applyFetchButtonAppearance()
   val fetch=FrameLayout(this).apply {
-   contentDescription="Start Fetch automation"
+   contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
    minimumWidth=dp(48)
    minimumHeight=dp(48)
    isClickable=true
@@ -446,6 +472,11 @@ class OverlayService : Service() {
     false
    }
    setOnClickListener {
+    if(fetchRunningUi) {
+     Toast.makeText(this@OverlayService,"Stopping Fetch…",Toast.LENGTH_SHORT).show()
+     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP).setPackage(packageName))
+     return@setOnClickListener
+    }
     if(!TikTokNavigationService.isConnected) {
      Toast.makeText(this@OverlayService,"Enable Givvy Goblin's TikTok navigation Accessibility service to use Fetch.",Toast.LENGTH_LONG).show()
      return@setOnClickListener
@@ -1372,6 +1403,6 @@ class OverlayService : Service() {
   }
   override fun onFinish(){}
  }.start()}
- override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(manualAddReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchStateReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
