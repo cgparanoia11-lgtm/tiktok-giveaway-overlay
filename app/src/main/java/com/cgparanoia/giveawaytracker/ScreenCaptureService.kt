@@ -237,14 +237,18 @@ class ScreenCaptureService : Service() {
                                     .putExtra(EXTRA_CAPTURED_AT,capturedAt)
                                 sendBroadcast(response)
                             }
+                            // Duplicate comparison is independent of HUD capture/name stabilization.
+                            // Probe as soon as this frame has a usable raw creator candidate;
+                            // the navigation service still requires a first-four-character +
+                            // thumbnail match on two consecutive candidates before skipping.
                             if (prefs.getBoolean("fetch_running", false) &&
-                                nameConfirmedForThisFrame && !candidateIsDifferentChannel && candidate.isNotBlank()) {
+                                candidate.isNotBlank() && candidateKey.length >= 4) {
                                 val probeThumbnail = createStreamerThumbnail(
                                     bitmap, fullResult, candidate, width, height, target
                                 )
                                 if (probeThumbnail != null) {
                                     sendBroadcast(Intent(ACTION_FETCH_DUPLICATE_CANDIDATE).setPackage(packageName)
-                                        .putExtra(EXTRA_STREAMER, name)
+                                        .putExtra(EXTRA_STREAMER, candidate)
                                         .putExtra(EXTRA_THUMBNAIL, probeThumbnail))
                                 }
                             }
