@@ -985,7 +985,8 @@ class OverlayService : Service() {
    closeCarouselTargeting()
   },LinearLayout.LayoutParams(0,dp(48),1f).apply { rightMargin=dp(8) })
   buttonRow.addView(targetingButton("Lock Stream Area",true) {
-   val b=selection.normalizedBounds()
+   // Save the selected box in full-display coordinates, matching MediaProjection.
+   val b=selection.screenNormalizedBounds()
    settings.edit().putInt("stream_target_left",b[0]).putInt("stream_target_top",b[1])
     .putInt("stream_target_right",b[2]).putInt("stream_target_bottom",b[3])
     .putBoolean("stream_target_saved",true).apply()
@@ -1045,6 +1046,20 @@ class OverlayService : Service() {
    return true
   }
   fun normalizedBounds():IntArray=intArrayOf((l*10000).toInt(),(t*10000).toInt(),(r*10000).toInt(),(b*10000).toInt())
+  fun screenNormalizedBounds():IntArray {
+   val location=IntArray(2)
+   getLocationOnScreen(location)
+   val metrics=android.util.DisplayMetrics()
+   @Suppress("DEPRECATION")
+   (getContext().getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
+   val sw=metrics.widthPixels.coerceAtLeast(1).toFloat()
+   val sh=metrics.heightPixels.coerceAtLeast(1).toFloat()
+   val left=location[0]+l*width
+   val top=location[1]+t*height
+   val right=location[0]+r*width
+   val bottom=location[1]+b*height
+   return intArrayOf((left/sw*10000f).toInt().coerceIn(0,10000),(top/sh*10000f).toInt().coerceIn(0,10000),(right/sw*10000f).toInt().coerceIn(0,10000),(bottom/sh*10000f).toInt().coerceIn(0,10000))
+  }
  }
  private fun showInfoDialog() {
   val content=LinearLayout(this).apply {

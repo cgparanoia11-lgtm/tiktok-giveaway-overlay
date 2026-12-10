@@ -52,6 +52,9 @@ class ScreenCaptureService : Service() {
     // Hold a newly detected streamer until its own countdown is readable.
     private var pendingEntryName = ""
     private var pendingEntrySince = 0L
+    private var pendingTimerCandidateKey = ""
+    private var pendingTimerSeconds = -1
+    private var pendingTimerAt = 0L
     // Timestamp the request so only a screen frame captured after the tap can answer it.
     @Volatile private var manualAddRequestedAt = 0L
     private val manualAddReceiver = object : BroadcastReceiver() {
@@ -168,6 +171,13 @@ class ScreenCaptureService : Service() {
                 } else if (target == null) {
                     findStreamerName(fullResult, width, height, null)
                 } else ""
+                            val candidateKey=normalizeChannelName(candidate)
+                            if(candidateKey.isNotBlank()) {
+                                val samePendingCandidate=pendingTimerCandidateKey.isNotBlank() && namesLikelySameChannel(pendingTimerCandidateKey,candidateKey)
+                                if(!samePendingCandidate) { pendingTimerSeconds=-1; pendingTimerAt=0L }
+                                pendingTimerCandidateKey=candidateKey
+                                if(detectedSeconds!=null) { pendingTimerSeconds=detectedSeconds; pendingTimerAt=now }
+                            }
                             val name=if(target!=null && candidate.isBlank()) {
                                 resetStreamerNameStabilizer()
                                 ""
@@ -192,7 +202,6 @@ class ScreenCaptureService : Service() {
                                     android.graphics.Rect(0, 0, streamBitmap.width, streamBitmap.height)
                                 )
                             } else null
-                            val candidateKey=normalizeChannelName(candidate)
                             val stableKey=normalizeChannelName(name)
         
                             // During a channel switch the name stabilizer intentionally holds
@@ -204,6 +213,12 @@ class ScreenCaptureService : Service() {
                             val nameConfirmedForThisFrame=candidateKey.isNotBlank() &&
                                 stableKey.isNotBlank() &&
                                 namesLikelySameChannel(candidateKey,stableKey)
+                            val pendingTimerAge=now-pendingTimerAt
+                            val recentCandidateTimer=if(pendingTimerCandidateKey.isNotBlank() &&
+                                namesLikelySameChannel(pendingTimerCandidateKey,candidateKey) &&
+                                pendingTimerSeconds>0 && pendingTimerAge in 0L..5000L) {
+                                (pendingTimerSeconds-(pendingTimerAge/1000L).toInt()).takeIf { it>0 }
+                            } else null
         
                             // Only refresh the occlusion fallback when the visible name agrees
                             // with the stabilized channel. This prevents another Live's timer
@@ -230,7 +245,7 @@ class ScreenCaptureService : Service() {
                             val seconds=when {
                                 candidateIsDifferentChannel -> null
                                 !nameConfirmedForThisFrame -> null
-                                isNewEntry -> detectedSeconds
+                                isNewEntry -> detectedSeconds ?: recentCandidateTimer
                                 else -> detectedSeconds ?: estimateOccludedTimer(now)
                             }
                             // Manual add is answered from a newly captured frame and the same
