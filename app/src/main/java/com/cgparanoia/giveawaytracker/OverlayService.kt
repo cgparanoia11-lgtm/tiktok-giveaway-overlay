@@ -56,6 +56,7 @@ private class GoblinHeaderArtView(context:Context):View(context) {
 internal const val ACTION_FETCH_AUTO_SELECT_SHORTEST =
  "com.cgparanoia.giveawaytracker.FETCH_AUTO_SELECT_SHORTEST"
 
+// Build 380 keeps Fetch shutdown handling and main-alert cooldown isolated from scanning.
 class OverlayService : Service() {
  private lateinit var wm:WindowManager
  private var bubble:TextView?=null
