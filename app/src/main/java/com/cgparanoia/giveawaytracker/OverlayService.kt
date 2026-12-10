@@ -429,6 +429,23 @@ class OverlayService : Service() {
    isFocusable=true
    addView(fetchVisual,FrameLayout.LayoutParams(
     WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,Gravity.CENTER))
+   // Keep the entire 48dp Fetch surface clickable and visibly press the artwork
+   // while the user touches anywhere inside that surface.
+   setOnTouchListener { _, event ->
+    when(event.action) {
+     MotionEvent.ACTION_DOWN -> {
+      fetchVisual.animate().cancel()
+      fetchVisual.animate().scaleX(0.90f).scaleY(0.90f)
+       .translationY(dp(1).toFloat()).setDuration(70L).start()
+     }
+     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+      fetchVisual.animate().cancel()
+      fetchVisual.animate().scaleX(1f).scaleY(1f)
+       .translationY(0f).setDuration(90L).start()
+     }
+    }
+    false
+   }
    setOnClickListener {
     if(!TikTokNavigationService.isConnected) {
      Toast.makeText(this@OverlayService,"Enable Givvy Goblin's TikTok navigation Accessibility service to use Fetch.",Toast.LENGTH_LONG).show()

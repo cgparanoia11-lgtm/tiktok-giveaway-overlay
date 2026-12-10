@@ -260,7 +260,16 @@ class TikTokNavigationService : AccessibilityService() {
             else Triple(normalize(nodeText(node)), nodeText(node), bounds)
         }.distinctBy { it.first }
             .sortedWith(compareBy<Triple<String, String, Rect>> { it.third.left }.thenBy { it.third.top })
-        val first = candidates.firstOrNull()
+        // Prefer the creator whose label is closest to (but still left of)
+        // the carousel center. If no label is left of center, choose the nearest
+        // visible candidate rather than jumping to the far-left edge.
+        val carouselCenterX = target.centerX()
+        val first = candidates
+            .filter { it.third.centerX() < carouselCenterX }
+            .maxByOrNull { it.third.centerX() }
+            ?: candidates.minByOrNull {
+                kotlin.math.abs(it.third.centerX() - carouselCenterX)
+            }
         if (first == null) {
             if (attempt < 20) handler.postDelayed({ fetchSelectFirstVisibleStream(attempt + 1) }, 400L)
             else stopFetch("No stream name was found inside Carousel Swipe Location. Adjust the target box and retry.")
@@ -280,7 +289,7 @@ class TikTokNavigationService : AccessibilityService() {
             }
         }, handler)
         if (!accepted) stopFetch("Android rejected the first-stream selection gesture.")
-        else toast("Opening the first visible LIVE stream: ${first.second}")
+        else toast("Opening the LIVE stream just left of carousel center: ${first.second}")
     }
 
     private fun stopFetch(message: String) {
