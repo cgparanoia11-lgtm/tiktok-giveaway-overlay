@@ -22,6 +22,9 @@ import android.widget.Toast
 class TikTokNavigationService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var targetName = ""
+    // Set only for a main-alarm Monitor navigation; manual thumbnail navigation is unaffected.
+    private var monitorAutoOpenPending = false
+    private var monitorTimerTapInProgress = false
     private var pendingIdentityName = ""
     private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
@@ -62,7 +65,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
-    private enum class Step { IDLE, OPEN_INBOX, FETCH_VERIFY_LIVE, FETCH_WAIT_TIMER, FETCH_ADVANCING, FETCH_SETTLING_NEXT_LIVE, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
+    private enum class Step { IDLE, OPEN_INBOX, FETCH_VERIFY_LIVE, FETCH_WAIT_TIMER, FETCH_ADVANCING, FETCH_SETTLING_NEXT_LIVE, MONITOR_WAIT_TIMER, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
 
     private val identityReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -87,6 +90,8 @@ class TikTokNavigationService : AccessibilityService() {
                 toast("No stream name is available")
                 return
             }
+            monitorAutoOpenPending = intent.getBooleanExtra(EXTRA_MONITOR_AUTO_OPEN, false)
+            monitorTimerTapInProgress = false
             toast("Goblin navigation received: $name")
             beginNavigation(name)
         }
@@ -106,10 +111,13 @@ class TikTokNavigationService : AccessibilityService() {
                 ACTION_FETCH_RECOMMENDED_LIVE_BANNER -> if (fetchRunning) {
                     stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
                 }
-                ScreenCaptureService.ACTION_TIMER_DETECTED -> onFetchTransferDetected(
-                    intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
-                    intent.getBooleanExtra(ScreenCaptureService.EXTRA_PINK_GIVEAWAY_BAG, false)
-                )
+                ScreenCaptureService.ACTION_TIMER_DETECTED -> {
+                    handleMonitorTimerDetected(intent)
+                    onFetchTransferDetected(
+                        intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
+                        intent.getBooleanExtra(ScreenCaptureService.EXTRA_PINK_GIVEAWAY_BAG, false)
+                    )
+                }
                 ACTION_FETCH_STOP -> if (fetchRunning) {
                     stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
@@ -938,7 +946,7 @@ class TikTokNavigationService : AccessibilityService() {
         return roomSignals >= 2 || (liveLabelVisible && roomSignals >= 1)
     }
 
-    private fun verifySavedLiveOrFallback(handle: String) {
+    private fun verifySavedLiveOrFallback(handle: String, attempt: Int = 0) {
         if (step != Step.OPEN_SAVED_LIVE) return
         val root = rootInActiveWindow
         val labels = if (root == null) emptyList() else findNodes(root) { true }.map { nodeText(it).lowercase() }
@@ -949,8 +957,9 @@ class TikTokNavigationService : AccessibilityService() {
         val roomSignals = listOf("comment", "gift", "share", "send", "viewer")
             .count { signal -> allText.contains(signal) }
         if (isTikTokForeground() && nameVisible && roomSignals >= 2) {
-            step = Step.IDLE
-            toast("You're in $targetName's LIVE. Timers are still running.")
+            onMonitorNavigationLiveConfirmed("You're in $targetName's LIVE. Timers are still running.")
+        } else if (monitorAutoOpenPending && attempt < 30 && isTikTokForeground()) {
+            handler.postDelayed({ verifySavedLiveOrFallback(handle, attempt + 1) }, 500L)
         } else {
             toast("Saved link didn't verify as the correct LIVE; trying TikTok search")
             beginSearchNavigation(alreadyBackedOut = true)
@@ -1858,7 +1867,7 @@ class TikTokNavigationService : AccessibilityService() {
         return false
     }
 
-    private fun verifyLiveOpened() {
+    private fun verifyLiveOpened(attempt: Int = 0) {
         if (!isTikTokForeground()) {
             fail("TikTok left the foreground; couldn't confirm the LIVE opened")
             return
@@ -1874,11 +1883,61 @@ class TikTokNavigationService : AccessibilityService() {
         val liveRoomSignals = listOf("comment", "gift", "share", "send", "viewer")
             .count { signal -> allText.contains(signal) }
         if (nameVisible && liveRoomSignals >= 2) {
-            step = Step.IDLE
-            toast("You're in $targetName's LIVE. Givvy Goblin timers are still running.")
+            onMonitorNavigationLiveConfirmed("You're in $targetName's LIVE. Givvy Goblin timers are still running.")
+        } else if (monitorAutoOpenPending && attempt < 30 && isTikTokForeground()) {
+            // TikTok can finish its transition after the initial verification delay.
+            handler.postDelayed({ verifyLiveOpened(attempt + 1) }, 500L)
         } else {
             fail("TikTok was opened, but I couldn't verify $targetName's LIVE. Check the screen before continuing.")
         }
+    }
+
+    private fun onMonitorNavigationLiveConfirmed(message: String) {
+        if (!monitorAutoOpenPending) {
+            step = Step.IDLE
+            toast(message)
+            return
+        }
+        step = Step.MONITOR_WAIT_TIMER
+        monitorTimerTapInProgress = false
+        toast("$targetName's LIVE is open. Waiting for the giveaway timer on the stream…")
+    }
+
+    private fun handleMonitorTimerDetected(intent: Intent) {
+        if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER || monitorTimerTapInProgress) return
+        if (!isTikTokForeground()) return
+        val detectedName = intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty()
+        if (normalize(detectedName) != normalize(targetName)) return
+        val left = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_LEFT, -1)
+        val top = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_TOP, -1)
+        val right = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_RIGHT, -1)
+        val bottom = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_BOTTOM, -1)
+        if (left < 0 || top < 0 || right <= left || bottom <= top) return
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        val timerBounds = Rect(left, top, right, bottom)
+        if (!Rect.intersects(screen, timerBounds)) return
+        val x = timerBounds.centerX().toFloat()
+        val y = timerBounds.centerY().toFloat()
+        val path = Path().apply { moveTo(x, y) }
+        val tap = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 85L)).build()
+        monitorTimerTapInProgress = true
+        val accepted = dispatchGesture(tap, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                monitorTimerTapInProgress = false
+                monitorAutoOpenPending = false
+                step = Step.IDLE
+                toast("Tapped $targetName's actual on-stream giveaway timer.")
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                monitorTimerTapInProgress = false
+                // Keep waiting; the next OCR timer frame will provide a fresh target.
+            }
+        }, handler)
+        if (!accepted) monitorTimerTapInProgress = false
     }
 
     private fun clickHeaderNode(node: AccessibilityNodeInfo): Boolean {
@@ -1939,6 +1998,8 @@ class TikTokNavigationService : AccessibilityService() {
         publishFetchState(false)
         fetchedStreamNames.clear()
         step = Step.IDLE
+        monitorAutoOpenPending = false
+        monitorTimerTapInProgress = false
         softScanPollingActive = false
         handler.removeCallbacks(softScanPollRunnable)
         softScanCandidateFound = false
@@ -1970,6 +2031,8 @@ class TikTokNavigationService : AccessibilityService() {
             coldLaunchPending = false
             coldLaunchHandoffStarted = false
             step = Step.IDLE
+            monitorAutoOpenPending = false
+            monitorTimerTapInProgress = false
             toast("Goblin sequence cancelled by Back")
             return true
         }
@@ -2088,6 +2151,7 @@ class TikTokNavigationService : AccessibilityService() {
         const val ACTION_FETCH_RECOMMENDED_LIVE_BANNER = "com.cgparanoia.giveawaytracker.FETCH_RECOMMENDED_LIVE_BANNER"
         const val ACTION_CAPTURE_IDENTITY = "com.cgparanoia.giveawaytracker.CAPTURE_STREAM_IDENTITY"
         const val EXTRA_NAME = "stream_name"
+        const val EXTRA_MONITOR_AUTO_OPEN = "monitor_auto_open_giveaway"
         private const val TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
     }
 }
