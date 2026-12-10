@@ -1,4 +1,5 @@
 name: Build Android APK
+# Rebuild the Stream Targeting UI polish on the isolated feature branch.
 # V2 Goblin uses a persistent signing key so builds install as in-place updates.
 on:
   workflow_dispatch:
