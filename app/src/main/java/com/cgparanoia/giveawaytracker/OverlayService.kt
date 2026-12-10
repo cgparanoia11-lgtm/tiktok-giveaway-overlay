@@ -66,7 +66,7 @@ class OverlayService : Service() {
  private var expanded=false
  private var settingsDialog:AlertDialog?=null
  private var fetchRunningUi=false
- private var fetchStatusView:TextView?=null
+ private var fetchStatusView:ImageView?=null
  private var opacity=210
  private var panelWidth=300
  private var panelHeight=420
@@ -183,15 +183,9 @@ class OverlayService : Service() {
  private fun applyFetchButtonAppearance() {
   fetchRunningUi=settings.getBoolean("fetch_running",fetchRunningUi)
   val view=fetchStatusView ?: return
-  view.text=if(fetchRunningUi)"Stop" else "Fetch"
   view.contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
-  view.setTextColor(if(fetchRunningUi)Color.WHITE else 0xFF17300B.toInt())
-  view.background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-   if(fetchRunningUi) intArrayOf(0xFFFF8A80.toInt(),0xFFE53935.toInt(),0xFFB71C1C.toInt())
-   else intArrayOf(0xFFD5FF85.toInt(),0xFF8FF52D.toInt(),0xFF4DAD16.toInt())).apply {
-   cornerRadius=dp(5).toFloat()
-   setStroke(dp(1),if(fetchRunningUi)0xFFFFB4AB.toInt() else 0xFFCCFF8A.toInt())
-  }
+  // Keep the startup goblin artwork; slightly dim it while Fetch is active.
+  view.alpha=if(fetchRunningUi)0.82f else 1f
  }
  private val timerReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
@@ -423,62 +417,53 @@ class OverlayService : Service() {
   val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(10),dp(6),0,dp(10)); background=rounded(0xFF202432.toInt(),opacity) }
   val toolbar=FrameLayout(this).apply { minimumHeight=dp(53); setPadding(0,0,0,dp(3)) }
   val toolbarContent=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
-  // Keep the Fetch pill visually compact, but give it a full-size 48dp touch target.
-  val fetchVisual=TextView(this).apply {
-   text="Fetch"; textSize=6.5f; gravity=Gravity.CENTER
-   typeface=android.graphics.Typeface.create("sans-serif-black",android.graphics.Typeface.BOLD)
-   setTextColor(0xFF17300B.toInt()); setPadding(dp(6),dp(3),dp(6),dp(3))
-   background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-    intArrayOf(0xFFD5FF85.toInt(),0xFF8FF52D.toInt(),0xFF4DAD16.toInt())).apply {
-    cornerRadius=dp(5).toFloat(); setStroke(dp(1),0xFFCCFF8A.toInt())
+  // Reuse the exact goblin artwork shown on the startup screen.
+   val fetchVisual=ImageView(this).apply {
+    setImageBitmap(assets.open("goblin_start_button.png").use {
+     BitmapFactory.decodeStream(it)
+    })
+    scaleType=ImageView.ScaleType.FIT_CENTER
+    isClickable=false
+    isFocusable=false
+    contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
    }
-   isClickable=false
-   isFocusable=false
-  }
-  fetchStatusView=fetchVisual
-  applyFetchButtonAppearance()
-  val fetch=FrameLayout(this).apply {
-   contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
-   minimumWidth=dp(53)
-   minimumHeight=dp(53)
-   isClickable=true
-   isFocusable=true
-   fetchVisual.scaleX=1.1f
-   fetchVisual.scaleY=1.1f
-   addView(fetchVisual,FrameLayout.LayoutParams(
-    WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,Gravity.CENTER))
-   // Keep the entire 48dp Fetch surface clickable and visibly press the artwork
-   // while the user touches anywhere inside that surface.
-   setOnTouchListener { _, event ->
-    when(event.action) {
-     MotionEvent.ACTION_DOWN -> {
-      fetchVisual.animate().cancel()
-      fetchVisual.animate().scaleX(0.99f).scaleY(0.99f)
-       .translationY(dp(1).toFloat()).setDuration(70L).start()
+   fetchStatusView=fetchVisual
+   applyFetchButtonAppearance()
+   val fetch=FrameLayout(this).apply {
+    contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
+    minimumWidth=dp(112)
+    minimumHeight=dp(53)
+    isClickable=true
+    isFocusable=true
+    addView(fetchVisual,FrameLayout.LayoutParams(dp(112),dp(44),Gravity.CENTER))
+    setOnTouchListener { _, event ->
+     when(event.action) {
+      MotionEvent.ACTION_DOWN -> {
+       fetchVisual.animate().cancel()
+       fetchVisual.animate().scaleX(0.96f).scaleY(0.96f).setDuration(70L).start()
+      }
+      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+       fetchVisual.animate().cancel()
+       fetchVisual.animate().scaleX(1f).scaleY(1f).setDuration(90L).start()
+      }
      }
-     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-      fetchVisual.animate().cancel()
-      fetchVisual.animate().scaleX(1.1f).scaleY(1.1f)
-       .translationY(0f).setDuration(90L).start()
+     false
+    }
+    setOnClickListener {
+     if(fetchRunningUi) {
+      GoblinNotice.show(this@OverlayService, "Stopping Fetch…", Toast.LENGTH_SHORT)
+      sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP).setPackage(packageName))
+      return@setOnClickListener
      }
+     if(!TikTokNavigationService.isConnected) {
+      GoblinNotice.show(this@OverlayService, "Enable Givvy Goblin's TikTok navigation Accessibility service to use Fetch.", Toast.LENGTH_LONG)
+      return@setOnClickListener
+     }
+     GoblinNotice.show(this@OverlayService, "Fetch requested…", Toast.LENGTH_SHORT)
+     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName))
     }
-    false
    }
-   setOnClickListener {
-    if(fetchRunningUi) {
-     GoblinNotice.show(this@OverlayService, "Stopping Fetch…", Toast.LENGTH_SHORT)
-     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP).setPackage(packageName))
-     return@setOnClickListener
-    }
-    if(!TikTokNavigationService.isConnected) {
-     GoblinNotice.show(this@OverlayService, "Enable Givvy Goblin's TikTok navigation Accessibility service to use Fetch.", Toast.LENGTH_LONG)
-     return@setOnClickListener
-    }
-    GoblinNotice.show(this@OverlayService, "Fetch requested…", Toast.LENGTH_SHORT)
-    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName))
-   }
-  }
-  val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
+   val settings=TextView(this).apply { text="⚙"; textSize=22f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),dp(2),dp(10),dp(2)); contentDescription="Settings"; setOnClickListener { showSettings() } }
   val minimize=TextView(this).apply { text="−"; textSize=24f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10),0,dp(10),0); contentDescription="Minimize overlay"; setOnClickListener { collapse() } }
   val dragHandleLeft=View(this).apply { contentDescription="Drag left blank toolbar space to move overlay"; minimumHeight=dp(53) }
   val dragHandleRight=View(this).apply { contentDescription="Drag right blank toolbar space to move overlay"; minimumHeight=dp(53) }
@@ -487,11 +472,12 @@ class OverlayService : Service() {
   toolbarContent.addView(minimize)
   toolbarContent.addView(settings)
   toolbar.addView(toolbarContent,FrameLayout.LayoutParams(-1,dp(53)))
-  toolbar.addView(fetch,FrameLayout.LayoutParams(dp(53),dp(53),Gravity.TOP or Gravity.START))
-  // Position Fetch at the midpoint between the HUD's left edge and the
-  // minimize control, while preserving its existing 10% visual enlargement.
+  toolbar.addView(fetch,FrameLayout.LayoutParams(dp(112),dp(53),Gravity.TOP or Gravity.START))
+  // Center the goblin artwork halfway between the HUD's left edge and the
+  // center of the Minimize control (not at Minimize's left edge).
   toolbar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-   fetch.x=(minimize.left-fetch.width/2f).coerceAtLeast(0f)
+   val minimizeCenter=minimize.left+minimize.width/2f
+   fetch.x=(minimizeCenter/2f-fetch.width/2f).coerceAtLeast(0f)
   }
   box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
