@@ -108,15 +108,14 @@ class OverlayService : Service() {
  }
  private var ticker:CountDownTimer?=null
  private var lastAlertAt=0L
- private val pendingMainAlerts=mutableListOf<Entry>()
  // The main alert cooldown follows the selected threshold, measured from the
  // moment a main alarm is actually started—not when a timer first crosses it.
  private fun canFireMainAlertNow():Boolean {
-  val cooldownMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
+  val cooldownMs=(settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)+5)*1000L
   val now=SystemClock.elapsedRealtime()
   return lastAlertAt==0L || now-lastAlertAt>=cooldownMs
  }
- data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var mainAlertPending:Boolean=false,var deadlineElapsedRealtime:Long=SystemClock.elapsedRealtime()+millis)
+ data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var deadlineElapsedRealtime:Long=SystemClock.elapsedRealtime()+millis)
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun loadThumbnail(key:String):Bitmap? {
   return try {
@@ -273,60 +272,36 @@ class OverlayService : Service() {
  // while requiring a substantial exact prefix to avoid merging unrelated users.
  private fun maybeFireAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
   val thresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
-  // Once below threshold, remain eligible until the cooldown allows the alarm.
-  // This also covers a newly detected timer that is already under threshold.
-  val eligible=(isNewEntry && newMillis<=thresholdMs) || newMillis<=thresholdMs
-  if(!eligible || entry.alertFired)return
+  // Fire only when this stream first reaches the configured threshold.
+  // A stream discovered already below threshold is treated as having reached it.
+  val reachedThreshold=(isNewEntry && newMillis<=thresholdMs) ||
+   (previousMillis>thresholdMs && newMillis<=thresholdMs)
+  if(!reachedThreshold || entry.alertFired)return
+
+  // Consume this stream's one main-alert opportunity immediately. If the global
+  // cooldown is active, skip it permanently—never queue or replay it later.
+  entry.alertFired=true
+
   val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
-  // Respect mute/disabled settings without leaving a surprise alert queued.
-  if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled)) {
-   entry.alertFired=true
-   entry.mainAlertPending=false
-   pendingMainAlerts.remove(entry)
-   return
+  if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled))return
+
+  // One global cooldown applies to all streams. It starts only for an alert
+  // that is actually allowed to play, and lasts threshold + five seconds.
+  if(!canFireMainAlertNow())return
+
+  // Monitor follows accepted main alarms only; critical alarms never reach this path.
+  if(settings.getBoolean("monitor_enabled",false)) openStreamInTikTok(entry.name)
+  // Only interrupt an active Fetch when the main threshold alert actually fires.
+  if(settings.getBoolean("fetch_threshold_enabled",false) &&
+     settings.getBoolean("fetch_running",fetchRunningUi)) {
+   sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_THRESHOLD_ALERT)
+    .setPackage(packageName)
+    .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_STREAM_NAME,entry.name))
   }
-  if(!entry.mainAlertPending) {
-   entry.mainAlertPending=true
-   pendingMainAlerts.add(entry)
-  }
-  tryFirePendingMainAlerts()
- }
- private fun tryFirePendingMainAlerts() {
-  val iterator=pendingMainAlerts.iterator()
-  while(iterator.hasNext()) {
-   val entry=iterator.next()
-   if(entry.alertFired) {
-    entry.mainAlertPending=false
-    iterator.remove()
-    continue
-   }
-   val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
-   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
-   if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled)) {
-    entry.alertFired=true
-    entry.mainAlertPending=false
-    iterator.remove()
-    continue
-   }
-   // Do not consume the cooldown until an alarm is actually started.
-   if(!canFireMainAlertNow())continue
-   // Monitor follows accepted main alarms only; critical alarms never reach this path.
-   if(settings.getBoolean("monitor_enabled",false)) openStreamInTikTok(entry.name)
-   // Only interrupt an active Fetch when the main threshold alert actually fires.
-   if(settings.getBoolean("fetch_threshold_enabled",false) &&
-      settings.getBoolean("fetch_running",fetchRunningUi)) {
-    sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_THRESHOLD_ALERT)
-     .setPackage(packageName)
-     .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_STREAM_NAME,entry.name))
-   }
-   if(soundEnabled) playMainAlertSound()
-   if(vibrationEnabled) vibrateMainAlert()
-   lastAlertAt=SystemClock.elapsedRealtime()
-   entry.alertFired=true
-   entry.mainAlertPending=false
-   iterator.remove()
-  }
+  if(soundEnabled) playMainAlertSound()
+  if(vibrationEnabled) vibrateMainAlert()
+  lastAlertAt=SystemClock.elapsedRealtime()
  }
  private fun maybeFireCriticalAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
   if(!settings.getBoolean("critical_timer_enabled",false) || entry.criticalAlertFired)return
@@ -1471,8 +1446,6 @@ class OverlayService : Service() {
     maybeFireAlert(entry,previousMillis,nextMillis,false)
     maybeFireCriticalAlert(entry,previousMillis,nextMillis,false)
    }
-   // Pending main alerts survive timer-row removal and fire as soon as cooldown expires.
-   tryFirePendingMainAlerts()
    // Remove completed channels immediately; no expired rows are retained.
    active.removeAll{it.millis<=0}
    refresh()
