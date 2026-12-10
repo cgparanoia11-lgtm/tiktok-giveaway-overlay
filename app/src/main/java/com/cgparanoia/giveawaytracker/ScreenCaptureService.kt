@@ -371,7 +371,7 @@ class ScreenCaptureService : Service() {
         width: Int,
         height: Int
     ): Boolean {
-        val timerPattern = Regex("""(?<!\\d)([0-5]?\\d)\\s*[:：]\\s*([0-5]\\d)(?!\\d)""")
+        val timerPattern = Regex("""(?<!\d)([0-5]?\d)\s*[:：]\s*([0-5]\d)(?!\d)""")
         val timerBounds = result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val bounds = line.boundingBox ?: return@mapNotNull null
