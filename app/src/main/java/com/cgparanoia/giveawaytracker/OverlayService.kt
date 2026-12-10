@@ -153,7 +153,6 @@ class OverlayService : Service() {
    manualAddPending=false
    manualAddHandler.removeCallbacks(manualAddTimeout)
    val name=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
-   if(!settings.getBoolean("tiktok_live_active",false))return
    val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
    val capturedAt=intent?.getLongExtra(ScreenCaptureService.EXTRA_CAPTURED_AT,SystemClock.elapsedRealtime())
     ?: SystemClock.elapsedRealtime()
