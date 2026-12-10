@@ -1607,7 +1607,15 @@ class OverlayService : Service() {
     maybeFireCriticalAlert(entry,previousMillis,nextMillis,false)
    }
    // Remove completed channels immediately; no expired rows are retained.
-   active.removeAll{it.millis<=0}
+   // Notify navigation only for timer-driven expiry, never manual HUD removal.
+   val expiredEntries=active.filter { it.millis<=0L }
+   active.removeAll { it.millis<=0L }
+   expiredEntries.forEach { entry ->
+    val name=entry.name.trim()
+    if(name.isNotBlank()) sendBroadcast(Intent(TikTokNavigationService.ACTION_HUD_TIMER_EXPIRED)
+     .setPackage(packageName)
+     .putExtra(TikTokNavigationService.EXTRA_HUD_EXPIRED_STREAM_NAME,name))
+   }
    refresh()
   }
   override fun onFinish(){}
