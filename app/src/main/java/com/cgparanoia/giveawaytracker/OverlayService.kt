@@ -262,6 +262,13 @@ class OverlayService : Service() {
   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
   if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled))return
   if(!canFireAlertNow())return
+  // Only interrupt an active Fetch when the main threshold alert actually fires.
+  if(settings.getBoolean("fetch_threshold_enabled",false) &&
+     settings.getBoolean("fetch_running",fetchRunningUi)) {
+   sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_THRESHOLD_ALERT)
+    .setPackage(packageName)
+    .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_STREAM_NAME,entry.name))
+  }
   if(soundEnabled) playMainAlertSound()
   if(vibrationEnabled) vibrateMainAlert()
  }
@@ -559,7 +566,7 @@ class OverlayService : Service() {
    }
   }
   val tabButtons=mutableMapOf<String,TextView>()
-  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Automation","Adjustments","Targeting")
+  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Automation","Fetch","Adjustments","Targeting")
   tabNames.chunked(2).forEach { pair ->
    val tabRow=LinearLayout(this).apply {
     orientation=LinearLayout.HORIZONTAL
@@ -809,6 +816,11 @@ class OverlayService : Service() {
       confirm.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
       confirm.show()
      })
+    }
+    "Fetch" -> {
+     heading("Fetch Threshold")
+     description("When enabled, a main threshold alert stops an active Fetch session and switches to that stream. Fetch is not affected while idle.")
+     toggle("Stop Fetch on threshold alert","fetch_threshold_enabled",false)
     }
     "Targeting" -> {
      heading("Carousel Targeting")
