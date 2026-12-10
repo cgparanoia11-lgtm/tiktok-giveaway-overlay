@@ -101,97 +101,147 @@ class ScreenCaptureService : Service() {
             val bitmap=imageToBitmap(image);image.close()
             if(bitmap==null){processing=false;return@setOnImageAvailableListener}
             recognizer.process(InputImage.fromBitmap(bitmap,0))
-                .addOnSuccessListener { result ->
-                    val now=SystemClock.elapsedRealtime()
-                    val detectedSeconds=findGiveawayTime(result,width,height)
-                    val streamTarget=streamTargetRect(width,height)
-                    val candidate=findStreamerName(result,width,height,streamTarget)
-                    val name=if(streamTarget!=null && candidate.isBlank()) {
-                        resetStreamerNameStabilizer()
-                        ""
-                    } else stabilizeStreamerName(candidate)
-                    val thumbnailKey = normalizeChannelName(name)
-                    val thumbnailAlreadyCached = thumbnailKey.isNotBlank() &&
-                        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
-                            .contains("thumbnail_v4_$thumbnailKey")
-                    val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank() &&
-                        thumbnailKey != lastThumbnailName && !thumbnailAlreadyCached)
-                        createStreamerThumbnail(bitmap, result, candidate, width, height, streamTarget) else null
-                    val candidateKey=normalizeChannelName(candidate)
-                    val stableKey=normalizeChannelName(name)
-
-                    // During a channel switch the name stabilizer intentionally holds
-                    // the previous name for a few scans. Never pair that old name with
-                    // a timer read from the newly opened Live.
-                    val candidateIsDifferentChannel=candidateKey.isNotBlank() &&
-                        stableKey.isNotBlank() &&
-                        !namesLikelySameChannel(candidateKey,stableKey)
-                    val nameConfirmedForThisFrame=candidateKey.isNotBlank() &&
-                        stableKey.isNotBlank() &&
-                        namesLikelySameChannel(candidateKey,stableKey)
-
-                    // Only refresh the occlusion fallback when the visible name agrees
-                    // with the stabilized channel. This prevents another Live's timer
-                    // from becoming the fallback timer for the previous streamer.
-                    if(detectedSeconds!=null && nameConfirmedForThisFrame && !candidateIsDifferentChannel) {
-                        lastClearTimerSeconds=detectedSeconds
-                        lastClearTimerAt=now
-                    }
-
-                    val isNewEntry=name.isNotBlank() && name!=lastSentName
-                    if(isNewEntry && detectedSeconds==null) {
-                        if(pendingEntryName!=name) {
-                            pendingEntryName=name
-                            pendingEntrySince=now
+                .addOnSuccessListener { fullResult ->
+                    val target = streamTargetRect(width, height)
+                    if (target == null) {
+                        handleRecognizedFrame(bitmap, fullResult, fullResult, width, height, null, capturedAt)
+                        bitmap.recycle()
+                        processing = false
+                    } else {
+                        val targetBitmap = try {
+                            Bitmap.createBitmap(bitmap, target.left, target.top, target.width(), target.height())
+                        } catch (_: Exception) {
+                            null
                         }
-                    } else if(detectedSeconds!=null && nameConfirmedForThisFrame) {
-                        pendingEntryName=""
-                        pendingEntrySince=0L
-                    }
-
-                    // A visible name change is a hard handoff boundary. Do not send
-                    // anything until OCR confirms the new name; never use the previous
-                    // channel's extrapolated timer during that transition.
-                    val seconds=when {
-                        candidateIsDifferentChannel -> null
-                        !nameConfirmedForThisFrame -> null
-                        isNewEntry -> detectedSeconds
-                        else -> detectedSeconds ?: estimateOccludedTimer(now)
-                    }
-                    // Manual add is answered from a newly captured frame and the same
-                    // stabilized-name / channel-confirmation checks used by auto detection.
-                    val requestedAt=manualAddRequestedAt
-                    if(requestedAt!=0L && requestedAt<=capturedAt) {
-                        manualAddRequestedAt=0L
-                        val manualSeconds=if(nameConfirmedForThisFrame && !candidateIsDifferentChannel) seconds ?: -1 else -1
-                        val response=Intent(ACTION_MANUAL_ADD_RESULT).setPackage(packageName)
-                            .putExtra(EXTRA_STREAMER,if(manualSeconds>0) name else "")
-                            .putExtra(EXTRA_SECONDS,manualSeconds)
-                            .putExtra(EXTRA_CAPTURED_AT,capturedAt)
-                        sendBroadcast(response)
-                    }
-                    if(seconds!=null && name.isNotBlank() &&
-                        (seconds!=lastSentSeconds || name!=lastSentName)) {
-                        lastSentSeconds=seconds
-                        lastSentName=name
-                        if(name==pendingEntryName) {
-                            pendingEntryName=""
-                            pendingEntrySince=0L
+                        if (targetBitmap == null) {
+                            handleRecognizedFrame(bitmap, fullResult, null, width, height, target, capturedAt)
+                            bitmap.recycle()
+                            processing = false
+                        } else {
+                            recognizer.process(InputImage.fromBitmap(targetBitmap, 0))
+                                .addOnSuccessListener { streamResult ->
+                                    handleRecognizedFrame(bitmap, fullResult, streamResult, width, height, target, capturedAt)
+                                }
+                                .addOnFailureListener {
+                                    handleRecognizedFrame(bitmap, fullResult, null, width, height, target, capturedAt)
+                                }
+                                .addOnCompleteListener {
+                                    targetBitmap.recycle()
+                                    bitmap.recycle()
+                                    processing = false
+                                }
                         }
-                        val update = Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
-                            .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name)
-                            .putExtra(EXTRA_CAPTURED_AT,capturedAt)
-                        if (thumbnailBytes != null) {
-                            update.putExtra(EXTRA_THUMBNAIL, thumbnailBytes)
-                            lastThumbnailName = thumbnailKey
-                        }
-                        sendBroadcast(update)
                     }
-                }.addOnCompleteListener{bitmap.recycle();processing=false}
+                }
+                .addOnFailureListener {
+                    bitmap.recycle()
+                    processing = false
+                }
         },handler)
         projection?.registerCallback(object:MediaProjection.Callback(){override fun onStop(){stopSelf()}},handler)
         virtualDisplay=projection?.createVirtualDisplay("GiveawayTimerCapture",width,height,density,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,imageReader?.surface,null,handler)
+    }
+
+    private fun handleRecognizedFrame(
+        bitmap: Bitmap,
+        fullResult: com.google.mlkit.vision.text.Text,
+        streamResult: com.google.mlkit.vision.text.Text?,
+        width: Int,
+        height: Int,
+        target: android.graphics.Rect?,
+        capturedAt: Long
+    ) {
+                            val now=SystemClock.elapsedRealtime()
+                            val detectedSeconds=findGiveawayTime(fullResult,width,height)
+                            
+                            val candidate = if (target != null && streamResult != null) {
+                    findStreamerName(streamResult, target.width(), target.height(), android.graphics.Rect(0, 0, target.width(), target.height()))
+                } else if (target == null) {
+                    findStreamerName(fullResult, width, height, null)
+                } else ""
+                            val name=if(streamTarget!=null && candidate.isBlank()) {
+                                resetStreamerNameStabilizer()
+                                ""
+                            } else stabilizeStreamerName(candidate)
+                            val thumbnailKey = normalizeChannelName(name)
+                            val thumbnailAlreadyCached = thumbnailKey.isNotBlank() &&
+                                getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+                                    .contains("thumbnail_v4_$thumbnailKey")
+                            val thumbnailBytes = if (name.isNotBlank() && candidate.isNotBlank() &&
+                                thumbnailKey != lastThumbnailName && !thumbnailAlreadyCached)
+                                createStreamerThumbnail(bitmap, fullResult, candidate, width, height, target) else null
+                            val candidateKey=normalizeChannelName(candidate)
+                            val stableKey=normalizeChannelName(name)
+        
+                            // During a channel switch the name stabilizer intentionally holds
+                            // the previous name for a few scans. Never pair that old name with
+                            // a timer read from the newly opened Live.
+                            val candidateIsDifferentChannel=candidateKey.isNotBlank() &&
+                                stableKey.isNotBlank() &&
+                                !namesLikelySameChannel(candidateKey,stableKey)
+                            val nameConfirmedForThisFrame=candidateKey.isNotBlank() &&
+                                stableKey.isNotBlank() &&
+                                namesLikelySameChannel(candidateKey,stableKey)
+        
+                            // Only refresh the occlusion fallback when the visible name agrees
+                            // with the stabilized channel. This prevents another Live's timer
+                            // from becoming the fallback timer for the previous streamer.
+                            if(detectedSeconds!=null && nameConfirmedForThisFrame && !candidateIsDifferentChannel) {
+                                lastClearTimerSeconds=detectedSeconds
+                                lastClearTimerAt=now
+                            }
+        
+                            val isNewEntry=name.isNotBlank() && name!=lastSentName
+                            if(isNewEntry && detectedSeconds==null) {
+                                if(pendingEntryName!=name) {
+                                    pendingEntryName=name
+                                    pendingEntrySince=now
+                                }
+                            } else if(detectedSeconds!=null && nameConfirmedForThisFrame) {
+                                pendingEntryName=""
+                                pendingEntrySince=0L
+                            }
+        
+                            // A visible name change is a hard handoff boundary. Do not send
+                            // anything until OCR confirms the new name; never use the previous
+                            // channel's extrapolated timer during that transition.
+                            val seconds=when {
+                                candidateIsDifferentChannel -> null
+                                !nameConfirmedForThisFrame -> null
+                                isNewEntry -> detectedSeconds
+                                else -> detectedSeconds ?: estimateOccludedTimer(now)
+                            }
+                            // Manual add is answered from a newly captured frame and the same
+                            // stabilized-name / channel-confirmation checks used by auto detection.
+                            val requestedAt=manualAddRequestedAt
+                            if(requestedAt!=0L && requestedAt<=capturedAt) {
+                                manualAddRequestedAt=0L
+                                val manualSeconds=if(nameConfirmedForThisFrame && !candidateIsDifferentChannel) seconds ?: -1 else -1
+                                val response=Intent(ACTION_MANUAL_ADD_RESULT).setPackage(packageName)
+                                    .putExtra(EXTRA_STREAMER,if(manualSeconds>0) name else "")
+                                    .putExtra(EXTRA_SECONDS,manualSeconds)
+                                    .putExtra(EXTRA_CAPTURED_AT,capturedAt)
+                                sendBroadcast(response)
+                            }
+                            if(seconds!=null && name.isNotBlank() &&
+                                (seconds!=lastSentSeconds || name!=lastSentName)) {
+                                lastSentSeconds=seconds
+                                lastSentName=name
+                                if(name==pendingEntryName) {
+                                    pendingEntryName=""
+                                    pendingEntrySince=0L
+                                }
+                                val update = Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
+                                    .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name)
+                                    .putExtra(EXTRA_CAPTURED_AT,capturedAt)
+                                if (thumbnailBytes != null) {
+                                    update.putExtra(EXTRA_THUMBNAIL, thumbnailBytes)
+                                    lastThumbnailName = thumbnailKey
+                                }
+                                sendBroadcast(update)
+                            }
+        
     }
 
     private fun imageToBitmap(image:Image):Bitmap?=try{
@@ -366,7 +416,7 @@ class ScreenCaptureService : Service() {
         val candidates=result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val b=line.boundingBox ?: return@mapNotNull null
-                if(target!=null && !target.contains(b.centerX(),b.centerY())) return@mapNotNull null
+                if(target!=null && !target.contains(b)) return@mapNotNull null
                 if(target==null && (b.top>height*0.23f || b.left>width*0.55f)) return@mapNotNull null
                 if(b.width()>width*0.55f || b.height()>height*0.10f) return@mapNotNull null
 
@@ -404,7 +454,7 @@ class ScreenCaptureService : Service() {
         val line = result.textBlocks.flatMap { it.lines }.filter { item ->
             val bounds = item.boundingBox ?: return@filter false
             val actual = normalizeChannelName(item.text)
-            val insideTarget = if (target != null) target.contains(bounds.centerX(),bounds.centerY())
+            val insideTarget = if (target != null) target.contains(bounds)
                 else bounds.top <= height * 0.23f && bounds.left <= width * 0.55f
             insideTarget && wanted.length >= 4 && actual.contains(wanted)
         }.minByOrNull { item ->
