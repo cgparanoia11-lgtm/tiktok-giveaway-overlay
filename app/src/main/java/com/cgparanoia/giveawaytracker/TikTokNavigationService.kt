@@ -213,7 +213,7 @@ class TikTokNavigationService : AccessibilityService() {
     private fun onFetchTransferPending(name: String) {
         if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
         val key = normalize(name)
-        if (key.isBlank() || key in fetchedStreamNames) return
+        if (key.isBlank() || key in fetchedStreamNames || key == fetchTransferPendingKey) return
         cancelFetchTimerTimeout()
         cancelFetchTransferCheck()
         fetchTransferPendingKey = key
