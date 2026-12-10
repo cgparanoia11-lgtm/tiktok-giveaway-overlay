@@ -108,13 +108,18 @@ class ScreenCaptureService : Service() {
             val capturedAt=SystemClock.elapsedRealtime()
             processing=true;lastScanAt=now
             val bitmap=imageToBitmap(image);image.close()
-            if(bitmap==null){processing=false;return@setOnImageAvailableListener}
+            if(bitmap==null){
+                reportCaptureStatus("Screen frame conversion failed; waiting for next frame")
+                processing=false
+                return@setOnImageAvailableListener
+            }
             // Use one OCR result for the whole captured frame. Timer recognition
             // remains full-screen; streamer-name selection and thumbnail extraction
             // are constrained by the saved target rectangle inside that same frame.
             // This preserves the original single-frame timer/name/thumbnail handoff
             // and avoids a second asynchronous OCR pass that could lose the pairing.
-            recognizer.process(InputImage.fromBitmap(bitmap, 0))
+            try {
+                recognizer.process(InputImage.fromBitmap(bitmap, 0))
                 .addOnSuccessListener { fullResult ->
                     try {
                         val target = streamTargetRect(width, height)
@@ -142,6 +147,11 @@ class ScreenCaptureService : Service() {
                     if (!bitmap.isRecycled) bitmap.recycle()
                     processing = false
                 }
+            } catch (_: Exception) {
+                reportCaptureStatus("OCR could not start; automatically retrying")
+                if (!bitmap.isRecycled) bitmap.recycle()
+                processing = false
+            }
         },handler)
         projection?.registerCallback(object:MediaProjection.Callback(){override fun onStop(){stopSelf()}},handler)
         virtualDisplay=projection?.createVirtualDisplay("GiveawayTimerCapture",width,height,density,
