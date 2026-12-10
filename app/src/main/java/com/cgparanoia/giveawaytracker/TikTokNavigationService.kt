@@ -28,6 +28,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorDeadlineElapsedRealtime = 0L
     private var monitorLastTimerTapAt = 0L
     private var monitorTimerTapAttempted = false
+    // One submission attempt per Monitor-selected giveaway window.
+    private var monitorSendCommentAttempted = false
     private val pendingHudExpiryClosures = mutableMapOf<String, Runnable>()
     private val monitorVerifyRunnable = object : Runnable {
         override fun run() {
@@ -41,7 +43,7 @@ class TikTokNavigationService : AccessibilityService() {
             if (monitorTimerTapAttempted && root != null &&
                 root.packageName?.toString() == TIKTOK_PACKAGE &&
                 isMonitorCommentWindowVisible(root)) {
-                finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
+                confirmMonitorGiveawayWindow(root)
                 return
             }
             handler.postDelayed(this, 180L)
@@ -117,6 +119,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorDeadlineElapsedRealtime = intent.getLongExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L)
             monitorLastTimerTapAt = 0L
             monitorTimerTapAttempted = false
+            monitorSendCommentAttempted = false
             handler.removeCallbacks(monitorVerifyRunnable)
             toast("Goblin navigation received: $name")
             beginNavigation(name)
@@ -1975,7 +1978,7 @@ class TikTokNavigationService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != TIKTOK_PACKAGE) return
         if (monitorTimerTapAttempted && isMonitorCommentWindowVisible(root)) {
-            finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
+            confirmMonitorGiveawayWindow(root)
             return
         }
         val left = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_LEFT, -1)
@@ -2025,6 +2028,56 @@ class TikTokNavigationService : AccessibilityService() {
             }
         }, handler)
         if (!accepted) monitorTimerTapInProgress = false
+    }
+
+    private fun confirmMonitorGiveawayWindow(root: AccessibilityNodeInfo) {
+        if (!monitorAutoOpenPending) return
+        if (clickMonitorSendCommentOnce(root)) {
+            finishMonitorAttempt("Giveaway window confirmed. Send comment tapped once; waiting for the HUD timer to expire.")
+        } else {
+            finishMonitorAttempt("Giveaway window confirmed, but Android could not activate Send comment. No repeat tap was attempted.")
+        }
+    }
+
+    private fun clickMonitorSendCommentOnce(root: AccessibilityNodeInfo): Boolean {
+        if (monitorSendCommentAttempted) return false
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return false
+
+        val button = findNodes(root) { node ->
+            if (!node.isVisibleToUser) return@findNodes false
+            val labels = listOfNotNull(
+                node.text?.toString(),
+                node.contentDescription?.toString(),
+                node.hintText?.toString()
+            )
+            if (labels.none { normalize(it).contains("sendcomment") }) return@findNodes false
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.centerY() >= screen.top + (screen.height() * 0.45f).toInt()
+        }.firstOrNull() ?: return false
+
+        // Mark before invoking Accessibility so a second event cannot submit twice.
+        monitorSendCommentAttempted = true
+        var current: AccessibilityNodeInfo? = button
+        repeat(7) {
+            val candidate = current ?: return@repeat
+            val bounds = Rect()
+            candidate.getBoundsInScreen(bounds)
+            val area = bounds.width().toLong() * bounds.height().toLong()
+            val screenArea = screen.width().toLong() * screen.height().toLong()
+            if (candidate.isVisibleToUser && candidate.isEnabled && candidate.isClickable &&
+                bounds.width() > 0 && bounds.height() > 0 && area < screenArea * 0.18 &&
+                candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                android.util.Log.i("GivvyMonitor", "Send comment activated once through Accessibility")
+                return true
+            }
+            current = candidate.parent
+        }
+        android.util.Log.w("GivvyMonitor", "Send comment was identified but no safe clickable Accessibility node was available")
+        return false
     }
 
     private fun isMonitorCommentWindowVisible(root: AccessibilityNodeInfo): Boolean {
@@ -2209,7 +2262,7 @@ class TikTokNavigationService : AccessibilityService() {
             val monitorRoot = rootInActiveWindow
             if (monitorRoot != null && monitorRoot.packageName?.toString() == TIKTOK_PACKAGE &&
                 isMonitorCommentWindowVisible(monitorRoot)) {
-                finishMonitorAttempt("Giveaway window confirmed: the Send comment panel is open.")
+                confirmMonitorGiveawayWindow(monitorRoot)
             }
         }
         // A cold launch may publish the TikTok window event before its root is
