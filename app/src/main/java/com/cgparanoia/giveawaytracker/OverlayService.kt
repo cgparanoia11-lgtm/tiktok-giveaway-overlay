@@ -209,6 +209,15 @@ class OverlayService : Service() {
    setStroke(dp(1),if(fetchRunningUi)0xFFFFB3AE.toInt() else 0xFFCCFF8A.toInt())
   }
  }
+ private fun updateHudNotification(status:String) {
+  val notification=Notification.Builder(this,"giveaway")
+   .setContentTitle("Givvy Goblin running")
+   .setContentText(status)
+   .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+   .setOngoing(true)
+   .build()
+  (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(1,notification)
+ }
  private val timerReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
    val seconds=intent?.getIntExtra(ScreenCaptureService.EXTRA_SECONDS,0) ?: 0
@@ -216,11 +225,17 @@ class OverlayService : Service() {
     ?: SystemClock.elapsedRealtime()
    val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
    val nameKey=normalizedName(detectedName)
-   if(nameKey.isNotBlank() && nameKey in ignoredNames)return
+   if(nameKey.isNotBlank() && nameKey in ignoredNames) {
+    updateHudNotification("HUD skipped an ignored stream")
+    return
+   }
    if(nameKey.isNotBlank()) {
     val blockedUntil=removedStreamCooldowns[nameKey] ?: 0L
     val now=SystemClock.elapsedRealtime()
-    if(now<blockedUntil)return
+    if(now<blockedUntil) {
+     updateHudNotification("HUD skipped a recently removed stream")
+     return
+    }
     if(blockedUntil!=0L)removedStreamCooldowns.remove(nameKey)
    }
    val thumbnailBytes=intent?.getByteArrayExtra(ScreenCaptureService.EXTRA_THUMBNAIL)
@@ -256,6 +271,7 @@ class OverlayService : Service() {
      maybeFireCriticalAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
     }
     refresh()
+    updateHudNotification("HUD received timer for $label")
     // A confirmed stream name plus a positive giveaway timer is sufficient
     // for Fetch to advance. Thumbnail capture may finish later or be unavailable;
     // it must not leave Fetch stuck on a valid giveaway.
@@ -263,6 +279,8 @@ class OverlayService : Service() {
      .putExtra(TikTokNavigationService.EXTRA_FETCH_STREAM_NAME,label)
      .putExtra(TikTokNavigationService.EXTRA_FETCH_STREAM_ALREADY_PRESENT,existing!=null)
      .putExtra(ScreenCaptureService.EXTRA_SECONDS,seconds))
+   } else {
+    updateHudNotification("HUD received an incomplete timer event")
    }
   }
  }
