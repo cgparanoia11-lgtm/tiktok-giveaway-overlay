@@ -464,7 +464,7 @@ class ScreenCaptureService : Service() {
             val seconds = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
             val total = minutes * 60 + seconds
             if (total in 1..3600) Triple(bounds.top, bounds.left, Rect(bounds)) else null
-        } } }
+        } }
         return candidates.minWithOrNull(
             compareBy<Triple<Int, Int, Rect>> { it.first }.thenBy { it.second }
         )?.third
