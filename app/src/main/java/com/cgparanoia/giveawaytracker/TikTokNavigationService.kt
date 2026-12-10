@@ -243,8 +243,8 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         val excluded = setOf("live", "inbox", "search", "seeall", "viewall", "activity",
-            "messages", "notifications", "friends", "following", "foryou", "home", "profile",
-            "shop", "discover", "recommended")
+            "messages", "notifications", "friends", "follow", "following", "foryou", "home", "profile",
+            "shop", "discover", "recommended", "watchlive", "livenow", "message", "share")
         val candidates = findNodes(root) { node ->
             val label = nodeText(node)
             val key = normalize(label)

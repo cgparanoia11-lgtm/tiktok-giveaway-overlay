@@ -239,13 +239,13 @@ class OverlayService : Service() {
   if(!crossed || entry.alertFired)return
   // Suppressed alerts are not queued; this giveaway can alert only once.
   entry.alertFired=true
+  sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP_THRESHOLD_ALARM).setPackage(packageName))
   val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
   if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled))return
   if(!canFireAlertNow())return
   if(soundEnabled) playMainAlertSound()
   if(vibrationEnabled) vibrateMainAlert()
-  sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP_THRESHOLD_ALARM).setPackage(packageName))
  }
  private fun maybeFireCriticalAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
   if(!settings.getBoolean("critical_timer_enabled",false) || entry.criticalAlertFired)return
@@ -253,12 +253,12 @@ class OverlayService : Service() {
   val crossed=(isNewEntry && newMillis<=thresholdMs) || (previousMillis>thresholdMs && newMillis<=thresholdMs)
   if(!crossed)return
   entry.criticalAlertFired=true
+  sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP_THRESHOLD_ALARM).setPackage(packageName))
   if(settings.getBoolean("alerts_muted",false))return
   if(!settings.getBoolean("critical_sound_enabled",true) &&
      !settings.getBoolean("critical_vibration_enabled",true))return
   if(!canFireAlertNow())return
   playCriticalAlert()
-  sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_STOP_THRESHOLD_ALARM).setPackage(packageName))
  }
  private fun playMainAlertSound() {
   val volume=settings.getInt("main_sound_volume",80).coerceIn(0,100)
