@@ -146,7 +146,7 @@ object GoblinNotice {
                     }
                 }
 
-                val delay = if (duration == Toast.LENGTH_SHORT) 1600L else 2500L
+                val delay = if (duration == Toast.LENGTH_SHORT) 2600L else 3500L
                 val dismiss = Runnable { dismissCurrent() }
                 dismissRunnable = dismiss
                 handler.postDelayed(dismiss, delay)
