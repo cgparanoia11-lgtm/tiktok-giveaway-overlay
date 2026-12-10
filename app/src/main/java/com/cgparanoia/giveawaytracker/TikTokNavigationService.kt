@@ -215,12 +215,29 @@ class TikTokNavigationService : AccessibilityService() {
             stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
             return
         }
-        val metrics = android.util.DisplayMetrics()
-        @Suppress("DEPRECATION")
-        (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(metrics)
-        val x = (metrics.widthPixels * 0.125f).toFloat()
-        val startY = (metrics.heightPixels * 0.78f).toFloat()
-        val endY = (metrics.heightPixels * 0.22f).toFloat()
+        // Use TikTok's actual visible window bounds, not the physical display bounds.
+        // This keeps the gesture inside the app content even when Android system bars,
+        // display cutouts, or edge-to-edge insets change the usable screen coordinates.
+        val root = rootInActiveWindow
+        if (root == null || root.packageName?.toString() != TIKTOK_PACKAGE) {
+            if (attempt < 2) {
+                toast("TikTok's screen is settling. Retrying the next-LIVE swipe…")
+                handler.postDelayed({ performFetchNextLiveSwipe(attempt + 1) }, 550L)
+            } else {
+                stopFetch("Couldn't read TikTok's screen for the next-LIVE swipe. Fetch stopped; your HUD entries are preserved.")
+            }
+            return
+        }
+        val windowBounds = Rect()
+        root.getBoundsInScreen(windowBounds)
+        if (windowBounds.width() <= 0 || windowBounds.height() <= 0) {
+            stopFetch("TikTok's screen bounds weren't available for the next-LIVE swipe. Fetch stopped; your HUD entries are preserved.")
+            return
+        }
+        // Center the vertical swipe in the leftmost 25% of TikTok's window.
+        val x = windowBounds.left + windowBounds.width() * 0.125f
+        val startY = windowBounds.top + windowBounds.height() * 0.78f
+        val endY = windowBounds.top + windowBounds.height() * 0.22f
         val path = Path().apply { moveTo(x, startY); lineTo(x, endY) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
