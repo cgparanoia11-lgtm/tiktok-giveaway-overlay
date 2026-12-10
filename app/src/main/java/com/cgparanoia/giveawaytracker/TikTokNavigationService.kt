@@ -67,6 +67,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
     private var fetchRunning = false
+    // Cancel blocks queued automatic handoffs until Fetch is explicitly started again.
+    private var automationCancelled = false
     private val fetchedStreamNames = mutableSetOf<String>()
     private var fetchTimerTimeout: Runnable? = null
     private var fetchTransferCheckRunnable: Runnable? = null
@@ -119,10 +121,12 @@ class TikTokNavigationService : AccessibilityService() {
     private val requestReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == ACTION_FETCH_START) {
+                automationCancelled = false
                 beginFetch()
                 return
             }
             if (intent?.action != ACTION_NAVIGATE) return
+            if (automationCancelled && intent.getBooleanExtra(EXTRA_MONITOR_AUTO_OPEN, false)) return
             val name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty()
             if (name.isBlank()) {
                 toast("No stream name is available")
@@ -173,7 +177,8 @@ class TikTokNavigationService : AccessibilityService() {
                 ACTION_FETCH_STOP -> if (fetchRunning) {
                     stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
-                ACTION_FETCH_THRESHOLD_ALERT -> onFetchThresholdAlert(
+                ACTION_CANCEL_AUTOMATIONS -> cancelAllAutomations()
+                ACTION_FETCH_THRESHOLD_ALERT -> if (!automationCancelled) onFetchThresholdAlert(
                     intent.getStringExtra(EXTRA_FETCH_THRESHOLD_STREAM_NAME).orEmpty(),
                     intent.getLongExtra(EXTRA_FETCH_THRESHOLD_DEADLINE, 0L)
                 )
@@ -195,6 +200,7 @@ class TikTokNavigationService : AccessibilityService() {
             addAction(ScreenCaptureService.ACTION_MONITOR_GIVEAWAY_DETECTED)
             addAction(ScreenCaptureService.ACTION_FETCH_DUPLICATE_CANDIDATE)
             addAction(ACTION_FETCH_STOP)
+            addAction(ACTION_CANCEL_AUTOMATIONS)
             addAction(ACTION_FETCH_THRESHOLD_ALERT)
             addAction(ACTION_HUD_TIMER_EXPIRED)
         }
@@ -763,7 +769,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun onFetchThresholdAlert(name: String, deadlineElapsedRealtime: Long) {
-        if (!fetchRunning) return
+        if (automationCancelled || !fetchRunning) return
         val channel = name.trim().removePrefix("@").trim()
         if (channel.isBlank()) return
 
@@ -801,6 +807,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun scheduleGiveawayWindowClose(name: String) {
+        if (automationCancelled) return
         val channel = name.trim().removePrefix("@").trim()
         val key = normalize(channel)
         if (key.isBlank()) return
@@ -884,6 +891,44 @@ class TikTokNavigationService : AccessibilityService() {
                     bounds.top <= screen.top + (screen.height() * 0.45f).toInt()
             }
         }.isNotEmpty()
+    }
+
+    private fun cancelAllAutomations() {
+        automationCancelled = true
+        cancelFetchTimerTimeout()
+        cancelFetchTransferCheck()
+        cancelFetchHudDuplicateWatch()
+        handler.removeCallbacksAndMessages(null)
+        pendingHudExpiryClosures.clear()
+        fetchRunning = false
+        publishFetchState(false)
+        step = Step.IDLE
+        coldLaunchPending = false
+        coldLaunchHandoffStarted = false
+        softScanPollingActive = false
+        softScanCandidateFound = false
+        refreshObservationActive = false
+        refreshGestureCompleted = false
+        fetchedStreamNames.clear()
+        pendingFetchTransferKey = ""
+        fetchTransferReceiptConfirmed = false
+        pendingFetchPinkBagDetected = false
+        monitorAutoOpenPending = false
+        monitorTimerTapInProgress = false
+        monitorDeadlineElapsedRealtime = 0L
+        monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
+        monitorGiveawayTapLocked = false
+        monitorSendCommentAttempted = false
+        monitorSendCommentInProgress = false
+        monitorSendCommentConfirmed = false
+        monitorCountdownDiagnosticShown = false
+        monitorTapDiagnosticShown = false
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("monitor_enabled", false)
+            .putBoolean("fetch_running", false)
+            .apply()
+        toast("All automation stopped. HUD timers are still running.")
     }
 
     private fun stopFetch(
@@ -2597,6 +2642,7 @@ class TikTokNavigationService : AccessibilityService() {
         const val ACTION_NAVIGATE = "com.cgparanoia.giveawaytracker.NAVIGATE_TIKTOK_STREAM"
         const val ACTION_FETCH_START = "com.cgparanoia.giveawaytracker.START_FETCH_AUTOMATION"
         const val ACTION_FETCH_STOP = "com.cgparanoia.giveawaytracker.STOP_FETCH_AUTOMATION"
+        const val ACTION_CANCEL_AUTOMATIONS = "com.cgparanoia.giveawaytracker.CANCEL_ALL_AUTOMATIONS"
         const val ACTION_FETCH_THRESHOLD_ALERT = "com.cgparanoia.giveawaytracker.FETCH_THRESHOLD_ALERT"
         const val EXTRA_FETCH_THRESHOLD_STREAM_NAME = "fetch_threshold_stream_name"
         const val EXTRA_FETCH_THRESHOLD_DEADLINE = "fetch_threshold_deadline_elapsed_realtime"
