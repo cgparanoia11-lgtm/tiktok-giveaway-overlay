@@ -1541,7 +1541,7 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun toast(message: String) {
         handler.post {
-            Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+            GoblinNotice.show(applicationContext, message, Toast.LENGTH_LONG)
         }
     }
 
@@ -1565,22 +1565,10 @@ class TikTokNavigationService : AccessibilityService() {
         return super.onKeyEvent(event)
     }
 
-    private fun hasRecommendedLiveNotification(event: android.view.accessibility.AccessibilityEvent?): Boolean {
-        if (event == null) return false
-        val eventText = event.text?.joinToString(" ").orEmpty() + " " +
-            (event.contentDescription?.toString().orEmpty())
-        val rootText = rootInActiveWindow?.let { root ->
-            findNodes(root) { true }.joinToString(" ") { nodeText(it) }
-        }.orEmpty()
-        return normalize("$eventText $rootText").contains("watchrecommendedlivestreams")
-    }
-
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
-        if (fetchRunning && event?.packageName?.toString() == TIKTOK_PACKAGE &&
-            hasRecommendedLiveNotification(event)) {
-            stopFetch("TikTok's 'Watch recommended live streams' notification appeared. Fetch stopped; HUD entries are preserved.")
-            return
-        }
+        // TikTok can expose transient recommendation-banner text in its accessibility
+        // tree even when no blocking dialog is visible. Never stop Fetch based on that
+        // text; it is not a reliable signal that navigation has failed.
         // A cold launch may publish the TikTok window event before its root is
         // readable. Start the same pending navigation from that event; openInbox
         // retries until TikTok's Accessibility tree is ready.
