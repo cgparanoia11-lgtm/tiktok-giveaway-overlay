@@ -444,15 +444,15 @@ class OverlayService : Service() {
   val toolbarContent=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
   // Compact matching text buttons: same 40dp height (about 3/4 toolbar).
   val fetchVisual=TextView(this).apply {
-   text="Fetch"; textSize=12f; gravity=Gravity.CENTER
-   typeface=android.graphics.Typeface.create("sans-serif-black",android.graphics.Typeface.BOLD)
-   setPadding(dp(7),0,dp(7),0); isClickable=false; isFocusable=false
+   text="Fetch"; textSize=8f; gravity=Gravity.CENTER; maxLines=1; isSingleLine=true; includeFontPadding=false
+   typeface=android.graphics.Typeface.create("sans-serif-condensed",android.graphics.Typeface.BOLD)
+   setPadding(0,0,0,0); isClickable=false; isFocusable=false
   }
   fetchStatusView=fetchVisual
   applyFetchButtonAppearance()
   val fetch=FrameLayout(this).apply {
    contentDescription=if(fetchRunningUi)"Stop Fetch automation" else "Start Fetch automation"
-   minimumWidth=dp(52); minimumHeight=dp(32); isClickable=true; isFocusable=true
+   minimumWidth=dp(40); minimumHeight=dp(25); isClickable=true; isFocusable=true
    addView(fetchVisual,FrameLayout.LayoutParams(-1,-1))
    setOnClickListener {
     if(fetchRunningUi) {
@@ -469,14 +469,14 @@ class OverlayService : Service() {
    }
   }
   val monitorLabel=TextView(this).apply {
-   text="Monitor"; textSize=12f
+   text="Monitor"; textSize=8f; maxLines=1; isSingleLine=true; includeFontPadding=false
    typeface=android.graphics.Typeface.create("sans-serif-black",android.graphics.Typeface.BOLD)
-   gravity=Gravity.CENTER; setPadding(dp(7),0,dp(7),0)
+   gravity=Gravity.CENTER; setPadding(0,0,0,0)
    isClickable=false; isFocusable=false
   }
   val monitor=FrameLayout(this).apply {
    contentDescription=if(monitorEnabledUi)"Monitor ON — main alarm navigation enabled" else "Monitor OFF — tap to enable"
-   minimumWidth=dp(66); minimumHeight=dp(32); isClickable=true; isFocusable=true
+   minimumWidth=dp(40); minimumHeight=dp(25); isClickable=true; isFocusable=true
    addView(monitorLabel,FrameLayout.LayoutParams(-1,-1))
    setOnClickListener {
     if(!monitorEnabledUi && (!isTikTokNavigationEnabled() || !TikTokNavigationService.isConnected)) {
@@ -501,18 +501,18 @@ class OverlayService : Service() {
   toolbarContent.addView(minimize)
   toolbarContent.addView(settings)
   toolbar.addView(toolbarContent,FrameLayout.LayoutParams(-1,dp(53)))
-  toolbar.addView(fetch,FrameLayout.LayoutParams(dp(52),dp(32),Gravity.TOP or Gravity.START))
-  toolbar.addView(monitor,FrameLayout.LayoutParams(dp(66),dp(32),Gravity.TOP or Gravity.START))
+  toolbar.addView(fetch,FrameLayout.LayoutParams(dp(40),dp(25),Gravity.TOP or Gravity.START))
+  toolbar.addView(monitor,FrameLayout.LayoutParams(dp(40),dp(25),Gravity.TOP or Gravity.START))
   // Keep the compact button group centered in the space left of Minimize.
   // Its right edge is explicitly kept clear of Minimize so neither control is covered.
   toolbar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-   val groupWidth=dp(52+4+66).toFloat()
+   val groupWidth=dp(40+4+40).toFloat()
    val availableRight=(minimize.left-dp(8)).coerceAtLeast(0).toFloat()
    val groupLeft=((availableRight-groupWidth)/2f).coerceAtLeast(0f)
    fetch.x=groupLeft
-   monitor.x=groupLeft+dp(56)
-   fetch.y=dp(10).toFloat()
-   monitor.y=dp(10).toFloat()
+   monitor.x=groupLeft+dp(44)
+   fetch.y=dp(14).toFloat()
+   monitor.y=dp(14).toFloat()
   }
   fetch.bringToFront()
   monitor.bringToFront()
