@@ -104,10 +104,11 @@ class OverlayService : Service() {
  }
  private var ticker:CountDownTimer?=null
  private var lastAlertAt=0L
- private val alertCooldownMs=45_000L
- private fun canFireAlertNow():Boolean {
+ // The main alert cooldown always follows the selected Goblin Alerts threshold.
+ private fun canFireMainAlertNow():Boolean {
+  val cooldownMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
   val now=SystemClock.elapsedRealtime()
-  if(lastAlertAt!=0L && now-lastAlertAt<alertCooldownMs)return false
+  if(lastAlertAt!=0L && now-lastAlertAt<cooldownMs)return false
   lastAlertAt=now
   return true
  }
@@ -261,7 +262,7 @@ class OverlayService : Service() {
   val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
   if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled))return
-  if(!canFireAlertNow())return
+  if(!canFireMainAlertNow())return
   // Only interrupt an active Fetch when the main threshold alert actually fires.
   if(settings.getBoolean("fetch_threshold_enabled",false) &&
      settings.getBoolean("fetch_running",fetchRunningUi)) {
@@ -281,7 +282,7 @@ class OverlayService : Service() {
   if(settings.getBoolean("alerts_muted",false))return
   if(!settings.getBoolean("critical_sound_enabled",true) &&
      !settings.getBoolean("critical_vibration_enabled",true))return
-  if(!canFireAlertNow())return
+  // Critical alerts bypass the main-alert cooldown and never reset it.
   playCriticalAlert()
  }
  private fun playMainAlertSound() {
@@ -485,7 +486,12 @@ class OverlayService : Service() {
   toolbarContent.addView(minimize)
   toolbarContent.addView(settings)
   toolbar.addView(toolbarContent,FrameLayout.LayoutParams(-1,dp(53)))
-  toolbar.addView(fetch,FrameLayout.LayoutParams(dp(53),dp(53),Gravity.CENTER))
+  toolbar.addView(fetch,FrameLayout.LayoutParams(dp(53),dp(53),Gravity.TOP or Gravity.START))
+  // Position Fetch at the midpoint between the HUD's left edge and the
+  // minimize control, while preserving its existing 10% visual enlargement.
+  toolbar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+   fetch.x=(minimize.left-fetch.width/2f).coerceAtLeast(0f)
+  }
   box.addView(toolbar)
   val params=lp(panelWidth,panelHeight,false).apply{x=panelX;y=panelY}; panelParams=params
   val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; tag="rows" }
