@@ -426,7 +426,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     /**
-     * Pull down from the physical center of the display to refresh TikTok Inbox.
+     * Use a quick, short pull from the left-quarter swipe lane to expose the TikTok Inbox refresh indicator, then release.
      * Wait for an exposed refresh/progress indicator to appear and disappear.
      * If TikTok does not expose one to Accessibility, use the existing Wait Time
      * setting as a fallback rather than blocking navigation indefinitely.
@@ -443,7 +443,7 @@ class TikTokNavigationService : AccessibilityService() {
         (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(metrics)
         val startX = metrics.widthPixels / 4
         val startY = metrics.heightPixels / 2
-        val endY = (startY + (metrics.heightPixels * 0.38f).toInt())
+        val endY = (startY + (metrics.heightPixels * 0.18f).toInt())
             .coerceAtMost(metrics.heightPixels - 1)
         if (endY <= startY + 80) {
             fail("Couldn't calculate a safe center-screen Inbox refresh gesture")
@@ -459,9 +459,9 @@ class TikTokNavigationService : AccessibilityService() {
             moveTo(startX.toFloat(), startY.toFloat())
             lineTo(startX.toFloat(), endY.toFloat())
         }
-        val pullStroke = GestureDescription.StrokeDescription(pullPath, 0L, 650L)
+        val pullStroke = GestureDescription.StrokeDescription(pullPath, 0L, 240L)
         val pullGesture = GestureDescription.Builder().addStroke(pullStroke).build()
-        toast("Pulling down from screen center to refresh TikTok Inbox…")
+        toast("Quick-pulling Inbox until the refresh indicator appears…")
         val accepted = dispatchGesture(pullGesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 refreshGestureCompleted = true
