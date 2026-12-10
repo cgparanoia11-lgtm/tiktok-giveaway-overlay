@@ -452,6 +452,31 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
+
+    // Early duplicate check: compare visible creator labels against the HUD
+    // snapshot as soon as a LIVE opens, before waiting for giveaway OCR.
+    // This is additive; the later timer/receipt duplicate checks remain intact.
+    private fun findVisibleHudDuplicate(): String? {
+        val root = rootInActiveWindow ?: return null
+        if (root.packageName?.toString() != TIKTOK_PACKAGE) return null
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        val hudNames = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getStringSet("active_hud_names", emptySet()) ?: emptySet()
+        if (hudNames.isEmpty()) return null
+        val normalizedHudNames = hudNames.map { normalize(it) }.filter { it.isNotBlank() }.toSet()
+        return findNodes(root) { node ->
+            val label = nodeText(node).trim().removePrefix("@").trim()
+            if (label.length !in 3..40 || normalize(label).isBlank()) false else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                bounds.width() > 0 && bounds.height() > 0 &&
+                    bounds.centerY() <= screen.top + (screen.height() * 0.42f).toInt() &&
+                    normalize(label) in normalizedHudNames
+            }
+        }.firstOrNull()?.let { nodeText(it).trim().removePrefix("@").trim() }
+    }
+
     private fun verifyNextFetchLive(attempt: Int = 0) {
         if (!fetchRunning || step != Step.FETCH_SETTLING_NEXT_LIVE) return
         if (!isTikTokForeground()) {
@@ -459,6 +484,12 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
+            val duplicateName = findVisibleHudDuplicate()
+            if (duplicateName != null) {
+                toast("$duplicateName is already in the HUD. Skipping giveaway verification and moving on…")
+                advanceFetchToNextLive()
+                return
+            }
             cancelFetchTimerTimeout()
             step = Step.FETCH_WAIT_TIMER
             toast("Next LIVE is ready. Scanning for a giveaway timer (8 seconds)…")
@@ -477,6 +508,12 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
+            val duplicateName = findVisibleHudDuplicate()
+            if (duplicateName != null) {
+                toast("$duplicateName is already in the HUD. Skipping giveaway verification and moving on…")
+                advanceFetchToNextLive()
+                return
+            }
             cancelFetchTimerTimeout()
             step = Step.FETCH_WAIT_TIMER
             toast("LIVE opened. Scanning for a giveaway timer (8 seconds)…")
