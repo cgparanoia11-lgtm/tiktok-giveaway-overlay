@@ -258,8 +258,13 @@ class TikTokNavigationService : AccessibilityService() {
                 }
                 ScreenCaptureService.ACTION_MONITOR_GIVEAWAY_DETECTED -> handleMonitorTimerDetected(intent)
                 ScreenCaptureService.ACTION_MONITOR_SEND_COMMENT_FOUND -> handleMonitorSendCommentDetected(intent)
-                ACTION_FETCH_STOP -> if (fetchRunning) {
-                    stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
+                ACTION_FETCH_STOP -> {
+                    if (fetchRestartPending) {
+                        fetchRestartPending = false
+                        toast("Pending Fetch restart cancelled. Your HUD entries and timers are preserved.")
+                    } else if (fetchRunning) {
+                        stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
+                    }
                 }
                 ACTION_CANCEL_AUTOMATIONS -> cancelAllAutomations()
                 ACTION_FETCH_THRESHOLD_ALERT -> if (!automationCancelled) onFetchThresholdAlert(
@@ -313,6 +318,7 @@ class TikTokNavigationService : AccessibilityService() {
             toast("Finish the current Goblin navigation before starting Fetch.")
             return
         }
+        fetchRestartPending = false
         handler.removeCallbacksAndMessages(null)
         fetchedStreamNames.clear()
         targetName = ""
@@ -1057,6 +1063,7 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun cancelAllAutomations() {
         automationCancelled = true
+        fetchRestartPending = false
         cancelFetchTimerTimeout()
         stopFetchGiveawayAnimationObservation()
         cancelFetchTransferCheck()
@@ -1122,6 +1129,7 @@ class TikTokNavigationService : AccessibilityService() {
         // Only TikTok's recognized end-of-list banner is a normal Fetch finish.
         // Manual stops and every error path keep the default false value.
         val autoSelectAfterNormalCompletion = normalCompletion && fetchRunning
+        fetchSwipeStartIdentity = ""
         cancelFetchTimerTimeout()
         stopFetchGiveawayAnimationObservation()
         cancelFetchTransferCheck()
@@ -2813,6 +2821,11 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (fetchRestartPending && event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
+            fetchRestartPending = false
+            toast("Pending Fetch restart cancelled by Back. HUD entries and timers are preserved.")
+            return true
+        }
         if (fetchRunning && event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
             stopFetch("Fetch cancelled by Back. TikTok is staying on the current screen; HUD entries are preserved.")
             return true
