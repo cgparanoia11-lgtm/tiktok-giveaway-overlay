@@ -859,10 +859,12 @@ class TikTokNavigationService : AccessibilityService() {
         val channel = name.trim().removePrefix("@").trim()
         if (channel.isBlank()) return
 
-        // Stop Fetch first, then hand its exact threshold-triggering HUD entry
-        // directly into Monitor's normal LIVE-verification/giveaway-entry flow.
+        // Fetch may have just entered this LIVE while TikTok is still publishing
+        // the creator header to Accessibility. Check immediately before stopping,
+        // then allow two very short rechecks before starting a second navigation.
         val alreadyOnTarget = isCurrentTikTokLive(channel)
-        stopFetch("Fetch stopped by threshold alert for $channel. Monitor taking over…", returnToInbox = false)
+        if (alreadyOnTarget) targetName = channel
+        stopFetch("Fetch stopped by threshold alert for $channel. Checking the current LIVE…", returnToInbox = false)
 
         setMonitorGiveawayScanActive(false)
         monitorAutoOpenPending = true
@@ -880,17 +882,35 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacks(monitorTargetWatchRunnable)
 
         if (alreadyOnTarget) {
-            onMonitorNavigationLiveConfirmed("Fetch ended on the target LIVE. Monitor is taking over…")
+            onMonitorNavigationLiveConfirmed("Fetch is already on the target LIVE. Going straight to the giveaway…")
             return
         }
 
-        // Allow the Fetch stopped state to publish before Monitor starts its
-        // existing target-channel navigation sequence.
+        // A newly entered LIVE can take a fraction of a second to expose its
+        // creator name in the Accessibility tree. Recheck the exact HUD target
+        // briefly so Fetch doesn't navigate away and back to the same channel.
         handler.postDelayed({
-            if (!fetchRunning && monitorAutoOpenPending && step == Step.IDLE) {
-                beginNavigation(channel)
-            }
+            verifyFetchThresholdTargetBeforeNavigation(channel, attempt = 0)
         }, 250L)
+    }
+
+    private fun verifyFetchThresholdTargetBeforeNavigation(channel: String, attempt: Int) {
+        if (automationCancelled || fetchRunning || !monitorAutoOpenPending || step != Step.IDLE) return
+        if (isCurrentTikTokLive(channel)) {
+            targetName = channel
+            onMonitorNavigationLiveConfirmed("Fetch is already on $channel's LIVE. Going straight to the giveaway…")
+            return
+        }
+        if (attempt < 2) {
+            handler.postDelayed({
+                verifyFetchThresholdTargetBeforeNavigation(channel, attempt + 1)
+            }, 250L)
+            return
+        }
+
+        // The current room did not match the intended HUD stream after the
+        // quick checks. Fall back to the established target-channel navigation.
+        beginNavigation(channel)
     }
 
     private fun scheduleGiveawayWindowClose(name: String) {
