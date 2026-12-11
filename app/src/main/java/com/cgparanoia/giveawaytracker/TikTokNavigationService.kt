@@ -891,18 +891,15 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
-            // Restore the known-working Build 475/476 end-of-row check:
-            // after a completed swipe, an unchanged, uniquely identified LIVE
-            // through all verification retries confirms the carousel boundary.
-            // A changed or unavailable identity continues the normal scan path.
+            // Fetch's LIVE-to-LIVE swipe verification is separate from
+            // Monitor's horizontal Inbox carousel search. A repeated identity
+            // during settling is retried briefly, but never restarts Fetch:
+            // continue the normal scan/advance cycle after the final retry.
             val currentIdentity = currentFetchLiveIdentityKey()
             val previousIdentity = fetchSwipeStartIdentity
-            if (previousIdentity.isNotBlank() && currentIdentity == previousIdentity) {
-                if (attempt < 3) {
-                    handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 700L)
-                } else {
-                    restartFetchFromBeginning("The LIVE carousel reached its final stream.")
-                }
+            if (previousIdentity.isNotBlank() && currentIdentity == previousIdentity &&
+                attempt < 3) {
+                handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 700L)
                 return
             }
             fetchSwipeStartIdentity = ""
