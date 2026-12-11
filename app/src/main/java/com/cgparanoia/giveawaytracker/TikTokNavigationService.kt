@@ -1125,7 +1125,6 @@ class TikTokNavigationService : AccessibilityService() {
         fetchSwipeStartIdentity = ""
         cancelFetchTimerTimeout()
         stopFetchGiveawayAnimationObservation()
-        stopFetchGiveawayAnimationObservation()
         cancelFetchTransferCheck()
         cancelFetchHudDuplicateWatch()
         fetchRunning = false
@@ -2823,6 +2822,7 @@ class TikTokNavigationService : AccessibilityService() {
         endStatsRun()
         cancelFetchHudDuplicateWatch()
         cancelFetchTimerTimeout()
+        stopFetchGiveawayAnimationObservation()
         fetchRunning = false
         publishFetchState(false)
         fetchedStreamNames.clear()
