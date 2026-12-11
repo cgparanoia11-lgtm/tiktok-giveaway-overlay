@@ -1615,7 +1615,7 @@ class OverlayService : Service() {
     val isHighlighted=atOrBelowAlertThreshold || suggestedForRemoval || hasCompetitor
     setTypeface(null,if(isHighlighted)android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
     gravity=Gravity.END or Gravity.CENTER_VERTICAL
-   },LinearLayout.LayoutParams(dp(54),WindowManager.LayoutParams.WRAP_CONTENT))
+   },LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT))
    line.addView(TextView(this).apply {
     text="×"
     textSize=20f
