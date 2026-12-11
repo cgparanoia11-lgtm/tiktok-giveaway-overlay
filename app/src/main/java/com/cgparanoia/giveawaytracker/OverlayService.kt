@@ -152,10 +152,9 @@ class OverlayService : Service() {
   val key=normalizedName(name)
   if(key.isBlank())return
   if(favorite) favoriteNames.add(key) else favoriteNames.remove(key)
-  settings.edit().putStringSet("favorite_streams",favoriteNames.toSet())
-   .putString("favorite_display_$key",if(favorite) name else settings.getString("favorite_display_$key",null) ?: "")
-   .apply()
-  if(!favorite) settings.edit().remove("favorite_display_$key").apply()
+  val editor=settings.edit().putStringSet("favorite_streams",favoriteNames.toSet())
+  if(favorite) editor.putString("favorite_display_$key",name) else editor.remove("favorite_display_$key")
+  editor.apply()
   refresh()
  }
  private fun ignoreStream(name:String) {
