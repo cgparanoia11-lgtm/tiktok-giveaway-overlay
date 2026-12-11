@@ -203,27 +203,32 @@ class ScreenCaptureService : Service() {
                                     .putExtra(EXTRA_CAPTURE_HEIGHT, height))
                             }
 
-                            val monitorMatch=findMonitorGiveawayMatch(fullResult,width,height)
-                            val giveawayTimerBounds = monitorMatch?.second ?: findGiveawayTimeBounds(fullResult,width,height)
-                            val giveawayBagBounds = giveawayTimerBounds?.let {
-                                findPinkGiveawayBagNearTimer(bitmap,width,height,it)
-                            }
-                            // Monitor only receives a tap target when both the countdown
-                            // and the pink giveaway bag are positively identified together.
-                            if (monitorMatch != null && giveawayBagBounds != null) {
-                                sendBroadcast(Intent(ACTION_MONITOR_GIVEAWAY_DETECTED).setPackage(packageName)
-                                    .putExtra(EXTRA_SECONDS, monitorMatch.first)
-                                    .putExtra(EXTRA_TIMER_LEFT, monitorMatch.second.left)
-                                    .putExtra(EXTRA_TIMER_TOP, monitorMatch.second.top)
-                                    .putExtra(EXTRA_TIMER_RIGHT, monitorMatch.second.right)
-                                    .putExtra(EXTRA_TIMER_BOTTOM, monitorMatch.second.bottom)
-                                    .putExtra(EXTRA_GIVEAWAY_BAG_LEFT, giveawayBagBounds.left)
-                                    .putExtra(EXTRA_GIVEAWAY_BAG_TOP, giveawayBagBounds.top)
-                                    .putExtra(EXTRA_GIVEAWAY_BAG_RIGHT, giveawayBagBounds.right)
-                                    .putExtra(EXTRA_GIVEAWAY_BAG_BOTTOM, giveawayBagBounds.bottom)
-                                    .putExtra(EXTRA_CAPTURED_AT, capturedAt)
-                                    .putExtra(EXTRA_CAPTURE_WIDTH, width)
-                                    .putExtra(EXTRA_CAPTURE_HEIGHT, height))
+                            // Monitor's pink-bag/countdown recognition is deliberately
+                            // gated off during carousel navigation. Navigation enables
+                            // this flag only after the requested LIVE has been verified.
+                            if (prefs.getBoolean("monitor_giveaway_scan_active", false)) {
+                                val monitorMatch=findMonitorGiveawayMatch(fullResult,width,height)
+                                val giveawayTimerBounds = monitorMatch?.second ?: findGiveawayTimeBounds(fullResult,width,height)
+                                val giveawayBagBounds = giveawayTimerBounds?.let {
+                                    findPinkGiveawayBagNearTimer(bitmap,width,height,it)
+                                }
+                                // Monitor only receives a tap target when both the countdown
+                                // and the pink giveaway bag are positively identified together.
+                                if (monitorMatch != null && giveawayBagBounds != null) {
+                                    sendBroadcast(Intent(ACTION_MONITOR_GIVEAWAY_DETECTED).setPackage(packageName)
+                                        .putExtra(EXTRA_SECONDS, monitorMatch.first)
+                                        .putExtra(EXTRA_TIMER_LEFT, monitorMatch.second.left)
+                                        .putExtra(EXTRA_TIMER_TOP, monitorMatch.second.top)
+                                        .putExtra(EXTRA_TIMER_RIGHT, monitorMatch.second.right)
+                                        .putExtra(EXTRA_TIMER_BOTTOM, monitorMatch.second.bottom)
+                                        .putExtra(EXTRA_GIVEAWAY_BAG_LEFT, giveawayBagBounds.left)
+                                        .putExtra(EXTRA_GIVEAWAY_BAG_TOP, giveawayBagBounds.top)
+                                        .putExtra(EXTRA_GIVEAWAY_BAG_RIGHT, giveawayBagBounds.right)
+                                        .putExtra(EXTRA_GIVEAWAY_BAG_BOTTOM, giveawayBagBounds.bottom)
+                                        .putExtra(EXTRA_CAPTURED_AT, capturedAt)
+                                        .putExtra(EXTRA_CAPTURE_WIDTH, width)
+                                        .putExtra(EXTRA_CAPTURE_HEIGHT, height))
+                                }
                             }
 
                             // OCR coordinates stay in full-screen bitmap space. The
