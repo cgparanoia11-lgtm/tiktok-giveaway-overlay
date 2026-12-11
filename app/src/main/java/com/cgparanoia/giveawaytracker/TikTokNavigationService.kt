@@ -79,10 +79,8 @@ class TikTokNavigationService : AccessibilityService() {
                     handler.removeCallbacks(monitorVerifyRunnable)
                     handler.removeCallbacks(monitorTargetWatchRunnable)
                     step = Step.IDLE
-                    toast("Back pressed once. Restarting Fetch…")
-                    handler.postDelayed({
-                        if (!fetchRunning && step == Step.IDLE) beginFetch()
-                    }, 250L)
+                    toast("Back pressed once. Preparing to restart Fetch…")
+                    retryMonitorFetchRestart(0)
                 }, 2000L)
                 return
             }
@@ -2309,6 +2307,25 @@ class TikTokNavigationService : AccessibilityService() {
             android.util.Log.w("GivvyMonitor", "Android rejected visual Send comment tap; no retry")
             toast("Android rejected the Send comment tap. No repeat tap will be sent.")
         }
+    }
+
+    // Retry the Fetch handoff if Android/TikTok or another navigation callback
+    // has not released the service state immediately after the single Back press.
+    // This never presses Back again and never starts a second Fetch.
+    private fun retryMonitorFetchRestart(attempt: Int) {
+        if (fetchRunning) {
+            toast("Fetch is already running after Monitor handoff.")
+            return
+        }
+        if (step == Step.IDLE) {
+            beginFetch()
+            return
+        }
+        if (attempt >= 20) {
+            toast("Monitor returned with Back, but Fetch couldn't restart because navigation is still busy. Tap Fetch to retry.")
+            return
+        }
+        handler.postDelayed({ retryMonitorFetchRestart(attempt + 1) }, 250L)
     }
 
     private fun startMonitorHudClearWatch() {
