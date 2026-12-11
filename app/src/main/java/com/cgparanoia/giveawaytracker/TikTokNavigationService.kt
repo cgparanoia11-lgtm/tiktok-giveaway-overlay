@@ -1177,13 +1177,16 @@ class TikTokNavigationService : AccessibilityService() {
         if (!fetchRunning || fetchRestartPending || automationCancelled) return
         fetchRestartPending = true
         fetchSwipeStartIdentity = ""
-        stopFetch("$reason Restarting Fetch from the beginning; your HUD entries and timers are preserved.", returnToInbox = false, preserveStatsRun = true)
+        // Back out of the LIVE to the recommended-stream carousel first.
+        // stopFetch schedules that Back press after 300 ms; wait a further
+        // 1 second before starting Fetch so TikTok can settle on the carousel.
+        stopFetch("$reason Restarting Fetch from the beginning; your HUD entries and timers are preserved.", returnToInbox = true, preserveStatsRun = true)
         handler.postDelayed({
             if (!fetchRestartPending) return@postDelayed
             fetchRestartPending = false
             if (automationCancelled || step != Step.IDLE || fetchRunning) return@postDelayed
             beginFetch()
-        }, 1_200L)
+        }, 1_300L)
     }
 
     private fun stopFetch(
