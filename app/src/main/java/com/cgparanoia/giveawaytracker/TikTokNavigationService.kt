@@ -2343,15 +2343,35 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun continueFetchWhenSendCommentIsMissing() {
         if (!monitorAutoOpenPending) return
+
+        // This is a narrow recovery for TikTok's "Not Enough Time" result only.
+        // Keep the normal Send Comment detection/click path completely unchanged.
+        val root = rootInActiveWindow
+        if (root == null || root.packageName?.toString() != TIKTOK_PACKAGE) {
+            android.util.Log.i("GivvyMonitor", "Five-second check skipped: TikTok accessibility tree unavailable")
+            monitorSendCommentCheckAfterElapsedRealtime = 0L
+            return
+        }
+        val sendCommentVisible = findMonitorSendCommentButton(root) != null
+        val visibleText = normalize(monitorAccessibilitySubtreeLabel(root))
+        val notEnoughTimeVisible = visibleText.contains("notenoughtime")
+        if (sendCommentVisible || !notEnoughTimeVisible) {
+            android.util.Log.i(
+                "GivvyMonitor",
+                "Five-second recovery not triggered; Send Comment visible=$sendCommentVisible, Not Enough Time visible=$notEnoughTimeVisible"
+            )
+            monitorSendCommentCheckAfterElapsedRealtime = 0L
+            return
+        }
+
         val fetchWasAlreadyRunning = fetchRunning
-        android.util.Log.i("GivvyMonitor", "Send comment button not found within 5 seconds; pressing Back once, then restarting Fetch")
+        android.util.Log.i("GivvyMonitor", "Send Comment absent and Not Enough Time visible after 5 seconds; pressing Back once")
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
 
-        // The timeout owns exactly one Back press to dismiss the giveaway
-        // comment sheet. Do not retry Back here; Fetch resumes immediately after.
+        // Only the explicit Not Enough Time state reaches this single Back press.
         val backPressed = isTikTokForeground() && performGlobalAction(GLOBAL_ACTION_BACK)
-        android.util.Log.i("GivvyMonitor", "Missing Send comment safeguard Back pressed=$backPressed")
+        android.util.Log.i("GivvyMonitor", "Not Enough Time recovery Back pressed=$backPressed")
 
         monitorAutoOpenPending = false
         setMonitorGiveawayScanActive(false)
@@ -2366,14 +2386,14 @@ class TikTokNavigationService : AccessibilityService() {
         monitorSendCommentConfirmed = false
         if (!fetchWasAlreadyRunning) step = Step.IDLE
         toast(if (backPressed) {
-            "Send comment wasn't found in 5 seconds. Closed the comment window; restarting Fetch…"
+            "Not Enough Time detected. Back pressed once; restarting Fetch in 1 second…"
         } else {
-            "Send comment wasn't found in 5 seconds. Back couldn't be sent; restarting Fetch…"
+            "Not Enough Time detected. Back couldn't be sent; restarting Fetch in 1 second…"
         })
         if (!fetchWasAlreadyRunning) {
             handler.postDelayed({
                 if (!fetchRunning && step == Step.IDLE) beginFetch()
-            }, 250L)
+            }, 1000L)
         }
     }
 
