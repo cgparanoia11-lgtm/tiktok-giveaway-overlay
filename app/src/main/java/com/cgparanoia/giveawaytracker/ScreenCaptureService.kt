@@ -40,6 +40,8 @@ class ScreenCaptureService : Service() {
     private var processing = false
     private var lastScanAt = 0L
     private var lastCaptureStatus = ""
+    private var lastTimerScanRegionSamples: IntArray? = null
+    private var fetchAnimationSignalSent = false
 
     private fun reportCaptureStatus(status: String) {
         if (status == lastCaptureStatus) return
@@ -185,6 +187,7 @@ class ScreenCaptureService : Service() {
                             val now=SystemClock.elapsedRealtime()
                             val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
                             val detectedSeconds=findGiveawayTime(fullResult,width,height)
+                            observeFetchGiveawayAnimation(bitmap, width, height, prefs.getBoolean("fetch_giveaway_animation_observation_active", false))
 
                             // Monitor gets one OCR match containing both the recognized
                             // countdown and its exact rectangle. Its optional target region
@@ -345,6 +348,51 @@ class ScreenCaptureService : Service() {
                                 reportCaptureStatus("Timer and channel sent to HUD: $name")
                             }
         
+    }
+
+
+    // Four times as many samples in the existing timer-search region improve
+    // sensitivity to localized animation without changing scan boundaries.
+    private fun observeFetchGiveawayAnimation(bitmap: Bitmap, width: Int, height: Int, active: Boolean) {
+        if (!active) {
+            lastTimerScanRegionSamples = null
+            fetchAnimationSignalSent = false
+            return
+        }
+        if (fetchAnimationSignalSent || width <= 0 || height <= 0) return
+        val columns = 48
+        val rows = 36
+        val regionWidth = (width * 0.80f).toInt().coerceAtLeast(1)
+        val regionHeight = (height * 0.60f).toInt().coerceAtLeast(1)
+        val samples = IntArray(columns * rows)
+        var index = 0
+        for (row in 0 until rows) {
+            val y = ((row + 0.5f) * regionHeight / rows).toInt().coerceIn(0, height - 1)
+            for (column in 0 until columns) {
+                val x = ((column + 0.5f) * regionWidth / columns).toInt().coerceIn(0, width - 1)
+                samples[index++] = bitmap.getPixel(x, y)
+            }
+        }
+        val previous = lastTimerScanRegionSamples
+        lastTimerScanRegionSamples = samples
+        if (previous == null || previous.size != samples.size) return
+        var changed = 0
+        for (i in samples.indices) {
+            val before = previous[i]
+            val after = samples[i]
+            val difference = maxOf(
+                kotlin.math.abs(Color.red(before) - Color.red(after)),
+                kotlin.math.abs(Color.green(before) - Color.green(after)),
+                kotlin.math.abs(Color.blue(before) - Color.blue(after))
+            )
+            if (difference >= 45) changed++
+        }
+        // Keep the original absolute threshold; the denser grid lets small
+        // localized motion register without requiring broad screen movement.
+        if (changed >= 10) {
+            fetchAnimationSignalSent = true
+            sendBroadcast(Intent(ACTION_FETCH_GIVEAWAY_ANIMATION_DETECTED).setPackage(packageName))
+        }
     }
 
     private fun imageToBitmap(image:Image):Bitmap?=try{
@@ -848,6 +896,7 @@ class ScreenCaptureService : Service() {
         const val ACTION_MONITOR_GIVEAWAY_DETECTED="com.cgparanoia.giveawaytracker.MONITOR_GIVEAWAY_DETECTED"
         const val ACTION_MONITOR_SEND_COMMENT_FOUND="com.cgparanoia.giveawaytracker.MONITOR_SEND_COMMENT_FOUND"
         const val ACTION_FETCH_DUPLICATE_CANDIDATE="com.cgparanoia.giveawaytracker.FETCH_DUPLICATE_CANDIDATE"
+        const val ACTION_FETCH_GIVEAWAY_ANIMATION_DETECTED="com.cgparanoia.giveawaytracker.FETCH_GIVEAWAY_ANIMATION_DETECTED"
         const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
         const val EXTRA_RESULT_CODE="capture_result_code"
         const val EXTRA_DATA="capture_data"
