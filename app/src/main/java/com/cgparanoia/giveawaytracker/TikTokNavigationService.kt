@@ -1623,12 +1623,14 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun carouselVisibleNameSignature(root: AccessibilityNodeInfo): String {
-        val target = carouselTargetRect(root) ?: return ""
+        // Stream identity matching is anchored to the top quarter of TikTok's
+        // visible screen and is deliberately independent of the swipe target box.
+        val matchArea = carouselMatchRect(root) ?: return ""
         return findNodes(root) { node ->
             val label = nodeText(node)
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
-            label.length >= 3 && Rect.intersects(bounds, target)
+            node.isVisibleToUser && label.length >= 3 && Rect.intersects(bounds, matchArea)
         }.map { normalize(nodeText(it)) }.filter { it.length >= 3 }.distinct().sorted().joinToString("|")
     }
 
@@ -1782,50 +1784,58 @@ class TikTokNavigationService : AccessibilityService() {
      * center by screen coordinates (never a broad parent/card click).
      */
     /**
-     * Find the exact creator-name text inside the carousel target region.
-     * For this test, do not require or inspect thumbnail/image accessibility nodes.
-     * Tap the center of the matching text bounds directly.
+     * Return the fixed top-25% screen region used only for HUD-to-carousel
+     * stream identity matching. This is independent of the saved swipe target.
+     */
+    private fun carouselMatchRect(root: AccessibilityNodeInfo): Rect? {
+        val screenBounds = Rect()
+        root.getBoundsInScreen(screenBounds)
+        if (screenBounds.width() <= 0 || screenBounds.height() <= 0) return null
+        val matchBottom = screenBounds.top + (screenBounds.height() * 0.25f).toInt()
+        return Rect(screenBounds.left, screenBounds.top, screenBounds.right, matchBottom)
+    }
+
+    /**
+     * Find the exact creator-name text in the fixed top-25% matching region.
+     * Do not require or inspect thumbnail/image accessibility nodes.
      */
     private fun findInboxNameBounds(root: AccessibilityNodeInfo): Rect? {
         val wanted = normalize(targetName.removePrefix("@"))
         if (wanted.length < 3) return null
-        val target = carouselTargetRect(root) ?: return null
+        val matchArea = carouselMatchRect(root) ?: return null
         val matches = findNodes(root) { node ->
             val label = normalize(nodeText(node).removePrefix("@"))
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
             node.isVisibleToUser && label == wanted &&
                 bounds.width() > 0 && bounds.height() > 0 &&
-                Rect.intersects(bounds, target)
+                Rect.intersects(bounds, matchArea)
         }
-        // Return only the portion of the exact text node that lies inside the
-        // user's saved carousel selection box. The eventual tap is therefore
-        // constrained to that box even if TikTok reports oversized text bounds.
+        // Clip the exact name node to the fixed matching area before tapping.
         return matches.mapNotNull { node ->
             val visibleTextBounds = Rect()
             node.getBoundsInScreen(visibleTextBounds)
-            if (!visibleTextBounds.intersect(target)) null else
+            if (!visibleTextBounds.intersect(matchArea)) null else
                 visibleTextBounds.takeIf { it.width() > 0 && it.height() > 0 }
         }.minByOrNull { bounds ->
-            // Prefer the most central visible exact-name label if TikTok exposes duplicates.
-            kotlin.math.abs(bounds.centerX() - target.centerX()) +
-                kotlin.math.abs(bounds.centerY() - target.centerY())
+            // Prefer the highest/most central exact-name label if duplicates appear.
+            kotlin.math.abs(bounds.centerX() - matchArea.centerX()) +
+                kotlin.math.abs(bounds.centerY() - matchArea.centerY())
         }
     }
 
     /**
-     * Re-read the carousel immediately before tapping. Search for the exact
-     * creator-name text again, clip its bounds to the saved selection box, and
-     * tap the center of that clipped text region only.
+     * Re-read the carousel immediately before tapping and tap only the exact
+     * matched creator-name text clipped to the fixed top-25% matching region.
      */
     private fun tapCarouselNameText(): Boolean {
         val root = rootInActiveWindow ?: return false
         if (root.packageName?.toString() != TIKTOK_PACKAGE) return false
-        val target = carouselTargetRect(root) ?: return false
+        val matchArea = carouselMatchRect(root) ?: return false
         val visibleTextBounds = findInboxNameBounds(root) ?: return false
         val tapX = visibleTextBounds.centerX()
         val tapY = visibleTextBounds.centerY()
-        if (!target.contains(tapX, tapY)) return false
+        if (!matchArea.contains(tapX, tapY)) return false
         return tapScreenPoint(tapX, tapY)
     }
 
