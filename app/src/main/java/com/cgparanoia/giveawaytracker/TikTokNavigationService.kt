@@ -1945,7 +1945,7 @@ class TikTokNavigationService : AccessibilityService() {
         // attempt cap can terminate early on creators farther along the row.
         val beforeSwipe = carouselVisibleNameSignature(root)
         softScanCandidateFound = false
-        carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime() + 550L
+        carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime() + 750L
         toast("Stream not visible; soft-scanning during swipe (" + (attempt + 1) + ")…")
         swipeInboxCarouselLeft {
             if (step != Step.OPEN_INBOX) return@swipeInboxCarouselLeft
@@ -3143,6 +3143,8 @@ class TikTokNavigationService : AccessibilityService() {
             return true
         }
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && step != Step.IDLE) {
+            setCarouselThumbnailScanActive(false)
+            carouselThumbnailTapInFlight = false
             endStatsRun()
             handler.removeCallbacksAndMessages(null)
             softScanPollingActive = false
