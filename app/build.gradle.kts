@@ -3,6 +3,15 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val signingStoreFile = System.getenv("V2_GOBLIN_KEYSTORE_PATH")
+val signingStorePassword = System.getenv("V2_GOBLIN_STORE_PASSWORD")
+val signingKeyAlias = System.getenv("V2_GOBLIN_KEY_ALIAS")
+val signingKeyPassword = System.getenv("V2_GOBLIN_KEY_PASSWORD")
+
+// Build 467 package refresh: preserve Build 466 Smart Conflict Removal behavior; no feature logic changes.
+// Recovery build: preserve Build 287 source while allowing an in-place update over build 320.
+val goblinBuildNumber = maxOf(System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 321, 321)
+
 android {
     namespace = "com.cgparanoia.giveawaytracker"
     compileSdk = 35
@@ -12,12 +21,33 @@ android {
     }
 
     defaultConfig {
-        // Separate package ID lets V2 Goblin install alongside the original app.
+        // Keep this ID unchanged so the APK installs as an update.
         applicationId = "com.cgparanoia.givvygoblin.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "2.1"
+        versionCode = goblinBuildNumber
+        versionName = "2.1.3"
+        // GitHub Actions supplies the workflow run number for every APK build.
+        // This is the user-facing Goblin build number shown in Settings > Info.
+        buildConfigField("String", "GOBLIN_BUILD_NUMBER", "\"$goblinBuildNumber\"")
+    }
+
+    signingConfigs {
+        create("v2GoblinRelease") {
+            if (!signingStoreFile.isNullOrBlank()) {
+                storeFile = file(signingStoreFile)
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("v2GoblinRelease")
+            isMinifyEnabled = false
+        }
     }
 
     compileOptions {
