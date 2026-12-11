@@ -128,6 +128,10 @@ class TikTokNavigationService : AccessibilityService() {
     private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
     private var fetchRunning = false
+    // Shared guard for both recognized end-of-row signals.
+    private var fetchRestartPending = false
+    // Stable TikTok @handle captured before a next-LIVE swipe, when exposed.
+    private var fetchSwipeStartIdentity = ""
     // Cancel blocks queued automatic handoffs until Fetch is explicitly started again.
     private var automationCancelled = false
     private val fetchedStreamNames = mutableSetOf<String>()
@@ -236,7 +240,7 @@ class TikTokNavigationService : AccessibilityService() {
                     intent.getBooleanExtra(EXTRA_FETCH_STREAM_ALREADY_PRESENT, false)
                 )
                 ACTION_FETCH_RECOMMENDED_LIVE_BANNER -> if (fetchRunning) {
-                    stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
+                    restartFetchFromBeginning("TikTok's recommended LIVE streams end-of-list message appeared.")
                 }
                 ScreenCaptureService.ACTION_FETCH_GIVEAWAY_ANIMATION_DETECTED -> {
                     if (fetchRunning && step == Step.FETCH_WAIT_TIMER && fetchGiveawayObservationTimeout != null) {
@@ -553,6 +557,7 @@ class TikTokNavigationService : AccessibilityService() {
         if (!fetchRunning || step !in setOf(
                 Step.FETCH_WAIT_TIMER, Step.FETCH_VERIFY_LIVE, Step.FETCH_SETTLING_NEXT_LIVE
             )) return
+        fetchSwipeStartIdentity = currentFetchLiveIdentityKey()
         cancelFetchTimerTimeout()
         stopFetchGiveawayAnimationObservation()
         cancelFetchTransferCheck()
@@ -807,12 +812,53 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
+            val currentIdentity = currentFetchLiveIdentityKey()
+            val previousIdentity = fetchSwipeStartIdentity
+            if (previousIdentity.isNotBlank() && currentIdentity == previousIdentity) {
+                // A completed swipe that leaves the same creator in the LIVE
+                // room is the carousel-boundary signal. Recheck after a settle
+                // interval so a slow TikTok transition is not mistaken for end.
+                if (attempt < 3) {
+                    handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 700L)
+                } else {
+                    restartFetchFromBeginning("The LIVE carousel reached its final stream.")
+                }
+                return
+            }
+            fetchSwipeStartIdentity = ""
             beginFetchGiveawayScan(nextLive = true, expectedStep = Step.FETCH_SETTLING_NEXT_LIVE)
         } else {
             // Keep checking during the 8-second LIVE-open window. Its timeout
             // owns the fallback and will trigger the upward swipe automatically.
             handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 400L)
         }
+    }
+
+    /**
+     * Return a stable creator identity only when exactly one @handle is
+     * exposed in the upper LIVE header. Ambiguous/missing handles are not
+     * treated as evidence that the carousel has ended.
+     */
+    private fun currentFetchLiveIdentityKey(): String {
+        if (!isTikTokForeground() || !isInsideTikTokLive()) return ""
+        val root = rootInActiveWindow ?: return ""
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return ""
+        val handles = findNodes(root) { node ->
+            if (!node.isVisibleToUser) false else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                bounds.width() > 0 && bounds.height() > 0 &&
+                    bounds.top >= screen.top &&
+                    bounds.top <= screen.top + (screen.height() * 0.40f).toInt() &&
+                    Regex("@([A-Za-z0-9._]{2,24})").containsMatchIn(nodeText(node))
+            }
+        }.mapNotNull { node ->
+            Regex("@([A-Za-z0-9._]{2,24})").find(nodeText(node))
+                ?.groupValues?.getOrNull(1)?.let(::normalize)
+        }.filter { it.isNotBlank() }.distinct()
+        return handles.singleOrNull().orEmpty()
     }
 
     private fun verifyFetchLiveOpened(attempt: Int = 0) {
@@ -1047,6 +1093,25 @@ class TikTokNavigationService : AccessibilityService() {
             .putBoolean("fetch_running", false)
             .apply()
         toast("All automation stopped. HUD timers are still running.")
+    }
+
+    /**
+     * End-of-row signals share one guarded restart. HUD rows/timers are stored
+     * separately and are intentionally left untouched. Skip shortest-timer
+     * auto-selection: the requested action is a fresh Fetch pass.
+     */
+    private fun restartFetchFromBeginning(reason: String) {
+        if (!fetchRunning || fetchRestartPending || automationCancelled) return
+        fetchRestartPending = true
+        fetchSwipeStartIdentity = ""
+        stopFetch("$reason Restarting Fetch from the beginning; your HUD entries and timers are preserved.",
+            returnToInbox = false)
+        handler.postDelayed({
+            if (!fetchRestartPending) return@postDelayed
+            fetchRestartPending = false
+            if (automationCancelled || step != Step.IDLE || fetchRunning) return@postDelayed
+            beginFetch()
+        }, 1_200L)
     }
 
     private fun stopFetch(
@@ -2799,7 +2864,7 @@ class TikTokNavigationService : AccessibilityService() {
             val root = rootInActiveWindow
             if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
                 hasRecommendedLiveBanner(root)) {
-                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
+                restartFetchFromBeginning("TikTok's recommended LIVE streams end-of-list message appeared.")
                 return
             }
             handler.postDelayed(this, 300L)
@@ -2816,7 +2881,7 @@ class TikTokNavigationService : AccessibilityService() {
             if (containsRecommendedBannerText(eventText) ||
                 (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
                     hasRecommendedLiveBanner(root))) {
-                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
+                restartFetchFromBeginning("TikTok's recommended LIVE streams end-of-list message appeared.")
                 return
             }
         }
