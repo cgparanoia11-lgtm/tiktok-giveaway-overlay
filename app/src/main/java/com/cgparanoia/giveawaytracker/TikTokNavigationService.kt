@@ -247,7 +247,7 @@ class TikTokNavigationService : AccessibilityService() {
             // Hand the current room directly into Monitor's existing giveaway flow.
             if (monitorAutoOpenPending && isCurrentTikTokLive(name)) {
                 targetName = name
-                toast("Alarm belongs to the LIVE already open. Going straight to the giveaway…")
+                toast("Alarm stream matches the LIVE already open. Going straight to the giveaway…")
                 onMonitorNavigationLiveConfirmed("Already on $name's LIVE. Monitor is going straight to the giveaway…")
                 return
             }
@@ -998,7 +998,14 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         val bounds = first.third
-        val tapPath = Path().apply { moveTo(bounds.centerX().toFloat(), bounds.centerY().toFloat()) }
+        // Tap at the established carousel selection point: just left of the
+        // saved targeting bar's horizontal center. Use the selected row's
+        // vertical midpoint, but don't drift left with the creator-name label.
+        val centerOffsetPx = (2f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val tapX = (target.centerX() - centerOffsetPx).coerceIn(target.left, target.right - 1)
+        val tapY = bounds.centerY().coerceIn(target.top, target.bottom - 1)
+        android.util.Log.i("GivvyFetch", "First-stream target tap=$tapX,$tapY bar=$target row=$bounds")
+        val tapPath = Path().apply { moveTo(tapX.toFloat(), tapY.toFloat()) }
         val tap = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(tapPath, 0L, 85L)).build()
         step = Step.FETCH_VERIFY_LIVE
@@ -1042,6 +1049,9 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
 
+        // Keep the alarm's exact HUD identity attached to Monitor even when
+        // Fetch is already on the correct LIVE and no navigation is needed.
+        targetName = channel
         if (alreadyOnTarget) {
             onMonitorNavigationLiveConfirmed("Fetch ended on the target LIVE. Monitor is taking over…")
             return
@@ -1113,19 +1123,41 @@ class TikTokNavigationService : AccessibilityService() {
     private fun isCurrentTikTokLive(name: String): Boolean {
         if (!isTikTokForeground() || !isInsideTikTokLive()) return false
         val root = rootInActiveWindow ?: return false
-        val wanted = normalize(name)
-        if (wanted.length < 4) return false
+        val wanted = normalize(name.trim().removePrefix("@").trim())
+        if (wanted.length < 3) return false
         val screen = Rect()
         root.getBoundsInScreen(screen)
-        return findNodes(root) { node ->
+        val visibleCreatorNodes = findNodes(root) { node ->
             if (!node.isVisibleToUser) false else {
-                val label = nodeText(node).trim().removePrefix("@").trim()
                 val bounds = Rect()
                 node.getBoundsInScreen(bounds)
-                normalize(label) == wanted && bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.width() > 0 && bounds.height() > 0 &&
                     bounds.top <= screen.top + (screen.height() * 0.45f).toInt()
             }
-        }.isNotEmpty()
+        }
+        // First compare the HUD's display name against visible creator labels.
+        val visibleNameMatch = visibleCreatorNodes.any { node ->
+            normalize(nodeText(node).trim().removePrefix("@").trim()) == wanted
+        }
+
+        // TikTok may show the account handle in the LIVE header while the HUD
+        // stores the creator's display name. Use the handle captured for this
+        // exact HUD name as a second, still exact, identity check.
+        val savedHandle = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getString(identityPreferenceKey(name), "").orEmpty()
+        val expectedHandle = normalize(savedHandle)
+        val visibleHandles = visibleCreatorNodes.mapNotNull { node ->
+            Regex("@([A-Za-z0-9._]{2,24})").find(nodeText(node))
+                ?.groupValues?.getOrNull(1)?.let(::normalize)
+        }.toSet()
+        val handleMatch = (wanted in visibleHandles) ||
+            (expectedHandle.isNotBlank() && expectedHandle in visibleHandles)
+
+        android.util.Log.i(
+            "GivvyMonitor",
+            "Alarm stream comparison: hud='$name' visibleNameMatch=$visibleNameMatch handleMatch=$handleMatch"
+        )
+        return visibleNameMatch || handleMatch
     }
 
     private fun cancelAllAutomations() {
