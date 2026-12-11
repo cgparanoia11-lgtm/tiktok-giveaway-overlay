@@ -42,6 +42,7 @@ class ScreenCaptureService : Service() {
     private var lastCaptureStatus = ""
     private var lastTimerScanRegionSamples: IntArray? = null
     private var fetchAnimationSignalSent = false
+    private var lastCarouselFrameSentAt = 0L
 
     private fun reportCaptureStatus(status: String) {
         if (status == lastCaptureStatus) return
@@ -114,6 +115,32 @@ class ScreenCaptureService : Service() {
                 reportCaptureStatus("Screen frame conversion failed; waiting for next frame")
                 processing=false
                 return@setOnImageAvailableListener
+            }
+            // While Monitor is searching the Inbox LIVE carousel, share a lightweight
+            // top-quarter frame so navigation can compare visible avatars with the
+            // thumbnails already stored for HUD streams. This does not add another
+            // capture session or OCR pass.
+            val carouselPrefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            if (carouselPrefs.getBoolean("carousel_thumbnail_scan_active", false) &&
+                capturedAt - lastCarouselFrameSentAt >= 650L) {
+                try {
+                    val stripHeight = (height * 0.25f).toInt().coerceIn(1, height)
+                    val strip = Bitmap.createBitmap(bitmap, 0, 0, width, stripHeight)
+                    val output = java.io.ByteArrayOutputStream()
+                    strip.compress(Bitmap.CompressFormat.JPEG, 72, output)
+                    strip.recycle()
+                    val frameBytes = output.toByteArray()
+                    if (frameBytes.isNotEmpty() && frameBytes.size <= 250000) {
+                        sendBroadcast(Intent(ACTION_CAROUSEL_FRAME).setPackage(packageName)
+                            .putExtra(EXTRA_CAROUSEL_FRAME, frameBytes)
+                            .putExtra(EXTRA_CAROUSEL_FRAME_WIDTH, width)
+                            .putExtra(EXTRA_CAROUSEL_FRAME_HEIGHT, stripHeight)
+                            .putExtra(EXTRA_CAROUSEL_CAPTURED_AT, capturedAt))
+                        lastCarouselFrameSentAt = capturedAt
+                    }
+                } catch (_: Exception) {
+                    // Thumbnail matching is optional; preserve the normal OCR path.
+                }
             }
             // Use one OCR result for the whole captured frame. Timer recognition
             // remains full-screen; streamer-name selection and thumbnail extraction
@@ -905,6 +932,7 @@ class ScreenCaptureService : Service() {
         const val ACTION_MONITOR_GIVEAWAY_DETECTED="com.cgparanoia.giveawaytracker.MONITOR_GIVEAWAY_DETECTED"
         const val ACTION_MONITOR_SEND_COMMENT_FOUND="com.cgparanoia.giveawaytracker.MONITOR_SEND_COMMENT_FOUND"
         const val ACTION_FETCH_DUPLICATE_CANDIDATE="com.cgparanoia.giveawaytracker.FETCH_DUPLICATE_CANDIDATE"
+        const val ACTION_CAROUSEL_FRAME="com.cgparanoia.giveawaytracker.CAROUSEL_FRAME"
         const val ACTION_FETCH_GIVEAWAY_ANIMATION_DETECTED="com.cgparanoia.giveawaytracker.FETCH_GIVEAWAY_ANIMATION_DETECTED"
         const val ACTION_STOP="com.cgparanoia.giveawaytracker.STOP_CAPTURE"
         const val EXTRA_RESULT_CODE="capture_result_code"
@@ -924,6 +952,10 @@ class ScreenCaptureService : Service() {
         const val EXTRA_CAPTURE_HEIGHT="giveaway_capture_height"
         const val EXTRA_STREAMER="streamer_name"
         const val EXTRA_THUMBNAIL="streamer_thumbnail"
+        const val EXTRA_CAROUSEL_FRAME="carousel_frame"
+        const val EXTRA_CAROUSEL_FRAME_WIDTH="carousel_frame_width"
+        const val EXTRA_CAROUSEL_FRAME_HEIGHT="carousel_frame_height"
+        const val EXTRA_CAROUSEL_CAPTURED_AT="carousel_frame_captured_at"
         private const val CHANNEL_ID="giveaway_capture"
         private const val NOTIFICATION_ID=2
     }
