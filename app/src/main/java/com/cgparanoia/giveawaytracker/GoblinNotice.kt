@@ -31,6 +31,11 @@ object GoblinNotice {
     fun show(context: Context, message: CharSequence, duration: Int = Toast.LENGTH_LONG) {
         handler.post {
             val appContext = context.applicationContext
+            if (!appContext.getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+                    .getBoolean("debug_notifications_enabled", true)) {
+                dismissCurrent()
+                return@post
+            }
             if (!Settings.canDrawOverlays(appContext)) {
                 Toast.makeText(appContext, message, duration).apply {
                     setGravity(Gravity.CENTER, 0, 0)
@@ -156,6 +161,10 @@ object GoblinNotice {
                 }.show()
             }
         }
+    }
+
+    fun setEnabled(enabled: Boolean) {
+        if (!enabled) handler.post { dismissCurrent() }
     }
 
     private fun dismissCurrent() {
