@@ -979,10 +979,36 @@ class TikTokNavigationService : AccessibilityService() {
                 val label = nodeText(node).trim().removePrefix("@").trim()
                 val bounds = Rect()
                 node.getBoundsInScreen(bounds)
-                normalize(label) == wanted && bounds.width() > 0 && bounds.height() > 0 &&
+                monitorChannelNamesLikelySame(normalize(label), wanted) &&
+                    bounds.width() > 0 && bounds.height() > 0 &&
                     bounds.top <= screen.top + (screen.height() * 0.45f).toInt()
             }
         }.isNotEmpty()
+    }
+
+    // Match the existing ScreenCaptureService OCR-name rule locally. Keep this
+    // isolated to the Fetch-to-Monitor handoff; do not change HUD matching.
+    // Exact normalized names always match. For names 5+ characters, tolerate
+    // only one insertion, deletion, or substitution (not broad prefix matches).
+    private fun monitorChannelNamesLikelySame(first: String, second: String): Boolean {
+        if (first == second) return true
+        if (first.length < 5 || second.length < 5) return false
+        if (kotlin.math.abs(first.length - second.length) > 1) return false
+
+        var previous = IntArray(second.length + 1) { it }
+        for (i in first.indices) {
+            val current = IntArray(second.length + 1)
+            current[0] = i + 1
+            var rowMin = current[0]
+            for (j in second.indices) {
+                val cost = if (first[i] == second[j]) 0 else 1
+                current[j + 1] = minOf(current[j] + 1, previous[j + 1] + 1, previous[j] + cost)
+                rowMin = minOf(rowMin, current[j + 1])
+            }
+            if (rowMin > 1) return false
+            previous = current
+        }
+        return previous[second.length] <= 1
     }
 
     private fun cancelAllAutomations() {
