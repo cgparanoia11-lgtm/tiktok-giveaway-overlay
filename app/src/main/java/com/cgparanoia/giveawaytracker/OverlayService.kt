@@ -1563,7 +1563,7 @@ class OverlayService : Service() {
     setTextColor(0xFFFFD54F.toInt())
     gravity=Gravity.END or Gravity.CENTER_VERTICAL
     contentDescription=if(isFavorite(entry.name)) "Favorite stream" else null
-   },LinearLayout.LayoutParams(dp(12),WindowManager.LayoutParams.WRAP_CONTENT).apply { rightMargin=dp(2) })
+   },LinearLayout.LayoutParams(dp(6),WindowManager.LayoutParams.WRAP_CONTENT).apply { rightMargin=dp(2) })
    line.addView(TextView(this).apply {
     text=fmt(entry.millis)
     textSize=overlayTextSize+1f
