@@ -322,8 +322,11 @@ class ScreenCaptureService : Service() {
                                     pendingEntryName=""
                                     pendingEntrySince=0L
                                 }
-                                val pinkBagDetected = giveawayBagBounds != null
-                                val timerBounds = giveawayTimerBounds
+                                val monitorScanActive = prefs.getBoolean("monitor_giveaway_scan_active", false)
+                                val timerBounds = findGiveawayTimeBounds(fullResult,width,height)
+                                val pinkBagDetected = monitorScanActive && timerBounds?.let {
+                                    findPinkGiveawayBagNearTimer(bitmap,width,height,it) != null
+                                } == true
                                 val update = Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
                                     .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name)
                                     .putExtra(EXTRA_CAPTURED_AT,capturedAt)
