@@ -1333,6 +1333,21 @@ class OverlayService : Service() {
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
+ private fun showStreamOptions(name:String, anchor:View) {
+  // Menu is attached only to the selected stream name. The thumbnail keeps
+  // its existing TikTok navigation click behavior.
+  val menu=PopupMenu(this,anchor)
+  menu.menu.add(Menu.NONE,1,0,"Favorite")
+  menu.menu.add(Menu.NONE,2,1,"Ignore")
+  menu.setOnMenuItemClickListener { item ->
+   when(item.itemId) {
+    1 -> true // Reserved for future Favorite behavior.
+    2 -> { showIgnoreConfirmation(name); true }
+    else -> false
+   }
+  }
+  menu.show()
+ }
  private fun showIgnoreConfirmation(name:String) {
   val dialog=AlertDialog.Builder(this)
    .setTitle("Ignore this stream?")
@@ -1499,8 +1514,9 @@ class OverlayService : Service() {
     maxLines=1
     ellipsize=android.text.TextUtils.TruncateAt.END
    }
-   nameView.contentDescription="Hold to ignore ${entry.name}"
+   nameView.contentDescription="Stream options for ${entry.name}"
    nameView.isLongClickable=true
+   nameView.setOnClickListener { showStreamOptions(entry.name,nameView) }
    nameView.setOnLongClickListener { showIgnoreConfirmation(entry.name); true }
    line.addView(nameView,LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
    line.addView(TextView(this).apply {
