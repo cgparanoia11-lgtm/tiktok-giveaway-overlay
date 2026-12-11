@@ -204,13 +204,23 @@ class ScreenCaptureService : Service() {
                             }
 
                             val monitorMatch=findMonitorGiveawayMatch(fullResult,width,height)
-                            if (monitorMatch != null) {
+                            val giveawayTimerBounds = monitorMatch?.second ?: findGiveawayTimeBounds(fullResult,width,height)
+                            val giveawayBagBounds = giveawayTimerBounds?.let {
+                                findPinkGiveawayBagNearTimer(bitmap,width,height,it)
+                            }
+                            // Monitor only receives a tap target when both the countdown
+                            // and the pink giveaway bag are positively identified together.
+                            if (monitorMatch != null && giveawayBagBounds != null) {
                                 sendBroadcast(Intent(ACTION_MONITOR_GIVEAWAY_DETECTED).setPackage(packageName)
                                     .putExtra(EXTRA_SECONDS, monitorMatch.first)
                                     .putExtra(EXTRA_TIMER_LEFT, monitorMatch.second.left)
                                     .putExtra(EXTRA_TIMER_TOP, monitorMatch.second.top)
                                     .putExtra(EXTRA_TIMER_RIGHT, monitorMatch.second.right)
                                     .putExtra(EXTRA_TIMER_BOTTOM, monitorMatch.second.bottom)
+                                    .putExtra(EXTRA_GIVEAWAY_BAG_LEFT, giveawayBagBounds.left)
+                                    .putExtra(EXTRA_GIVEAWAY_BAG_TOP, giveawayBagBounds.top)
+                                    .putExtra(EXTRA_GIVEAWAY_BAG_RIGHT, giveawayBagBounds.right)
+                                    .putExtra(EXTRA_GIVEAWAY_BAG_BOTTOM, giveawayBagBounds.bottom)
                                     .putExtra(EXTRA_CAPTURED_AT, capturedAt)
                                     .putExtra(EXTRA_CAPTURE_WIDTH, width)
                                     .putExtra(EXTRA_CAPTURE_HEIGHT, height))
@@ -307,8 +317,8 @@ class ScreenCaptureService : Service() {
                                     pendingEntryName=""
                                     pendingEntrySince=0L
                                 }
-                                val pinkBagDetected = hasPinkGiveawayBagNearTimer(bitmap, fullResult, width, height)
-                                val timerBounds = findGiveawayTimeBounds(fullResult, width, height)
+                                val pinkBagDetected = giveawayBagBounds != null
+                                val timerBounds = giveawayTimerBounds
                                 val update = Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
                                     .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name)
                                     .putExtra(EXTRA_CAPTURED_AT,capturedAt)
@@ -457,66 +467,104 @@ class ScreenCaptureService : Service() {
         return remaining.takeIf { it in 0..3600 }
     }
 
-    private fun hasPinkGiveawayBagNearTimer(
+    /**
+     * Finds the actual pink giveaway-bag pixels beside an OCR-confirmed timer.
+     * The scan stays tightly anchored to that timer; a connected-component pass
+     * returns the bag's own bounds instead of the old broad true/false result.
+     */
+    private fun findPinkGiveawayBagNearTimer(
         bitmap: Bitmap,
-        result: com.google.mlkit.vision.text.Text,
         width: Int,
-        height: Int
-    ): Boolean {
-        val timerPattern = Regex("""(?<!\d)([0-5]?\d)\s*[:：]\s*([0-5]\d)(?!\d)""")
-        val timerBounds = result.textBlocks.flatMap { block ->
-            block.lines.mapNotNull { line ->
-                val bounds = line.boundingBox ?: return@mapNotNull null
-                if (bounds.left > width * 0.80f || bounds.top > height * 0.60f) return@mapNotNull null
-                if (!timerPattern.containsMatchIn(line.text)) return@mapNotNull null
-                bounds
-            }
-        }.minWithOrNull(compareBy<android.graphics.Rect> { it.top }.thenBy { it.left }) ?: return false
-
-        // The pink bag sits beside/around the giveaway countdown. Keep the
-        // color scan anchored to that timer instead of searching the whole
-        // screen, which could mistake pink creator avatars or gifts for it.
+        height: Int,
+        timerBounds: Rect
+    ): Rect? {
         val horizontalPad = maxOf(timerBounds.height() * 5, (72f * resources.displayMetrics.density).toInt())
         val verticalPad = maxOf(timerBounds.height() * 2, (28f * resources.displayMetrics.density).toInt())
         val left = (timerBounds.left - horizontalPad).coerceAtLeast(0)
         val top = (timerBounds.top - verticalPad).coerceAtLeast(0)
         val right = (timerBounds.right + horizontalPad).coerceAtMost(width)
         val bottom = (timerBounds.bottom + verticalPad).coerceAtMost(height)
-        if (right <= left || bottom <= top) return false
+        if (right <= left || bottom <= top) return null
 
-        var pinkSamples = 0
-        var y = top
-        while (y < bottom) {
-            var x = left
-            while (x < right) {
+        val sampleStep = 2
+        val gridWidth = (right - left + sampleStep - 1) / sampleStep
+        val gridHeight = (bottom - top + sampleStep - 1) / sampleStep
+        if (gridWidth <= 0 || gridHeight <= 0) return null
+        val pink = Array(gridHeight) { BooleanArray(gridWidth) }
+
+        for (gy in 0 until gridHeight) {
+            val y = top + gy * sampleStep
+            for (gx in 0 until gridWidth) {
+                val x = left + gx * sampleStep
                 val pixel = bitmap.getPixel(x, y)
                 val red = Color.red(pixel)
                 val green = Color.green(pixel)
                 val blue = Color.blue(pixel)
-                if (red >= 170 && blue >= 105 && green <= 175 &&
-                    red > green * 1.18f && blue > green * 1.08f) {
-                    pinkSamples++
-                    if (pinkSamples >= 18) return true
-                }
-                x += 2
+                pink[gy][gx] = red >= 170 && blue >= 105 && green <= 175 &&
+                    red > green * 1.18f && blue > green * 1.08f
             }
-            y += 2
         }
-        return false
-    }
 
-    private fun monitorGiveawayTargetRect(width:Int,height:Int):Rect? {
-        val prefs=getSharedPreferences("overlay_settings",Context.MODE_PRIVATE)
-        if(!prefs.getBoolean("monitor_giveaway_target_saved",false))return null
-        val left=prefs.getInt("monitor_giveaway_target_left",0)/10000f
-        val top=prefs.getInt("monitor_giveaway_target_top",0)/10000f
-        val right=prefs.getInt("monitor_giveaway_target_right",0)/10000f
-        val bottom=prefs.getInt("monitor_giveaway_target_bottom",0)/10000f
-        val rect=Rect((left*width).toInt().coerceIn(0,width),
-            (top*height).toInt().coerceIn(0,height),
-            (right*width).toInt().coerceIn(0,width),
-            (bottom*height).toInt().coerceIn(0,height))
-        return rect.takeIf { it.width()>0 && it.height()>0 }
+        val visited = Array(gridHeight) { BooleanArray(gridWidth) }
+        val queue = java.util.ArrayDeque<Int>()
+        val maxBagDimension = maxOf(timerBounds.height() * 4, (36f * resources.displayMetrics.density).toInt())
+        var bestBounds: Rect? = null
+        var bestCount = 0
+
+        for (startY in 0 until gridHeight) {
+            for (startX in 0 until gridWidth) {
+                if (!pink[startY][startX] || visited[startY][startX]) continue
+                queue.clear()
+                queue.add(startY * gridWidth + startX)
+                visited[startY][startX] = true
+                var count = 0
+                var minX = startX
+                var maxX = startX
+                var minY = startY
+                var maxY = startY
+
+                while (queue.isNotEmpty()) {
+                    val index = queue.removeFirst()
+                    val gx = index % gridWidth
+                    val gy = index / gridWidth
+                    count++
+                    minX = minOf(minX, gx)
+                    maxX = maxOf(maxX, gx)
+                    minY = minOf(minY, gy)
+                    maxY = maxOf(maxY, gy)
+
+                    for (dy in -1..1) {
+                        for (dx in -1..1) {
+                            if (dx == 0 && dy == 0) continue
+                            val nx = gx + dx
+                            val ny = gy + dy
+                            if (nx !in 0 until gridWidth || ny !in 0 until gridHeight) continue
+                            if (!visited[ny][nx] && pink[ny][nx]) {
+                                visited[ny][nx] = true
+                                queue.add(ny * gridWidth + nx)
+                            }
+                        }
+                    }
+                }
+
+                if (count < 18) continue
+                val candidate = Rect(
+                    left + minX * sampleStep,
+                    top + minY * sampleStep,
+                    (left + (maxX + 1) * sampleStep).coerceAtMost(right),
+                    (top + (maxY + 1) * sampleStep).coerceAtMost(bottom)
+                )
+                if (candidate.width() <= 0 || candidate.height() <= 0 ||
+                    candidate.width() > maxBagDimension || candidate.height() > maxBagDimension) continue
+                val aspect = candidate.width().toFloat() / candidate.height().coerceAtLeast(1)
+                if (aspect !in 0.35f..2.8f) continue
+                if (count > bestCount) {
+                    bestCount = count
+                    bestBounds = candidate
+                }
+            }
+        }
+        return bestBounds
     }
 
     private fun findMonitorSendCommentBar(
@@ -610,15 +658,12 @@ class ScreenCaptureService : Service() {
     private fun findMonitorGiveawayMatch(
         result:com.google.mlkit.vision.text.Text,width:Int,height:Int
     ):Pair<Int,Rect>? {
-        val target=monitorGiveawayTargetRect(width,height)
+        // Match the same upper-left timer region used by Stream-to-HUD. The
+        // pink-bag detector then narrows this to the giveaway tab itself.
         val pattern=Regex("""(?<!\d)([0-5]?\d)\s*[:：]\s*([0-5]\d)(?!\d)""")
         val candidates=result.textBlocks.flatMap { block -> block.lines.mapNotNull { line ->
             val bounds=line.boundingBox ?: return@mapNotNull null
-            if(target!=null) {
-                if(!target.contains(bounds))return@mapNotNull null
-            } else if(bounds.left>width*0.80f || bounds.top>height*0.60f) {
-                return@mapNotNull null
-            }
+            if(bounds.left>width*0.80f || bounds.top>height*0.60f) return@mapNotNull null
             val match=pattern.find(line.text) ?: return@mapNotNull null
             val minutes=match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
             val seconds=match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
@@ -805,6 +850,10 @@ class ScreenCaptureService : Service() {
         const val EXTRA_TIMER_TOP="giveaway_timer_top"
         const val EXTRA_TIMER_RIGHT="giveaway_timer_right"
         const val EXTRA_TIMER_BOTTOM="giveaway_timer_bottom"
+        const val EXTRA_GIVEAWAY_BAG_LEFT="giveaway_bag_left"
+        const val EXTRA_GIVEAWAY_BAG_TOP="giveaway_bag_top"
+        const val EXTRA_GIVEAWAY_BAG_RIGHT="giveaway_bag_right"
+        const val EXTRA_GIVEAWAY_BAG_BOTTOM="giveaway_bag_bottom"
         const val EXTRA_CAPTURE_WIDTH="giveaway_capture_width"
         const val EXTRA_CAPTURE_HEIGHT="giveaway_capture_height"
         const val EXTRA_STREAMER="streamer_name"
