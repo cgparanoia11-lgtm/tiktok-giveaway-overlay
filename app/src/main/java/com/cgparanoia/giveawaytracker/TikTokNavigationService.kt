@@ -1057,13 +1057,31 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
 
-        // Allow the Fetch stopped state to publish before Monitor starts its
-        // existing target-channel navigation sequence.
+        // TikTok can publish the LIVE creator header to Accessibility shortly
+        // after Fetch enters the room. Recheck the same HUD target twice before
+        // falling back to carousel navigation, so Monitor never navigates away
+        // from a LIVE that is already the alarm target.
         handler.postDelayed({
-            if (!fetchRunning && monitorAutoOpenPending && step == Step.IDLE) {
-                beginNavigation(channel)
-            }
+            verifyFetchThresholdTargetBeforeNavigation(channel, attempt = 0)
         }, 250L)
+    }
+
+    private fun verifyFetchThresholdTargetBeforeNavigation(channel: String, attempt: Int) {
+        if (automationCancelled || fetchRunning || !monitorAutoOpenPending || step != Step.IDLE) return
+        if (isCurrentTikTokLive(channel)) {
+            targetName = channel
+            onMonitorNavigationLiveConfirmed("Fetch is already on $channel's LIVE. Going straight to the giveaway…")
+            return
+        }
+        if (attempt < 2) {
+            handler.postDelayed({
+                verifyFetchThresholdTargetBeforeNavigation(channel, attempt + 1)
+            }, 250L)
+            return
+        }
+
+        // Only navigate after the current LIVE failed all three identity checks.
+        beginNavigation(channel)
     }
 
     private fun scheduleGiveawayWindowClose(name: String) {
@@ -1137,7 +1155,10 @@ class TikTokNavigationService : AccessibilityService() {
         }
         // First compare the HUD's display name against visible creator labels.
         val visibleNameMatch = visibleCreatorNodes.any { node ->
-            normalize(nodeText(node).trim().removePrefix("@").trim()) == wanted
+            monitorChannelNamesLikelySame(
+                normalize(nodeText(node).trim().removePrefix("@").trim()),
+                wanted
+            )
         }
 
         // TikTok may show the account handle in the LIVE header while the HUD
@@ -1158,6 +1179,30 @@ class TikTokNavigationService : AccessibilityService() {
             "Alarm stream comparison: hud='$name' visibleNameMatch=$visibleNameMatch handleMatch=$handleMatch"
         )
         return visibleNameMatch || handleMatch
+    }
+
+    // Match the existing OCR-name tolerance for this handoff only. Exact
+    // normalized names always match; otherwise allow one insertion, deletion,
+    // or substitution for names of at least five characters.
+    private fun monitorChannelNamesLikelySame(first: String, second: String): Boolean {
+        if (first == second) return true
+        if (first.length < 5 || second.length < 5) return false
+        if (kotlin.math.abs(first.length - second.length) > 1) return false
+
+        var previous = IntArray(second.length + 1) { it }
+        for (i in first.indices) {
+            val current = IntArray(second.length + 1)
+            current[0] = i + 1
+            var rowMin = current[0]
+            for (j in second.indices) {
+                val cost = if (first[i] == second[j]) 0 else 1
+                current[j + 1] = minOf(current[j] + 1, previous[j + 1] + 1, previous[j] + cost)
+                rowMin = minOf(rowMin, current[j + 1])
+            }
+            if (rowMin > 1) return false
+            previous = current
+        }
+        return previous[second.length] <= 1
     }
 
     private fun cancelAllAutomations() {
