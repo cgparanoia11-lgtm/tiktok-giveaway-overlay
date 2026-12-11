@@ -268,6 +268,14 @@ class OverlayService : Service() {
     ?: SystemClock.elapsedRealtime()
    val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
    val nameKey=normalizedName(detectedName)
+   val fetchActive=settings.getBoolean("fetch_running",false)
+   val alarmThresholdSeconds=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
+   val alreadyTracked=active.any { namesReferToSameChannel(it.name,detectedName) }
+   if(fetchActive && !alreadyTracked &&
+      settings.getBoolean("fetch_skip_below_alarm_enabled",false) &&
+      seconds>0 && seconds<alarmThresholdSeconds) {
+    return
+   }
    if(nameKey.isNotBlank() && nameKey in ignoredNames) {
     updateHudNotification("HUD skipped an ignored stream")
     return
@@ -969,6 +977,9 @@ class OverlayService : Service() {
      })
     }
     "Fetch" -> {
+     heading("Goblin Alarm Filter")
+     description("When enabled during Fetch, streams with a detected giveaway timer shorter than the Main Alert threshold are skipped instead of being added to the HUD. Equal or longer timers continue through the normal HUD and conflict-resolution process.")
+     toggle("Skip streams below Goblin Alarm timer","fetch_skip_below_alarm_enabled",false)
      heading("Fetch Threshold")
      description("When enabled, a main threshold alert stops an active Fetch session and switches to that stream. Fetch is not affected while idle.")
      toggle("Stop Fetch on threshold alert","fetch_threshold_enabled",false)

@@ -281,6 +281,7 @@ class TikTokNavigationService : AccessibilityService() {
                     // only from the separate pink-bag-plus-countdown visual match.
                     onFetchTransferDetected(
                         intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
+                        intent.getIntExtra(ScreenCaptureService.EXTRA_SECONDS, 0),
                         intent.getBooleanExtra(ScreenCaptureService.EXTRA_PINK_GIVEAWAY_BAG, false)
                     )
                 }
@@ -505,11 +506,20 @@ class TikTokNavigationService : AccessibilityService() {
 
     // The raw timer event starts a bounded receipt window. OverlayService sends
     // ACTION_FETCH_STREAM_ADDED only after it has accepted the stream into the HUD.
-    private fun onFetchTransferDetected(name: String, pinkBagDetected: Boolean) {
+    private fun onFetchTransferDetected(name: String, seconds: Int, pinkBagDetected: Boolean) {
         // Screen-capture timer broadcasts can continue briefly after Fetch stops.
         // Ignore late events so they cannot restart navigation or spam notices.
         if (!fetchRunning || isMonitorSendCommentCheckActive()) return
         stopFetchGiveawayAnimationObservation()
+        val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+        val alarmThresholdSeconds = prefs.getInt("alert_threshold_seconds", 20).coerceIn(10, 45)
+        if (prefs.getBoolean("fetch_skip_below_alarm_enabled", false) &&
+            seconds > 0 && seconds < alarmThresholdSeconds &&
+            step in setOf(Step.FETCH_WAIT_TIMER, Step.FETCH_VERIFY_LIVE, Step.FETCH_SETTLING_NEXT_LIVE)) {
+            toast("$name has $seconds seconds remaining, below the ${alarmThresholdSeconds}-second Goblin Alarm setting. Skipping this LIVE…")
+            advanceFetchToNextLive()
+            return
+        }
         if (hudAlreadyContains(name)) {
             toast("$name is already in the HUD. Skipping the giveaway scan and moving on…")
             advanceFetchToNextLive()
