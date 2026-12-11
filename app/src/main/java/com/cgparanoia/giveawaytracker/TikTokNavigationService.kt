@@ -314,6 +314,8 @@ class TikTokNavigationService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        setCarouselThumbnailScanActive(false)
+        carouselThumbnailTapInFlight = false
         isConnected = true
         endStatsRun()
         val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
@@ -1278,6 +1280,8 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun cancelAllAutomations() {
+        setCarouselThumbnailScanActive(false)
+        carouselThumbnailTapInFlight = false
         automationCancelled = true
         fetchRestartPending = false
         endStatsRun()
