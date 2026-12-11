@@ -1559,11 +1559,13 @@ class OverlayService : Service() {
    line.addView(nameView,LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
    line.addView(TextView(this).apply {
     text=if(isFavorite(entry.name)) "★" else ""
-    textSize=(overlayTextSize-2f).coerceAtLeast(8f)
+    // Double the previous rendered star size and let the glyph use its natural width.
+    // This avoids clipping while keeping the star immediately beside the timer.
+    textSize=((overlayTextSize-2f).coerceAtLeast(8f))*2f
     setTextColor(0xFFFFD54F.toInt())
-    gravity=Gravity.END or Gravity.CENTER_VERTICAL
+    gravity=Gravity.CENTER
     contentDescription=if(isFavorite(entry.name)) "Favorite stream" else null
-   },LinearLayout.LayoutParams(dp(12),WindowManager.LayoutParams.WRAP_CONTENT).apply { rightMargin=dp(2) })
+   },LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT).apply { rightMargin=dp(1) })
    line.addView(TextView(this).apply {
     text=fmt(entry.millis)
     textSize=overlayTextSize+1f
