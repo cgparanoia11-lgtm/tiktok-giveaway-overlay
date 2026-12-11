@@ -152,7 +152,10 @@ class OverlayService : Service() {
   val key=normalizedName(name)
   if(key.isBlank())return
   if(favorite) favoriteNames.add(key) else favoriteNames.remove(key)
-  settings.edit().putStringSet("favorite_streams",favoriteNames.toSet()).apply()
+  settings.edit().putStringSet("favorite_streams",favoriteNames.toSet())
+   .putString("favorite_display_$key",if(favorite) name else settings.getString("favorite_display_$key",null) ?: "")
+   .apply()
+  if(!favorite) settings.edit().remove("favorite_display_$key").apply()
   refresh()
  }
  private fun ignoreStream(name:String) {
@@ -676,7 +679,7 @@ class OverlayService : Service() {
    }
   }
   val tabButtons=mutableMapOf<String,TextView>()
-  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Smart Conflict Removal","Automation","Fetch","Adjustments","Targeting","Statistics")
+  val tabNames=listOf("Goblin Alerts","Favored / Ignored","Timer Options","Smart Conflict Removal","Automation","Fetch","Adjustments","Targeting","Statistics")
   tabNames.chunked(2).forEach { pair ->
    val tabRow=LinearLayout(this).apply {
     orientation=LinearLayout.HORIZONTAL
@@ -1001,16 +1004,33 @@ class OverlayService : Service() {
       renderTab("Targeting")
      })
     }
-    "Ignore List" -> {
+    "Favored / Ignored" -> {
+     heading("Favored Streams")
+     description("Favorited streams receive priority in Smart Conflict Resolution. Remove a stream here to clear its Favorite status.")
+     val favoredKeys=favoriteNames.toList().sorted()
+     if(favoredKeys.isEmpty())description("No favored streams yet.")
+     favoredKeys.forEach { key ->
+      val line=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+      val activeName=active.firstOrNull { normalizedName(it.name)==key }?.name
+      val displayName=settings.getString("favorite_display_$key",null)?.takeIf { it.isNotBlank() } ?: activeName ?: key
+      line.addView(TextView(this).apply { text=displayName; setTextColor(Color.WHITE) },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+      line.addView(solidButton("Remove") {
+       favoriteNames.remove(key)
+       settings.edit().putStringSet("favorite_streams",favoriteNames.toSet()).remove("favorite_display_$key").apply()
+       refresh()
+       renderTab("Favored / Ignored")
+      })
+      body.addView(line)
+     }
      heading("Ignored Streams")
      description("Streams listed here are hidden from the giveaway overlay.")
-     val names=ignoredNames.toList().sorted()
-     if(names.isEmpty())description("No ignored streams yet.")
-     names.forEach { key ->
+     val ignoredKeys=ignoredNames.toList().sorted()
+     if(ignoredKeys.isEmpty())description("No ignored streams yet.")
+     ignoredKeys.forEach { key ->
       val line=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
       val displayName=settings.getString("ignored_display_"+key,key) ?: key
       line.addView(TextView(this).apply { text=displayName; setTextColor(Color.WHITE) },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
-      line.addView(solidButton("Remove") { ignoredNames.remove(key); settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).remove("ignored_display_"+key).apply(); renderTab("Ignore List") })
+      line.addView(solidButton("Remove") { ignoredNames.remove(key); settings.edit().putStringSet("ignored_streams",ignoredNames.toSet()).remove("ignored_display_"+key).apply(); renderTab("Favored / Ignored") })
       body.addView(line)
      }
     }
@@ -1542,9 +1562,9 @@ class OverlayService : Service() {
     text=if(isFavorite(entry.name)) "★" else ""
     textSize=(overlayTextSize-2f).coerceAtLeast(8f)
     setTextColor(0xFFFFD54F.toInt())
-    gravity=Gravity.CENTER
+    gravity=Gravity.END or Gravity.CENTER_VERTICAL
     contentDescription=if(isFavorite(entry.name)) "Favorite stream" else null
-   },LinearLayout.LayoutParams(dp(14),WindowManager.LayoutParams.WRAP_CONTENT))
+   },LinearLayout.LayoutParams(dp(12),WindowManager.LayoutParams.WRAP_CONTENT).apply { rightMargin=dp(2) })
    line.addView(TextView(this).apply {
     text=fmt(entry.millis)
     textSize=overlayTextSize+1f
