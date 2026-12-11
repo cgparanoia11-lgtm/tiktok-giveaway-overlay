@@ -10,7 +10,7 @@ val signingKeyPassword = System.getenv("V2_GOBLIN_KEY_PASSWORD")
 
 // Build 467 package refresh: preserve Build 466 Smart Conflict Removal behavior; no feature logic changes.
 // Recovery build: preserve Build 287 source while allowing an in-place update over build 320.
-val goblinBuildNumber = maxOf(System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 321, 321)
+val goblinBuildNumber = maxOf(System.getenv("GOBLIN_BUILD_NUMBER")?.toIntOrNull() ?: 505, System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0, 321)
 
 android {
     namespace = "com.cgparanoia.giveawaytracker"

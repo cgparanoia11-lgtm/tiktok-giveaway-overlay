@@ -2017,25 +2017,66 @@ class TikTokNavigationService : AccessibilityService() {
         val wanted = normalize(targetName.removePrefix("@"))
         if (wanted.length < 3) return null
         val matchArea = carouselMatchRect(root) ?: return null
-        val matches = findNodes(root) { node ->
-            val label = normalize(nodeText(node).removePrefix("@"))
-            val bounds = Rect()
-            node.getBoundsInScreen(bounds)
-            node.isVisibleToUser && label == wanted &&
-                bounds.width() > 0 && bounds.height() > 0 &&
-                Rect.intersects(bounds, matchArea)
+
+        fun visibleLabels(): List<Pair<String, Rect>> =
+            findNodes(root) { node ->
+                val label = normalize(nodeText(node).removePrefix("@"))
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                node.isVisibleToUser && label.isNotBlank() &&
+                    bounds.width() > 0 && bounds.height() > 0 &&
+                    Rect.intersects(bounds, matchArea)
+            }.mapNotNull { node ->
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                if (!bounds.intersect(matchArea) || bounds.width() <= 0 || bounds.height() <= 0) null
+                else normalize(nodeText(node).removePrefix("@")) to bounds
+            }
+
+        fun nearest(bounds: List<Rect>): Rect? =
+            bounds.minByOrNull {
+                kotlin.math.abs(it.centerX() - matchArea.centerX()) +
+                    kotlin.math.abs(it.centerY() - matchArea.centerY())
+            }
+
+        val labels = visibleLabels()
+        // Exact display-name matching always wins and retains its original behavior.
+        val exact = labels.filter { it.first == wanted }.map { it.second }
+        if (exact.isNotEmpty()) return nearest(exact)
+
+        // If the display label differs, try the uniquely saved TikTok handle.
+        val savedHandle = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getString(identityPreferenceKey(targetName), "").orEmpty().removePrefix("@")
+        val handleKey = normalize(savedHandle)
+        if (handleKey.length >= 3) {
+            val handleMatches = labels.filter { it.first == handleKey }
+                .map { it.second }
+                .distinctBy { listOf(it.left, it.top, it.right, it.bottom) }
+            if (handleMatches.size == 1) return handleMatches.single()
         }
-        // Clip the exact name node to the fixed matching area before tapping.
-        return matches.mapNotNull { node ->
-            val visibleTextBounds = Rect()
-            node.getBoundsInScreen(visibleTextBounds)
-            if (!visibleTextBounds.intersect(matchArea)) null else
-                visibleTextBounds.takeIf { it.width() > 0 && it.height() > 0 }
-        }.minByOrNull { bounds ->
-            // Prefer the highest/most central exact-name label if duplicates appear.
-            kotlin.math.abs(bounds.centerX() - matchArea.centerX()) +
-                kotlin.math.abs(bounds.centerY() - matchArea.centerY())
+
+        // Last resort: allow one OCR/accessibility edit only when there is exactly
+        // one distinct candidate label in the existing top-25% match region.
+        val nearLabels = labels.map { it.first }.distinct()
+            .filter { isOneEditApart(it, wanted) }
+        if (nearLabels.size != 1) return null
+        return nearest(labels.filter { it.first == nearLabels.single() }.map { it.second })
+    }
+
+    private fun isOneEditApart(first: String, second: String): Boolean {
+        if (first == second || first.length < 5 || second.length < 5 ||
+            kotlin.math.abs(first.length - second.length) > 1) return false
+        var previous = IntArray(second.length + 1) { it }
+        for (i in first.indices) {
+            val current = IntArray(second.length + 1)
+            current[0] = i + 1
+            for (j in second.indices) {
+                val cost = if (first[i] == second[j]) 0 else 1
+                current[j + 1] = minOf(current[j] + 1, previous[j + 1] + 1, previous[j] + cost)
+            }
+            previous = current
         }
+        return previous[second.length] == 1
     }
 
     /**
