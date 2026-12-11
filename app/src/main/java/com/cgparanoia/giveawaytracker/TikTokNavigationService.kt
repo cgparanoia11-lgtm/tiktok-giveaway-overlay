@@ -132,6 +132,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var automationCancelled = false
     private val fetchedStreamNames = mutableSetOf<String>()
     private var fetchTimerTimeout: Runnable? = null
+    private var fetchGiveawayObservationTimeout: Runnable? = null
+    private var fetchGiveawayAnimationDetected = false
     private var fetchTransferCheckRunnable: Runnable? = null
     private var pendingFetchTransferKey = ""
     private var fetchTransferReceiptConfirmed = false
@@ -236,6 +238,12 @@ class TikTokNavigationService : AccessibilityService() {
                 ACTION_FETCH_RECOMMENDED_LIVE_BANNER -> if (fetchRunning) {
                     stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
                 }
+                ScreenCaptureService.ACTION_FETCH_GIVEAWAY_ANIMATION_DETECTED -> {
+                    if (fetchRunning && step == Step.FETCH_WAIT_TIMER && fetchGiveawayObservationTimeout != null) {
+                        fetchGiveawayAnimationDetected = true
+                        android.util.Log.i("GivvyFetch", "Animation detected in timer-search region during 3-second observation")
+                    }
+                }
                 ScreenCaptureService.ACTION_TIMER_DETECTED -> {
                     // HUD/Fetch keeps its existing timer event path. Monitor taps
                     // only from the separate pink-bag-plus-countdown visual match.
@@ -269,6 +277,7 @@ class TikTokNavigationService : AccessibilityService() {
             addAction(ACTION_FETCH_STREAM_ADDED)
             addAction(ACTION_FETCH_RECOMMENDED_LIVE_BANNER)
             addAction(ScreenCaptureService.ACTION_TIMER_DETECTED)
+            addAction(ScreenCaptureService.ACTION_FETCH_GIVEAWAY_ANIMATION_DETECTED)
             addAction(ScreenCaptureService.ACTION_MONITOR_GIVEAWAY_DETECTED)
             addAction(ScreenCaptureService.ACTION_MONITOR_SEND_COMMENT_FOUND)
             addAction(ScreenCaptureService.ACTION_FETCH_DUPLICATE_CANDIDATE)
@@ -422,6 +431,7 @@ class TikTokNavigationService : AccessibilityService() {
         // Screen-capture timer broadcasts can continue briefly after Fetch stops.
         // Ignore late events so they cannot restart navigation or spam notices.
         if (!fetchRunning || isMonitorSendCommentCheckActive()) return
+        stopFetchGiveawayAnimationObservation()
         if (hudAlreadyContains(name)) {
             toast("$name is already in the HUD. Skipping the giveaway scan and moving on…")
             advanceFetchToNextLive()
@@ -460,6 +470,7 @@ class TikTokNavigationService : AccessibilityService() {
         pinkBagDetected: Boolean = false
     ) {
         if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        stopFetchGiveawayAnimationObservation()
         val key = normalize(name)
         if (key.isBlank()) return
         if (pendingFetchTransferKey == key) {
@@ -543,6 +554,7 @@ class TikTokNavigationService : AccessibilityService() {
                 Step.FETCH_WAIT_TIMER, Step.FETCH_VERIFY_LIVE, Step.FETCH_SETTLING_NEXT_LIVE
             )) return
         cancelFetchTimerTimeout()
+        stopFetchGiveawayAnimationObservation()
         cancelFetchTransferCheck()
         cancelFetchHudDuplicateWatch()
         if (!isTikTokForeground()) {
@@ -739,6 +751,37 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
+    private fun stopFetchGiveawayAnimationObservation() {
+        fetchGiveawayObservationTimeout?.let { handler.removeCallbacks(it) }
+        fetchGiveawayObservationTimeout = null
+        fetchGiveawayAnimationDetected = false
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("fetch_giveaway_animation_observation_active", false).apply()
+    }
+
+    private fun startFetchGiveawayAnimationObservation() {
+        stopFetchGiveawayAnimationObservation()
+        fetchGiveawayAnimationDetected = false
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("fetch_giveaway_animation_observation_active", true).apply()
+        val observation = Runnable {
+            fetchGiveawayObservationTimeout = null
+            getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
+                .putBoolean("fetch_giveaway_animation_observation_active", false).apply()
+            if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return@Runnable
+            if (fetchGiveawayAnimationDetected) {
+                fetchGiveawayAnimationDetected = false
+                toast("Giveaway animation detected. Waiting up to 8 seconds for the HUD timer…")
+                startFetchTimerTimeout()
+            } else {
+                toast("No giveaway animation detected. Skipping the 8-second wait…")
+                advanceFetchToNextLive()
+            }
+        }
+        fetchGiveawayObservationTimeout = observation
+        handler.postDelayed(observation, 3_000L)
+    }
+
     private fun beginFetchGiveawayScan(nextLive: Boolean, expectedStep: Step) {
         if (!fetchRunning || step != expectedStep) return
         if (!isTikTokForeground()) {
@@ -746,14 +789,15 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         cancelFetchTimerTimeout()
+        stopFetchGiveawayAnimationObservation()
         step = Step.FETCH_WAIT_TIMER
         startFetchHudDuplicateWatch()
         if (nextLive) {
-            toast("Next LIVE is ready. Scanning for a giveaway timer (8 seconds)…")
+            toast("Next LIVE is ready. Checking the timer area for giveaway animation (3 seconds)…")
         } else {
-            toast("LIVE opened. Scanning for a giveaway timer (8 seconds)…")
+            toast("LIVE opened. Checking the timer area for giveaway animation (3 seconds)…")
         }
-        startFetchTimerTimeout()
+        startFetchGiveawayAnimationObservation()
     }
 
     private fun verifyNextFetchLive(attempt: Int = 0) {
@@ -968,6 +1012,7 @@ class TikTokNavigationService : AccessibilityService() {
     private fun cancelAllAutomations() {
         automationCancelled = true
         cancelFetchTimerTimeout()
+        stopFetchGiveawayAnimationObservation()
         cancelFetchTransferCheck()
         cancelFetchHudDuplicateWatch()
         handler.removeCallbacksAndMessages(null)
@@ -1013,6 +1058,7 @@ class TikTokNavigationService : AccessibilityService() {
         // Manual stops and every error path keep the default false value.
         val autoSelectAfterNormalCompletion = normalCompletion && fetchRunning
         cancelFetchTimerTimeout()
+        stopFetchGiveawayAnimationObservation()
         cancelFetchTransferCheck()
         cancelFetchHudDuplicateWatch()
         fetchRunning = false
