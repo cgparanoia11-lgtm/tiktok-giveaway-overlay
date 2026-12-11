@@ -2963,9 +2963,10 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun containsRecommendedBannerText(value: String): Boolean {
-        // Match TikTok's specific end-of-recommended-LIVE message, not any
-        // ordinary screen text that happens to mention recommended streams.
-        return normalize(value).contains("watchrecommendedlivestreams")
+        // TikTok may render this notice with or without the word "LIVE".
+        // Keep the identifying phrase/order, but do not require that optional word.
+        val normalized = normalize(value)
+        return normalized.contains("watchrecommended") && normalized.contains("stream")
     }
 
     private fun hasRecommendedLiveBanner(root: AccessibilityNodeInfo): Boolean {
@@ -2979,7 +2980,7 @@ class TikTokNavigationService : AccessibilityService() {
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
             bounds.width() > 0 && bounds.height() > 0 &&
-                bounds.top <= screen.top + (screen.height() * 0.30f).toInt()
+                bounds.top <= screen.top + (screen.height() * 0.55f).toInt()
         }.joinToString(" ") { node ->
             listOfNotNull(node.text?.toString(), node.contentDescription?.toString(),
                 node.hintText?.toString()).joinToString(" ")
@@ -3004,9 +3005,15 @@ class TikTokNavigationService : AccessibilityService() {
         // Only a specific TikTok top-of-screen end-of-feed banner may
         // trigger this restart. Generic accessibility event text is not enough.
         if (fetchRunning && event?.packageName?.toString() == TIKTOK_PACKAGE) {
+            // Some TikTok builds expose the banner text on the accessibility
+            // event before it is available in the current window tree.
+            val eventText = event.text?.joinToString(" ").orEmpty() +
+                " " + event.contentDescription?.toString().orEmpty()
             val root = rootInActiveWindow
-            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
-                hasRecommendedLiveBanner(root)) {
+            if (containsRecommendedBannerText(eventText) ||
+                (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                    hasRecommendedLiveBanner(root))) {
+                android.util.Log.i("GivvyFetch", "Recognized recommended-streams end-of-row notice")
                 restartFetchFromBeginning("TikTok's recommended LIVE streams end-of-list message appeared.")
                 return
             }
