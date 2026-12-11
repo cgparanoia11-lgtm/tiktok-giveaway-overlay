@@ -768,6 +768,21 @@ class OverlayService : Service() {
   dialog.window?.setType(if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE)
   dialog.show()
  }
+ private fun showStreamOptions(name:String, anchor:View) {
+  // Keep this menu local to the selected HUD name; it does not change row,
+  // timer, detection, navigation, or automation state.
+  val menu=PopupMenu(this,anchor)
+  menu.menu.add(Menu.NONE,1,0,"Favorite")
+  menu.menu.add(Menu.NONE,2,1,"Ignore")
+  menu.setOnMenuItemClickListener { item ->
+   when(item.itemId) {
+    1 -> true // Reserved for future Favorite behavior.
+    2 -> { showIgnoreConfirmation(name); true }
+    else -> false
+   }
+  }
+  menu.show()
+ }
  private fun showIgnoreConfirmation(name:String) {
   val dialog=AlertDialog.Builder(this)
    .setTitle("Ignore this stream?")
@@ -894,8 +909,8 @@ class OverlayService : Service() {
     maxLines=1
     ellipsize=android.text.TextUtils.TruncateAt.END
    }
-   nameView.contentDescription="Open TikTok channel ${entry.name}"
-   nameView.setOnClickListener { openStreamInTikTok(entry.name) }
+   nameView.contentDescription="Stream options for ${entry.name}"
+   nameView.setOnClickListener { showStreamOptions(entry.name,nameView) }
    nameView.setOnLongClickListener { showIgnoreConfirmation(entry.name); true }
    line.isClickable=true
    line.isFocusable=true
