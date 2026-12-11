@@ -270,9 +270,10 @@ class OverlayService : Service() {
    val nameKey=normalizedName(detectedName)
    val fetchActive=settings.getBoolean("fetch_running",false)
    val alarmThresholdSeconds=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
-   if(fetchActive && settings.getBoolean("fetch_skip_below_alarm_enabled",false) &&
+   val alreadyTracked=active.any { namesReferToSameChannel(it.name,detectedName) }
+   if(fetchActive && !alreadyTracked &&
+      settings.getBoolean("fetch_skip_below_alarm_enabled",false) &&
       seconds>0 && seconds<alarmThresholdSeconds) {
-    updateHudNotification("Fetch skipped $detectedName below the Goblin Alarm threshold")
     return
    }
    if(nameKey.isNotBlank() && nameKey in ignoredNames) {
