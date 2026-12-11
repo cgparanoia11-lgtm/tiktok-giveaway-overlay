@@ -775,15 +775,15 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
-            // Carousel end is defined by a completed next-LIVE swipe that
-            // repeatedly fails to move to a different LIVE. Keep this check
-            // strictly inside post-swipe verification; ordinary Fetch pipeline
-            // completion and scan outcomes never invoke the restart.
+            // A repeated identity immediately after a swipe is not proof that
+            // the carousel has ended. Keep Fetch's established scan/advance
+            // loop intact; only TikTok's explicit end-of-list banner restarts
+            // Fetch.
             val currentIdentity = currentFetchLiveIdentityKey()
             val previousIdentity = fetchSwipeStartIdentity
-            if (previousIdentity.isNotBlank() && currentIdentity == previousIdentity) {
-                if (attempt < 3) handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 700L)
-                else restartFetchFromBeginning("The LIVE carousel reached its end (navigation made no progress).")
+            if (previousIdentity.isNotBlank() && currentIdentity == previousIdentity &&
+                attempt < 3) {
+                handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 700L)
                 return
             }
             fetchSwipeStartIdentity = ""
@@ -1678,7 +1678,18 @@ class TikTokNavigationService : AccessibilityService() {
                     val afterRoot = rootInActiveWindow
                     val afterSwipe = if (afterRoot == null) "" else carouselVisibleNameSignature(afterRoot)
                     if (beforeSwipe.isNotBlank() && afterSwipe == beforeSwipe) {
-                        fail("Reached the end of the LIVE carousel. $targetName wasn't found; stopped.")
+                        if (monitorAutoOpenPending && !automationCancelled) {
+                            // Monitor's carousel search has positively reached
+                            // its end. This exact terminal condition hands
+                            // control back to Fetch; other navigation failures
+                            // must never trigger an automatic Fetch restart.
+                            fail("Monitor navigation reached the end of the LIVE carousel. Fetch is restarting.")
+                            handler.postDelayed({
+                                if (!automationCancelled && step == Step.IDLE && !fetchRunning) beginFetch()
+                            }, 1200L)
+                        } else {
+                            fail("Reached the end of the LIVE carousel. $targetName wasn't found; stopped.")
+                        }
                     } else {
                         scanInboxStreamList(attempt + 1)
                     }
