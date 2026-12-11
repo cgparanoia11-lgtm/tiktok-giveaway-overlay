@@ -114,9 +114,7 @@ class TikTokNavigationService : AccessibilityService() {
                 finishMonitorAttempt("Monitor stopped: the HUD giveaway timer reached zero before the comment window opened.")
                 return
             }
-            val root = rootInActiveWindow
-            if (monitorTimerTapAttempted && root != null &&
-                root.packageName?.toString() == TIKTOK_PACKAGE &&
+            if (monitorTimerTapAttempted &&
                 monitorSendCommentCheckAfterElapsedRealtime > 0L &&
                 now >= monitorSendCommentCheckAfterElapsedRealtime) {
                 continueFetchWhenSendCommentIsMissing()
@@ -2388,7 +2386,7 @@ class TikTokNavigationService : AccessibilityService() {
                 monitorTimerTapInProgress = false
                 monitorTimerTapAttempted = true
                 monitorSendCommentCheckAfterElapsedRealtime =
-                    android.os.SystemClock.elapsedRealtime() + 7000L
+                    android.os.SystemClock.elapsedRealtime() + 5000L
                 android.util.Log.i("GivvyMonitor", "pink giveaway bag tap dispatched; verifying giveaway panel")
                 toast("Pink giveaway bag tap sent. Verifying the giveaway window…")
                 handler.removeCallbacks(monitorVerifyRunnable)
@@ -2479,7 +2477,7 @@ class TikTokNavigationService : AccessibilityService() {
     private fun continueFetchWhenSendCommentIsMissing() {
         if (!monitorAutoOpenPending) return
         val fetchWasAlreadyRunning = fetchRunning
-        android.util.Log.i("GivvyMonitor", "Send comment button not visible after panel settle; continuing Fetch")
+        android.util.Log.i("GivvyMonitor", "Send comment not detected within 5 seconds; restarting Fetch")
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
         monitorAutoOpenPending = false
@@ -2494,11 +2492,9 @@ class TikTokNavigationService : AccessibilityService() {
         monitorSendCommentInProgress = false
         monitorSendCommentConfirmed = false
         if (!fetchWasAlreadyRunning) step = Step.IDLE
-        toast("Send comment button wasn't found. Continuing to Fetch…")
-        if (!fetchWasAlreadyRunning) {
-            handler.postDelayed({
-                if (!fetchRunning && step == Step.IDLE) beginFetch()
-            }, 250L)
+        toast("Send comment wasn't detected within 5 seconds. Restarting Fetch…")
+        if (!fetchWasAlreadyRunning && step == Step.IDLE) {
+            beginFetch()
         }
     }
 
