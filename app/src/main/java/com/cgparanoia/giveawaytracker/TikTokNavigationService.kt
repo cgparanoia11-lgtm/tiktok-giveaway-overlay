@@ -35,6 +35,7 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorSendCommentAttempted = false
     private var monitorSendCommentInProgress = false
     private var monitorSendCommentConfirmed = false
+    private var monitorStatsCounted = false
     // Give TikTok a brief moment to render the post-tap panel before a missing
     // Send comment button is treated as a negative result.
     private var monitorSendCommentCheckAfterElapsedRealtime = 0L
@@ -128,6 +129,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var pendingIdentityUntil = 0L
     private var step = Step.IDLE
     private var fetchRunning = false
+    private var fetchRestartPending = false
+    private var fetchSwipeStartIdentity = ""
     // Cancel blocks queued automatic handoffs until Fetch is explicitly started again.
     private var automationCancelled = false
     private val fetchedStreamNames = mutableSetOf<String>()
@@ -203,6 +206,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorSendCommentAttempted = false
             monitorSendCommentInProgress = false
             monitorSendCommentConfirmed = false
+            monitorStatsCounted = false
             monitorSendCommentCheckAfterElapsedRealtime = 0L
             monitorCountdownDiagnosticShown = false
             monitorTapDiagnosticShown = false
@@ -234,7 +238,7 @@ class TikTokNavigationService : AccessibilityService() {
                     intent.getBooleanExtra(EXTRA_FETCH_STREAM_ALREADY_PRESENT, false)
                 )
                 ACTION_FETCH_RECOMMENDED_LIVE_BANNER -> if (fetchRunning) {
-                    stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
+                    restartFetchFromBeginning("TikTok's recommended LIVE streams end-of-list message appeared.")
                 }
                 ScreenCaptureService.ACTION_TIMER_DETECTED -> {
                     // HUD/Fetch keeps its existing timer event path. Monitor taps
@@ -246,8 +250,12 @@ class TikTokNavigationService : AccessibilityService() {
                 }
                 ScreenCaptureService.ACTION_MONITOR_GIVEAWAY_DETECTED -> handleMonitorTimerDetected(intent)
                 ScreenCaptureService.ACTION_MONITOR_SEND_COMMENT_FOUND -> handleMonitorSendCommentDetected(intent)
-                ACTION_FETCH_STOP -> if (fetchRunning) {
-                    stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
+                ACTION_FETCH_STOP -> {
+                    if (fetchRestartPending) {
+                        fetchRestartPending = false
+                        endStatsRun()
+                        toast("Pending Fetch restart cancelled. Your HUD entries and timers are preserved.")
+                    } else if (fetchRunning) stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
                 ACTION_CANCEL_AUTOMATIONS -> cancelAllAutomations()
                 ACTION_FETCH_THRESHOLD_ALERT -> if (!automationCancelled) onFetchThresholdAlert(
@@ -264,6 +272,7 @@ class TikTokNavigationService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         isConnected = true
+        endStatsRun()
         val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
@@ -300,6 +309,8 @@ class TikTokNavigationService : AccessibilityService() {
             toast("Finish the current Goblin navigation before starting Fetch.")
             return
         }
+        fetchRestartPending = false
+        beginStatsRunIfNeeded()
         handler.removeCallbacksAndMessages(null)
         fetchedStreamNames.clear()
         targetName = ""
@@ -561,6 +572,7 @@ class TikTokNavigationService : AccessibilityService() {
             stopFetch("TikTok left the foreground. Fetch stopped; your HUD entries are preserved.")
             return
         }
+        fetchSwipeStartIdentity = currentFetchLiveIdentityKey()
         // Use TikTok's actual visible window bounds, not the physical display bounds.
         // This keeps the gesture inside the app content even when Android system bars,
         // display cutouts, or edge-to-edge insets change the usable screen coordinates.
@@ -763,12 +775,45 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
+            // Carousel end is defined by a completed next-LIVE swipe that
+            // repeatedly fails to move to a different LIVE. Keep this check
+            // strictly inside post-swipe verification; ordinary Fetch pipeline
+            // completion and scan outcomes never invoke the restart.
+            val currentIdentity = currentFetchLiveIdentityKey()
+            val previousIdentity = fetchSwipeStartIdentity
+            if (previousIdentity.isNotBlank() && currentIdentity == previousIdentity) {
+                if (attempt < 3) handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 700L)
+                else restartFetchFromBeginning("The LIVE carousel reached its end (navigation made no progress).")
+                return
+            }
+            fetchSwipeStartIdentity = ""
             beginFetchGiveawayScan(nextLive = true, expectedStep = Step.FETCH_SETTLING_NEXT_LIVE)
         } else {
             // Keep checking during the 8-second LIVE-open window. Its timeout
             // owns the fallback and will trigger the upward swipe automatically.
             handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 400L)
         }
+    }
+
+    /** Only one unambiguous @handle in the upper LIVE header is accepted as identity. */
+    private fun currentFetchLiveIdentityKey(): String {
+        if (!isTikTokForeground() || !isInsideTikTokLive()) return ""
+        val root = rootInActiveWindow ?: return ""
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return ""
+        val handles = findNodes(root) { node ->
+            if (!node.isVisibleToUser) false else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                bounds.width() > 0 && bounds.height() > 0 && bounds.top >= screen.top &&
+                    bounds.top <= screen.top + (screen.height() * 0.40f).toInt() &&
+                    Regex("@([A-Za-z0-9._]{2,24})").containsMatchIn(nodeText(node))
+            }
+        }.mapNotNull { node ->
+            Regex("@([A-Za-z0-9._]{2,24})").find(nodeText(node))?.groupValues?.getOrNull(1)?.let(::normalize)
+        }.filter { it.isNotBlank() }.distinct()
+        return handles.singleOrNull().orEmpty()
     }
 
     private fun verifyFetchLiveOpened(attempt: Int = 0) {
@@ -862,7 +907,7 @@ class TikTokNavigationService : AccessibilityService() {
         // Stop Fetch first, then hand its exact threshold-triggering HUD entry
         // directly into Monitor's normal LIVE-verification/giveaway-entry flow.
         val alreadyOnTarget = isCurrentTikTokLive(channel)
-        stopFetch("Fetch stopped by threshold alert for $channel. Monitor taking over…", returnToInbox = false)
+        stopFetch("Fetch stopped by threshold alert for $channel. Monitor taking over…", returnToInbox = false, preserveStatsRun = true)
 
         setMonitorGiveawayScanActive(false)
         monitorAutoOpenPending = true
@@ -874,6 +919,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorSendCommentAttempted = false
         monitorSendCommentInProgress = false
         monitorSendCommentConfirmed = false
+        monitorStatsCounted = false
         monitorCountdownDiagnosticShown = false
         monitorTapDiagnosticShown = false
         handler.removeCallbacks(monitorVerifyRunnable)
@@ -967,6 +1013,8 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun cancelAllAutomations() {
         automationCancelled = true
+        fetchRestartPending = false
+        endStatsRun()
         cancelFetchTimerTimeout()
         cancelFetchTransferCheck()
         cancelFetchHudDuplicateWatch()
@@ -995,6 +1043,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorSendCommentAttempted = false
         monitorSendCommentInProgress = false
         monitorSendCommentConfirmed = false
+        monitorStatsCounted = false
         monitorCountdownDiagnosticShown = false
         monitorTapDiagnosticShown = false
         getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit()
@@ -1004,14 +1053,30 @@ class TikTokNavigationService : AccessibilityService() {
         toast("All automation stopped. HUD timers are still running.")
     }
 
+    private fun restartFetchFromBeginning(reason: String) {
+        if (!fetchRunning || fetchRestartPending || automationCancelled) return
+        fetchRestartPending = true
+        fetchSwipeStartIdentity = ""
+        stopFetch("$reason Restarting Fetch from the beginning; your HUD entries and timers are preserved.", returnToInbox = false, preserveStatsRun = true)
+        handler.postDelayed({
+            if (!fetchRestartPending) return@postDelayed
+            fetchRestartPending = false
+            if (automationCancelled || step != Step.IDLE || fetchRunning) return@postDelayed
+            beginFetch()
+        }, 1_200L)
+    }
+
     private fun stopFetch(
         message: String,
         normalCompletion: Boolean = false,
-        returnToInbox: Boolean = true
+        returnToInbox: Boolean = true,
+        preserveStatsRun: Boolean = false
     ) {
         // Only TikTok's recognized end-of-list banner is a normal Fetch finish.
         // Manual stops and every error path keep the default false value.
         val autoSelectAfterNormalCompletion = normalCompletion && fetchRunning
+        if (!preserveStatsRun) endStatsRun()
+        fetchSwipeStartIdentity = ""
         cancelFetchTimerTimeout()
         cancelFetchTransferCheck()
         cancelFetchHudDuplicateWatch()
@@ -2325,7 +2390,7 @@ class TikTokNavigationService : AccessibilityService() {
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 monitorSendCommentInProgress = false
-                monitorSendCommentConfirmed = true
+                confirmMonitorSendCommentSuccess()
                 android.util.Log.i("GivvyMonitor", "Visual Send comment button tap completed")
                 toast("Found the red Send comment bar and tapped it. Waiting for its HUD entry to clear.")
                 startMonitorHudClearWatch()
@@ -2415,7 +2480,7 @@ class TikTokNavigationService : AccessibilityService() {
             val currentButton = findMonitorSendCommentButton(freshRoot)
             if (currentButton == null) {
                 monitorSendCommentInProgress = false
-                monitorSendCommentConfirmed = true
+                confirmMonitorSendCommentSuccess()
                 android.util.Log.i("GivvyMonitor", "Send comment button disappeared after Accessibility action")
                 toast("Monitor confirmed Send comment was activated.")
                 return@postDelayed
@@ -2522,6 +2587,7 @@ class TikTokNavigationService : AccessibilityService() {
         if (!monitorAutoOpenPending || !monitorSendCommentInProgress) return
         if (!isMonitorCommentWindowVisible(root)) {
             monitorSendCommentInProgress = false
+            confirmMonitorSendCommentSuccess()
             toast("Monitor confirmed the Send comment button is no longer visible.")
             return
         }
@@ -2556,7 +2622,7 @@ class TikTokNavigationService : AccessibilityService() {
                         isMonitorCommentWindowVisible(verifyRoot)
                     monitorSendCommentInProgress = false
                     if (!stillVisible) {
-                        monitorSendCommentConfirmed = true
+                        confirmMonitorSendCommentSuccess()
                         android.util.Log.i("GivvyMonitor", "Send comment coordinate fallback verified")
                         toast("Monitor confirmed Send comment was activated by the fallback tap.")
                     } else {
@@ -2598,6 +2664,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorAutoOpenPending = false
         setMonitorGiveawayScanActive(false)
         monitorSendCommentConfirmed = false
+        endStatsRun()
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
@@ -2605,6 +2672,34 @@ class TikTokNavigationService : AccessibilityService() {
         monitorGiveawayTapLocked = false
         step = Step.IDLE
         toast(message)
+    }
+
+    private fun confirmMonitorSendCommentSuccess() {
+        monitorSendCommentConfirmed = true
+        if (monitorStatsCounted) return
+        monitorStatsCounted = true
+        val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+        val lifetime = prefs.getInt("stats_lifetime_entered", 0).coerceAtLeast(0)
+        val runActive = prefs.getBoolean("stats_run_active", false)
+        val edit = prefs.edit().putInt("stats_lifetime_entered", lifetime + 1)
+        if (runActive) edit.putInt("stats_run_entered", prefs.getInt("stats_run_entered", 0).coerceAtLeast(0) + 1)
+        edit.apply()
+        sendBroadcast(Intent(ACTION_STATS_UPDATED).setPackage(packageName))
+        android.util.Log.i("GivvyStats", "Confirmed Send comment counted; lifetime=${lifetime + 1}, runActive=$runActive")
+    }
+
+    private fun beginStatsRunIfNeeded() {
+        val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("stats_run_active", false)) return
+        prefs.edit().putInt("stats_run_entered", 0).putBoolean("stats_run_active", true).apply()
+        sendBroadcast(Intent(ACTION_STATS_UPDATED).setPackage(packageName))
+    }
+
+    private fun endStatsRun() {
+        val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("stats_run_active", false)) return
+        prefs.edit().putBoolean("stats_run_active", false).apply()
+        sendBroadcast(Intent(ACTION_STATS_UPDATED).setPackage(packageName))
     }
 
     private fun setMonitorGiveawayScanActive(active: Boolean) {
@@ -2666,6 +2761,7 @@ class TikTokNavigationService : AccessibilityService() {
         value.lowercase().filter { it.isLetterOrDigit() }
 
     private fun fail(message: String) {
+        endStatsRun()
         cancelFetchHudDuplicateWatch()
         cancelFetchTimerTimeout()
         fetchRunning = false
@@ -2707,6 +2803,7 @@ class TikTokNavigationService : AccessibilityService() {
             return true
         }
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && step != Step.IDLE) {
+            endStatsRun()
             handler.removeCallbacksAndMessages(null)
             softScanPollingActive = false
             softScanCandidateFound = false
@@ -2731,16 +2828,24 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun containsRecommendedBannerText(value: String): Boolean {
-        val normalized = normalize(value)
-        return normalized.contains("recommended") &&
-            normalized.contains("stream") &&
-            (normalized.contains("watch") || normalized.contains("live"))
+        // Match TikTok's specific end-of-recommended-LIVE message, not any
+        // ordinary screen text that happens to mention recommended streams.
+        return normalize(value).contains("watchrecommendedlivestreams")
     }
 
     private fun hasRecommendedLiveBanner(root: AccessibilityNodeInfo): Boolean {
-        // Join all visible labels so a banner split across sibling accessibility
-        // nodes is still recognized.
-        val labels = findNodes(root) { it.isVisibleToUser }.joinToString(" ") { node ->
+        // The end-of-feed message is a top-of-screen banner. Restrict the
+        // accessibility check to the same upper 30% used by the OCR detector.
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return false
+        val labels = findNodes(root) { node ->
+            if (!node.isVisibleToUser) return@findNodes false
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.top <= screen.top + (screen.height() * 0.30f).toInt()
+        }.joinToString(" ") { node ->
             listOfNotNull(node.text?.toString(), node.contentDescription?.toString(),
                 node.hintText?.toString()).joinToString(" ")
         }
@@ -2753,7 +2858,7 @@ class TikTokNavigationService : AccessibilityService() {
             val root = rootInActiveWindow
             if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
                 hasRecommendedLiveBanner(root)) {
-                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
+                restartFetchFromBeginning("TikTok's recommended LIVE streams end-of-list message appeared.")
                 return
             }
             handler.postDelayed(this, 300L)
@@ -2761,16 +2866,13 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
-        // Check both event text and the live TikTok tree. Do not depend on a
-        // particular accessibility event type being emitted for the banner.
-        if (fetchRunning) {
-            val eventText = event?.text?.joinToString(" ").orEmpty() +
-                " " + event?.contentDescription?.toString().orEmpty()
+        // Only a specific TikTok top-of-screen end-of-feed banner may
+        // trigger this restart. Generic accessibility event text is not enough.
+        if (fetchRunning && event?.packageName?.toString() == TIKTOK_PACKAGE) {
             val root = rootInActiveWindow
-            if (containsRecommendedBannerText(eventText) ||
-                (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
-                    hasRecommendedLiveBanner(root))) {
-                stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
+            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                hasRecommendedLiveBanner(root)) {
+                restartFetchFromBeginning("TikTok's recommended LIVE streams end-of-list message appeared.")
                 return
             }
         }
@@ -2792,6 +2894,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        endStatsRun()
         cancelFetchHudDuplicateWatch()
         handler.removeCallbacksAndMessages(null)
         softScanPollingActive = false
@@ -2811,6 +2914,7 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        endStatsRun()
         cancelFetchHudDuplicateWatch()
         isConnected = false
         fetchRunning = false
@@ -2846,6 +2950,7 @@ class TikTokNavigationService : AccessibilityService() {
         const val EXTRA_FETCH_THRESHOLD_STREAM_NAME = "fetch_threshold_stream_name"
         const val EXTRA_FETCH_THRESHOLD_DEADLINE = "fetch_threshold_deadline_elapsed_realtime"
         const val ACTION_FETCH_STATE_CHANGED = "com.cgparanoia.giveawaytracker.FETCH_STATE_CHANGED"
+        const val ACTION_STATS_UPDATED = "com.cgparanoia.giveawaytracker.STATS_UPDATED"
         const val EXTRA_FETCH_RUNNING = "fetch_running"
         const val ACTION_FETCH_STREAM_ADDED = "com.cgparanoia.giveawaytracker.FETCH_STREAM_ADDED_TO_HUD"
         const val EXTRA_FETCH_STREAM_NAME = "fetch_stream_name"
