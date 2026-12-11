@@ -82,6 +82,8 @@ class OverlayService : Service() {
  private var panelX=18
  private var panelY=180
  private val settings by lazy { getSharedPreferences("overlay_settings", Context.MODE_PRIVATE) }
+ // Isolate Monitor giveaway coordinates per installation; the install marker is excluded from Android backup.
+ private val giveawayTargetSettings by lazy { DeviceTargetingStore.preferences(this) }
  private var targetingView: View?=null
  private fun saveSetting(key:String,value:Int){ settings.edit().putInt(key,value).apply() }
  private fun loadSettings(){
@@ -931,10 +933,10 @@ class OverlayService : Service() {
       settingsDialog?.dismiss()
       showMonitorGiveawayTargeting()
      },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(6) })
-     val monitorTargetSaved=settings.getBoolean("monitor_giveaway_target_saved",false)
+     val monitorTargetSaved=giveawayTargetSettings.getBoolean("monitor_giveaway_target_saved",false)
      description(if(monitorTargetSaved) "A Monitor giveaway target is saved. Reopen it to reposition or resize." else "No Monitor target saved. Set the box over the giveaway icon and countdown before testing Monitor.")
      body.addView(solidButton("Reset Giveaway Target") {
-      settings.edit().remove("monitor_giveaway_target_left").remove("monitor_giveaway_target_top")
+      giveawayTargetSettings.edit().remove("monitor_giveaway_target_left").remove("monitor_giveaway_target_top")
        .remove("monitor_giveaway_target_right").remove("monitor_giveaway_target_bottom")
        .putBoolean("monitor_giveaway_target_saved",false).apply()
       renderTab("Targeting")
@@ -1218,12 +1220,12 @@ class OverlayService : Service() {
  }
  private fun showMonitorGiveawayTargeting() {
   if(targetingView!=null)return
-  val saved=settings.getBoolean("monitor_giveaway_target_saved",false)
+  val saved=giveawayTargetSettings.getBoolean("monitor_giveaway_target_saved",false)
   val bounds=if(saved) intArrayOf(
-   settings.getInt("monitor_giveaway_target_left",0),
-   settings.getInt("monitor_giveaway_target_top",0),
-   settings.getInt("monitor_giveaway_target_right",0),
-   settings.getInt("monitor_giveaway_target_bottom",0)
+   giveawayTargetSettings.getInt("monitor_giveaway_target_left",0),
+   giveawayTargetSettings.getInt("monitor_giveaway_target_top",0),
+   giveawayTargetSettings.getInt("monitor_giveaway_target_right",0),
+   giveawayTargetSettings.getInt("monitor_giveaway_target_bottom",0)
   ) else intArrayOf(900,900,0,0)
   val selection=MonitorGiveawayTargetView(this,bounds.takeIf { saved })
   val frame=FrameLayout(this).apply { setBackgroundColor(0x22000000) }
@@ -1265,7 +1267,7 @@ class OverlayService : Service() {
    LinearLayout.LayoutParams(0,dp(48),1f).apply { rightMargin=dp(5) })
   buttonRow.addView(targetButton("Save Target",true) {
    val b=selection.screenNormalizedBounds()
-   settings.edit().putInt("monitor_giveaway_target_left",b[0])
+   giveawayTargetSettings.edit().putInt("monitor_giveaway_target_left",b[0])
     .putInt("monitor_giveaway_target_top",b[1])
     .putInt("monitor_giveaway_target_right",b[2])
     .putInt("monitor_giveaway_target_bottom",b[3])

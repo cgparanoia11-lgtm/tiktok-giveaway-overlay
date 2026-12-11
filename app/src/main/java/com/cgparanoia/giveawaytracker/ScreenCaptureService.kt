@@ -506,7 +506,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun monitorGiveawayTargetRect(width:Int,height:Int):Rect? {
-        val prefs=getSharedPreferences("overlay_settings",Context.MODE_PRIVATE)
+        val prefs=DeviceTargetingStore.preferences(this)
         if(!prefs.getBoolean("monitor_giveaway_target_saved",false))return null
         val left=prefs.getInt("monitor_giveaway_target_left",0)/10000f
         val top=prefs.getInt("monitor_giveaway_target_top",0)/10000f
