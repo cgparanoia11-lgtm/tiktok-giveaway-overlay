@@ -936,9 +936,12 @@ class OverlayService : Service() {
      val monitorTargetSaved=giveawayTargetSettings.getBoolean("monitor_giveaway_target_saved",false)
      description(if(monitorTargetSaved) "A Monitor giveaway target is saved. Reopen it to reposition or resize." else "No Monitor target saved. Set the box over the giveaway icon and countdown before testing Monitor.")
      body.addView(solidButton("Reset Giveaway Target") {
-      giveawayTargetSettings.edit().remove("monitor_giveaway_target_left").remove("monitor_giveaway_target_top")
+      val reset=giveawayTargetSettings.edit().remove("monitor_giveaway_target_left").remove("monitor_giveaway_target_top")
        .remove("monitor_giveaway_target_right").remove("monitor_giveaway_target_bottom")
-       .putBoolean("monitor_giveaway_target_saved",false).apply()
+       .putBoolean("monitor_giveaway_target_saved",false).commit()
+      if(!reset || giveawayTargetSettings.getBoolean("monitor_giveaway_target_saved",true)) {
+       GoblinNotice.show(this@OverlayService,"Couldn't reset this device's target. Try again.",Toast.LENGTH_LONG)
+      }
       renderTab("Targeting")
      })
      val streamSaved=settings.getBoolean("stream_target_saved",false)
@@ -1267,13 +1270,26 @@ class OverlayService : Service() {
    LinearLayout.LayoutParams(0,dp(48),1f).apply { rightMargin=dp(5) })
   buttonRow.addView(targetButton("Save Target",true) {
    val b=selection.screenNormalizedBounds()
-   giveawayTargetSettings.edit().putInt("monitor_giveaway_target_left",b[0])
+   val validBounds=b.size==4 && b[0]>=0 && b[1]>=0 &&
+    b[2]<=10000 && b[3]<=10000 && b[2]>b[0] && b[3]>b[1]
+   val saved=validBounds && giveawayTargetSettings.edit()
+    .putInt("monitor_giveaway_target_left",b[0])
     .putInt("monitor_giveaway_target_top",b[1])
     .putInt("monitor_giveaway_target_right",b[2])
     .putInt("monitor_giveaway_target_bottom",b[3])
-    .putBoolean("monitor_giveaway_target_saved",true).apply()
-   GoblinNotice.show(this@OverlayService,"Monitor giveaway target saved",Toast.LENGTH_LONG)
-   closeCarouselTargeting()
+    .putBoolean("monitor_giveaway_target_saved",true).commit()
+   val verified=saved &&
+    giveawayTargetSettings.getBoolean("monitor_giveaway_target_saved",false) &&
+    giveawayTargetSettings.getInt("monitor_giveaway_target_left",-1)==b[0] &&
+    giveawayTargetSettings.getInt("monitor_giveaway_target_top",-1)==b[1] &&
+    giveawayTargetSettings.getInt("monitor_giveaway_target_right",-1)==b[2] &&
+    giveawayTargetSettings.getInt("monitor_giveaway_target_bottom",-1)==b[3]
+   if(verified) {
+    GoblinNotice.show(this@OverlayService,"Monitor giveaway target saved and verified",Toast.LENGTH_LONG)
+    closeCarouselTargeting()
+   } else {
+    GoblinNotice.show(this@OverlayService,"Target wasn't saved. Keep this screen open and try Save again.",Toast.LENGTH_LONG)
+   }
   },LinearLayout.LayoutParams(0,dp(48),1f))
   controls.addView(buttonRow,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   frame.addView(controls,FrameLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT,Gravity.BOTTOM))
