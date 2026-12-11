@@ -40,6 +40,8 @@ jobs:
           echo "V2_GOBLIN_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
           echo "V2_GOBLIN_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
       - name: Build signed V2 Goblin APK
+        env:
+          GOBLIN_BUILD_NUMBER: 505
         run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
         with:
