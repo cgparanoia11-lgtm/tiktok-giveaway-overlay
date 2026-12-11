@@ -24,7 +24,6 @@ class TikTokNavigationService : AccessibilityService() {
     private var targetName = ""
     // Set only for a main-alarm Monitor navigation; manual thumbnail navigation is unaffected.
     private var monitorAutoOpenPending = false
-        setMonitorGiveawayScanActive(false)
     private var monitorTimerTapInProgress = false
     private var monitorDeadlineElapsedRealtime = 0L
     private var monitorLastTimerTapAt = 0L
