@@ -775,14 +775,9 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
-            val currentIdentity = currentFetchLiveIdentityKey()
-            val previousIdentity = fetchSwipeStartIdentity
-            if (previousIdentity.isNotBlank() && currentIdentity == previousIdentity) {
-                if (attempt < 3) handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 700L)
-                else restartFetchFromBeginning("The LIVE carousel reached its final stream.")
-                return
-            }
-            fetchSwipeStartIdentity = ""
+            // Preserve the established Fetch pipeline: a verified LIVE after
+            // the swipe is scanned normally. An unchanged/temporarily stale
+            // header identity is not, by itself, proof that the carousel ended.
             beginFetchGiveawayScan(nextLive = true, expectedStep = Step.FETCH_SETTLING_NEXT_LIVE)
         } else {
             // Keep checking during the 8-second LIVE-open window. Its timeout
@@ -2824,16 +2819,24 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun containsRecommendedBannerText(value: String): Boolean {
-        val normalized = normalize(value)
-        return normalized.contains("recommended") &&
-            normalized.contains("stream") &&
-            (normalized.contains("watch") || normalized.contains("live"))
+        // Match TikTok's specific end-of-recommended-LIVE message, not any
+        // ordinary screen text that happens to mention recommended streams.
+        return normalize(value).contains("watchrecommendedlivestreams")
     }
 
     private fun hasRecommendedLiveBanner(root: AccessibilityNodeInfo): Boolean {
-        // Join all visible labels so a banner split across sibling accessibility
-        // nodes is still recognized.
-        val labels = findNodes(root) { it.isVisibleToUser }.joinToString(" ") { node ->
+        // The end-of-feed message is a top-of-screen banner. Restrict the
+        // accessibility check to the same upper 30% used by the OCR detector.
+        val screen = Rect()
+        root.getBoundsInScreen(screen)
+        if (screen.width() <= 0 || screen.height() <= 0) return false
+        val labels = findNodes(root) { node ->
+            if (!node.isVisibleToUser) return@findNodes false
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                bounds.top <= screen.top + (screen.height() * 0.30f).toInt()
+        }.joinToString(" ") { node ->
             listOfNotNull(node.text?.toString(), node.contentDescription?.toString(),
                 node.hintText?.toString()).joinToString(" ")
         }
@@ -2854,15 +2857,12 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
-        // Check both event text and the live TikTok tree. Do not depend on a
-        // particular accessibility event type being emitted for the banner.
-        if (fetchRunning) {
-            val eventText = event?.text?.joinToString(" ").orEmpty() +
-                " " + event?.contentDescription?.toString().orEmpty()
+        // Only a specific TikTok top-of-screen end-of-feed banner may
+        // trigger this restart. Generic accessibility event text is not enough.
+        if (fetchRunning && event?.packageName?.toString() == TIKTOK_PACKAGE) {
             val root = rootInActiveWindow
-            if (containsRecommendedBannerText(eventText) ||
-                (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
-                    hasRecommendedLiveBanner(root))) {
+            if (root != null && root.packageName?.toString() == TIKTOK_PACKAGE &&
+                hasRecommendedLiveBanner(root)) {
                 restartFetchFromBeginning("TikTok's recommended LIVE streams end-of-list message appeared.")
                 return
             }
