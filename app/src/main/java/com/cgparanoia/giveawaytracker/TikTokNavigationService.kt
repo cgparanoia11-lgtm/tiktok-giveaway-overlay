@@ -470,6 +470,7 @@ class TikTokNavigationService : AccessibilityService() {
         pinkBagDetected: Boolean = false
     ) {
         if (!fetchRunning || step != Step.FETCH_WAIT_TIMER) return
+        stopFetchGiveawayAnimationObservation()
         val key = normalize(name)
         if (key.isBlank()) return
         if (pendingFetchTransferKey == key) {
