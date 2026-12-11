@@ -775,9 +775,18 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
-            // Preserve the established Fetch pipeline: a verified LIVE after
-            // the swipe is scanned normally. An unchanged/temporarily stale
-            // header identity is not, by itself, proof that the carousel ended.
+            // Carousel end is defined by a completed next-LIVE swipe that
+            // repeatedly fails to move to a different LIVE. Keep this check
+            // strictly inside post-swipe verification; ordinary Fetch pipeline
+            // completion and scan outcomes never invoke the restart.
+            val currentIdentity = currentFetchLiveIdentityKey()
+            val previousIdentity = fetchSwipeStartIdentity
+            if (previousIdentity.isNotBlank() && currentIdentity == previousIdentity) {
+                if (attempt < 3) handler.postDelayed({ verifyNextFetchLive(attempt + 1) }, 700L)
+                else restartFetchFromBeginning("The LIVE carousel reached its end (navigation made no progress).")
+                return
+            }
+            fetchSwipeStartIdentity = ""
             beginFetchGiveawayScan(nextLive = true, expectedStep = Step.FETCH_SETTLING_NEXT_LIVE)
         } else {
             // Keep checking during the 8-second LIVE-open window. Its timeout
