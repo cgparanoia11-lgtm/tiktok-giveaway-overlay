@@ -514,7 +514,8 @@ class TikTokNavigationService : AccessibilityService() {
         val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
         val alarmThresholdSeconds = prefs.getInt("alert_threshold_seconds", 20).coerceIn(10, 45)
         if (prefs.getBoolean("fetch_skip_below_alarm_enabled", false) &&
-            seconds > 0 && seconds < alarmThresholdSeconds) {
+            seconds > 0 && seconds < alarmThresholdSeconds &&
+            step in setOf(Step.FETCH_WAIT_TIMER, Step.FETCH_VERIFY_LIVE, Step.FETCH_SETTLING_NEXT_LIVE)) {
             toast("$name has $seconds seconds remaining, below the ${alarmThresholdSeconds}-second Goblin Alarm setting. Skipping this LIVE…")
             advanceFetchToNextLive()
             return
