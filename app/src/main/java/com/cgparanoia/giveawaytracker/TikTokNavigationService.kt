@@ -79,10 +79,14 @@ class TikTokNavigationService : AccessibilityService() {
                     handler.removeCallbacks(monitorVerifyRunnable)
                     handler.removeCallbacks(monitorTargetWatchRunnable)
                     step = Step.IDLE
-                    toast("Back pressed once. Restarting Fetch…")
+                    toast("Back pressed once. Waiting 1 second, then pressing HUD Fetch…")
                     handler.postDelayed({
-                        if (!fetchRunning && step == Step.IDLE) beginFetch()
-                    }, 250L)
+                        if (step == Step.IDLE && !fetchRunning) {
+                            sendBroadcast(Intent(OverlayService.ACTION_MONITOR_PRESS_FETCH)
+                                .setPackage(packageName)
+                                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
+                        }
+                    }, 1000L)
                 }, 2000L)
                 return
             }
