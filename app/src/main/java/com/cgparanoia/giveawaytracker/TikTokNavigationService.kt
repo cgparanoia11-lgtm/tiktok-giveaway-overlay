@@ -82,7 +82,7 @@ class TikTokNavigationService : AccessibilityService() {
                     toast("Back pressed once. Waiting 1 second, then pressing HUD Fetch…")
                     handler.postDelayed({
                         if (step == Step.IDLE && !fetchRunning) {
-                            sendBroadcast(Intent(OverlayService.ACTION_MONITOR_PRESS_FETCH)
+                            sendBroadcast(Intent(ACTION_MONITOR_PRESS_FETCH)
                                 .setPackage(packageName)
                                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
                         }
