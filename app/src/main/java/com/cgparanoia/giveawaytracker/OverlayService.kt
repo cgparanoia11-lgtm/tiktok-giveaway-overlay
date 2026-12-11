@@ -681,7 +681,11 @@ class OverlayService : Service() {
     thumbTintList=android.content.res.ColorStateList(states,intArrayOf(0xFF9BFF36.toInt(),0xFF77717E.toInt()))
     trackTintList=android.content.res.ColorStateList(states,intArrayOf(0xFF29451F.toInt(),0xFF17131D.toInt()))
     setPadding(dp(2),dp(5),dp(2),dp(5))
-    setOnCheckedChangeListener { _,checked -> settings.edit().putBoolean(key,checked).apply(); if(key=="colored_threshold_enabled") refresh() }
+    setOnCheckedChangeListener { _,checked ->
+     settings.edit().putBoolean(key,checked).apply()
+     if(key=="colored_threshold_enabled") refresh()
+     if(key=="debug_notifications_enabled") GoblinNotice.setEnabled(checked)
+    }
    })
   }
   fun slider(label:String,key:String,minValue:Int,maxValue:Int,initial:Int,suffix:String) {
@@ -970,6 +974,9 @@ class OverlayService : Service() {
      slider("Overlay window height","panel_height",180,660,panelHeight," dp")
      heading("Appearance")
      slider("Panel opacity","opacity",70,255,opacity,"")
+     heading("Debug Notifications")
+     description("Show or hide the centered status/debug popup window. This does not stop Fetch, Monitor, or HUD activity.")
+     toggle("Show debug notification window","debug_notifications_enabled",true)
      body.addView(solidButton("Default Settings") {
       val confirm=AlertDialog.Builder(this@OverlayService)
        .setTitle("Restore default adjustments?")
