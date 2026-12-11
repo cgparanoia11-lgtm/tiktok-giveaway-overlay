@@ -797,6 +797,9 @@ class OverlayService : Service() {
     }
     "Goblin Alerts" -> {
      toggle("Mute all alerts","alerts_muted",false)
+     heading("Fetch Protection")
+     toggle("Watchdog — 60-second Fetch recovery","fetch_watchdog_enabled",true)
+     description("Automatically restarts Fetch if its rotation makes no meaningful progress for 60 seconds. It won't interrupt active Monitor giveaway handling. After two recoveries within 10 minutes, Watchdog pauses Fetch and notifies you.")
      heading("Main Alert")
      description("Choose when the main alert triggers and how it sounds.")
      val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
