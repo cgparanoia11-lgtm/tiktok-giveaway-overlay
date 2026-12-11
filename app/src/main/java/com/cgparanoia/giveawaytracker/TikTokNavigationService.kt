@@ -18,6 +18,9 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.KeyEvent
 import android.widget.Toast
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 class TikTokNavigationService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
@@ -25,6 +28,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var carouselThumbnailTapAllowedAt = 0L
     private var lastCarouselThumbnailFrameAt = 0L
     private var carouselThumbnailTapInFlight = false
+    private val carouselTextRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private var carouselOcrInProgress = false
     // Remembers that the requested HUD avatar independently matched the carousel before opening.
     private var carouselThumbnailMatchUsed = false
     // Set only for a main-alarm Monitor navigation; manual thumbnail navigation is unaffected.
@@ -854,11 +859,11 @@ class TikTokNavigationService : AccessibilityService() {
         return hash
     }
 
-    private fun findCarouselThumbnailPoint(
+    private fun findCarouselThumbnailCandidates(
         frame: Bitmap, targetHash: Long, matchArea: Rect
-    ): Pair<Int, Int>? {
+    ): List<CarouselThumbnailCandidate> {
         val area = Rect(matchArea)
-        if (!area.intersect(Rect(0, 0, frame.width, frame.height))) return null
+        if (!area.intersect(Rect(0, 0, frame.width, frame.height))) return emptyList()
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val sizes = intArrayOf(42, 50, 58, 66, 74, 82, 90)
             .map { (it * density).toInt().coerceAtLeast(24) }
@@ -892,21 +897,64 @@ class TikTokNavigationService : AccessibilityService() {
                 top += step
             }
         }
-        val ranked = candidates.sortedBy { it.distance }
-        val best = ranked.firstOrNull() ?: return null
-        val secondDistinct = ranked.drop(1).firstOrNull {
-            kotlin.math.hypot(
-                (it.x - best.x).toDouble(), (it.y - best.y).toDouble()
-            ) >= maxOf(it.size, best.size) * 0.75
+        return candidates.sortedBy { it.distance }
+    }
+
+    private fun distinctiveCarouselToken(name: String): String =
+        name.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
+            .lastOrNull { it.length >= 3 }.orEmpty()
+
+    private fun candidateContainsToken(
+        candidate: CarouselThumbnailCandidate,
+        text: com.google.mlkit.vision.text.Text,
+        token: String
+    ): Boolean {
+        if (token.isBlank()) return false
+        val half = candidate.size * 0.65f
+        return text.textBlocks.flatMap { it.lines }.any { line ->
+            val bounds = line.boundingBox ?: return@any false
+            val centerX = bounds.centerX()
+            val centerY = bounds.centerY()
+            if (kotlin.math.abs(centerX - candidate.x) > half ||
+                kotlin.math.abs(centerY - candidate.y) > half) return@any false
+            line.text.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
+                .any { it == token }
         }
-        // Refuse two spatially separate, nearly equal matches rather than risk
-        // opening a different creator with a similar avatar.
-        if (secondDistinct != null && secondDistinct.distance <= best.distance + 1) return null
-        return best.x to best.y
+    }
+
+    private fun tapCarouselThumbnailPoint(point: Pair<Int, Int>, target: String) {
+        val latestRoot = rootInActiveWindow ?: return
+        if (latestRoot.packageName?.toString() != TIKTOK_PACKAGE ||
+            findInboxNameBounds(latestRoot) != null) return
+        val latestArea = carouselMatchRect(latestRoot) ?: return
+        if (!latestArea.contains(point.first, point.second)) return
+        carouselThumbnailTapInFlight = true
+        carouselThumbnailMatchUsed = true
+        setCarouselThumbnailScanActive(false)
+        step = Step.VERIFY_LIVE
+        toast("HUD thumbnail matched $target; opening the matching LIVE…")
+        val path = Path().apply { moveTo(point.first.toFloat(), point.second.toFloat()) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 75L)).build()
+        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                toast("Matching stream thumbnail tapped; verifying $target…")
+                handler.postDelayed({ verifyLiveOpened() }, 1800L)
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                carouselThumbnailTapInFlight = false
+                fail("Android cancelled the matching stream-thumbnail tap for $target")
+            }
+        }, handler)
+        if (!accepted) {
+            carouselThumbnailTapInFlight = false
+            fail("Android rejected the matching stream-thumbnail tap for $target")
+        }
     }
 
     private fun onCarouselThumbnailFrame(frameBytes: ByteArray?) {
-        if (frameBytes == null || step != Step.OPEN_INBOX || carouselThumbnailTapInFlight) return
+        if (frameBytes == null || step != Step.OPEN_INBOX || carouselThumbnailTapInFlight ||
+            carouselOcrInProgress) return
         val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("carousel_thumbnail_scan_active", false)) return
         val now = android.os.SystemClock.elapsedRealtime()
@@ -925,37 +973,66 @@ class TikTokNavigationService : AccessibilityService() {
         val targetHash = thumbnailHash(storedBytes) ?: return
         val frame = BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.size) ?: return
         val matchArea = carouselMatchRect(root)
-        val point = if (matchArea == null) null else findCarouselThumbnailPoint(frame, targetHash, matchArea)
-        frame.recycle()
-        if (point == null) return
+        val candidates = if (matchArea == null) emptyList()
+            else findCarouselThumbnailCandidates(frame, targetHash, matchArea)
+        if (candidates.isEmpty()) {
+            frame.recycle()
+            return
+        }
+        val best = candidates.first()
+        val secondDistinct = candidates.drop(1).firstOrNull {
+            kotlin.math.hypot(
+                (it.x - best.x).toDouble(), (it.y - best.y).toDouble()
+            ) >= maxOf(it.size, best.size) * 0.75
+        }
+        // A single clear image match keeps the established fast path. When two
+        // separate carousel tiles look alike, use OCR inside each tile to identify
+        // the distinguishing word in the requested creator name (e.g. Rips/Sealed).
+        if (secondDistinct == null || secondDistinct.distance > best.distance + 1) {
+            val point = best.x to best.y
+            frame.recycle()
+            tapCarouselThumbnailPoint(point, targetName)
+            return
+        }
 
-        val latestRoot = rootInActiveWindow ?: return
-        if (latestRoot.packageName?.toString() != TIKTOK_PACKAGE ||
-            findInboxNameBounds(latestRoot) != null) return
-        val latestArea = carouselMatchRect(latestRoot) ?: return
-        if (!latestArea.contains(point.first, point.second)) return
-
-        carouselThumbnailTapInFlight = true
-        carouselThumbnailMatchUsed = true
-        setCarouselThumbnailScanActive(false)
-        step = Step.VERIFY_LIVE
-        toast("HUD thumbnail matched $targetName; opening the matching LIVE…")
-        val path = Path().apply { moveTo(point.first.toFloat(), point.second.toFloat()) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 75L)).build()
-        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                toast("Matching stream thumbnail tapped; verifying $targetName…")
-                handler.postDelayed({ verifyLiveOpened() }, 1800L)
-            }
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                carouselThumbnailTapInFlight = false
-                fail("Android cancelled the matching stream-thumbnail tap for $targetName")
-            }
-        }, handler)
-        if (!accepted) {
-            carouselThumbnailTapInFlight = false
-            fail("Android rejected the matching stream-thumbnail tap for $targetName")
+        val distinguishingToken = distinctiveCarouselToken(targetName)
+        if (distinguishingToken.isBlank()) {
+            frame.recycle()
+            return
+        }
+        carouselOcrInProgress = true
+        try {
+            carouselTextRecognizer.process(InputImage.fromBitmap(frame, 0))
+                .addOnSuccessListener { result ->
+                    try {
+                        if (step != Step.OPEN_INBOX || carouselThumbnailTapInFlight ||
+                            !prefs.getBoolean("carousel_thumbnail_scan_active", false)) return@addOnSuccessListener
+                        val matching = candidates.filter {
+                            candidateContainsToken(it, result, distinguishingToken)
+                        }
+                        // Only select when the distinguishing word identifies exactly one
+                        // of the visually similar tiles. Unreadable or repeated text fails closed.
+                        if (matching.size == 1) {
+                            tapCarouselThumbnailPoint(matching.single().let { it.x to it.y }, targetName)
+                        } else {
+                            android.util.Log.i(
+                                "GivvyCarousel",
+                                "Ambiguous thumbnail images for $targetName; OCR token '$distinguishingToken' matched ${matching.size} tiles"
+                            )
+                        }
+                    } finally {
+                        if (!frame.isRecycled) frame.recycle()
+                        carouselOcrInProgress = false
+                    }
+                }
+                .addOnFailureListener {
+                    if (!frame.isRecycled) frame.recycle()
+                    carouselOcrInProgress = false
+                    android.util.Log.i("GivvyCarousel", "Thumbnail text check failed; refusing ambiguous image match")
+                }
+        } catch (_: Exception) {
+            if (!frame.isRecycled) frame.recycle()
+            carouselOcrInProgress = false
         }
     }
 
