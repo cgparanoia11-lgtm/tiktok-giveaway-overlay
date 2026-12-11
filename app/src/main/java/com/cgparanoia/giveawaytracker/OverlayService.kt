@@ -1429,9 +1429,8 @@ class OverlayService : Service() {
    if(component.size>=2) conflictBlocks.add(component)
   }
 
-  // Preserve the existing red-conflict classification: within blocks of
-  // three or more, retain the shortest non-conflicting timers and mark the
-  // competing timers as red candidates for first-pass removal.
+  // Within blocks of three or more, prioritize favorites first, then retain
+  // the shortest non-conflicting timers and mark competing entries for removal.
   val redConflictEntries=mutableSetOf<Entry>()
   conflictBlocks.filter { it.size>=3 }.forEach { block ->
    val keptForResolution=mutableListOf<Entry>()
@@ -1450,8 +1449,8 @@ class OverlayService : Service() {
    redConflictEntries.toMutableSet() else mutableSetOf()
 
   // Automatic cleanup is deliberately HUD-only. For a pair, keep the
-  // shortest timer. For a block of three or more, remove red candidates
-  // first, then keep the shortest timer still remaining in that block.
+  // favorite when only one is marked; otherwise keep the shortest timer.
+  // For larger blocks, apply favorite priority before the existing timer rules.
   if(settings.getBoolean("smart_conflict_removal_enabled",false)) {
    val entriesToRemove=mutableListOf<Entry>()
    conflictBlocks.forEach { block ->
