@@ -175,6 +175,7 @@ class ScreenCaptureService : Service() {
         capturedAt: Long
     ) {
                             if (hasRecommendedLiveBanner(fullResult, height)) {
+                                android.util.Log.i("GivvyFetch", "OCR recognized recommended-streams end-of-row notice")
                                 sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_RECOMMENDED_LIVE_BANNER)
                                     .setPackage(packageName))
                             }
@@ -406,17 +407,15 @@ class ScreenCaptureService : Service() {
         result: com.google.mlkit.vision.text.Text,
         screenHeight: Int
     ): Boolean {
-        // TikTok's "Watch recommended LIVE streams" banner is a top-of-screen
-        // message. Restrict matching to OCR lines in the top 30% to avoid
-        // stopping because a viewer mentions recommendations in chat.
-        val topText = result.textBlocks.flatMap { block -> block.lines }
-            .filter { line -> (line.boundingBox?.top ?: screenHeight) <= screenHeight * 0.30f }
+        // TikTok may display "Watch recommended streams" or include "LIVE".
+        // The notice can sit below the first 30% on some layouts, so inspect
+        // the upper 55% while still excluding most chat text.
+        val bannerText = result.textBlocks.flatMap { block -> block.lines }
+            .filter { line -> (line.boundingBox?.top ?: screenHeight) <= screenHeight * 0.55f }
             .joinToString(" ") { it.text }
             .lowercase()
             .filter { it.isLetterOrDigit() }
-        return topText.contains("recommended") &&
-            topText.contains("stream") &&
-            (topText.contains("watch") || topText.contains("live"))
+        return bannerText.contains("watchrecommended") && bannerText.contains("stream")
     }
 
     private fun normalizeChannelName(value:String):String =
