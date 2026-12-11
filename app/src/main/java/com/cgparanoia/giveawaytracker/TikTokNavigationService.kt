@@ -22,6 +22,9 @@ import android.widget.Toast
 class TikTokNavigationService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var targetName = ""
+    private var carouselThumbnailTapAllowedAt = 0L
+    private var lastCarouselThumbnailFrameAt = 0L
+    private var carouselThumbnailTapInFlight = false
     // Set only for a main-alarm Monitor navigation; manual thumbnail navigation is unaffected.
     private var monitorAutoOpenPending = false
     private var monitorTimerTapInProgress = false
@@ -263,6 +266,9 @@ class TikTokNavigationService : AccessibilityService() {
                     intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
                     intent.getByteArrayExtra(ScreenCaptureService.EXTRA_THUMBNAIL)
                 )
+                ScreenCaptureService.ACTION_CAROUSEL_FRAME -> onCarouselThumbnailFrame(
+                    intent.getByteArrayExtra(ScreenCaptureService.EXTRA_CAROUSEL_FRAME)
+                )
                 ACTION_FETCH_STREAM_ADDED -> onFetchStreamAdded(
                     intent.getStringExtra(EXTRA_FETCH_STREAM_NAME).orEmpty(),
                     intent.getBooleanExtra(EXTRA_FETCH_STREAM_ALREADY_PRESENT, false)
@@ -308,6 +314,8 @@ class TikTokNavigationService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        setCarouselThumbnailScanActive(false)
+        carouselThumbnailTapInFlight = false
         isConnected = true
         endStatsRun()
         val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
@@ -319,6 +327,7 @@ class TikTokNavigationService : AccessibilityService() {
             addAction(ScreenCaptureService.ACTION_MONITOR_GIVEAWAY_DETECTED)
             addAction(ScreenCaptureService.ACTION_MONITOR_SEND_COMMENT_FOUND)
             addAction(ScreenCaptureService.ACTION_FETCH_DUPLICATE_CANDIDATE)
+            addAction(ScreenCaptureService.ACTION_CAROUSEL_FRAME)
             addAction(ACTION_FETCH_STOP)
             addAction(ACTION_CANCEL_AUTOMATIONS)
             addAction(ACTION_FETCH_THRESHOLD_ALERT)
@@ -815,6 +824,138 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
+    private fun setCarouselThumbnailScanActive(active: Boolean) {
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .edit().putBoolean("carousel_thumbnail_scan_active", active).apply()
+        if (!active) carouselThumbnailTapAllowedAt = 0L
+    }
+
+    private data class CarouselThumbnailCandidate(
+        val x: Int, val y: Int, val size: Int, val distance: Int
+    )
+
+    private fun hashBitmapRegion(bitmap: Bitmap, left: Int, top: Int, size: Int): Long {
+        val luminance = IntArray(64)
+        var total = 0L
+        for (y in 0 until 8) for (x in 0 until 8) {
+            val px = (left + ((x + 0.5f) * size / 8f).toInt()).coerceIn(0, bitmap.width - 1)
+            val py = (top + ((y + 0.5f) * size / 8f).toInt()).coerceIn(0, bitmap.height - 1)
+            val pixel = bitmap.getPixel(px, py)
+            val value = (((pixel shr 16) and 0xff) * 299 +
+                ((pixel shr 8) and 0xff) * 587 + (pixel and 0xff) * 114) / 1000
+            luminance[y * 8 + x] = value
+            total += value
+        }
+        val average = total / 64
+        var hash = 0L
+        for (i in luminance.indices) if (luminance[i] >= average) hash = hash or (1L shl i)
+        return hash
+    }
+
+    private fun findCarouselThumbnailPoint(
+        frame: Bitmap, targetHash: Long, matchArea: Rect
+    ): Pair<Int, Int>? {
+        val area = Rect(matchArea)
+        if (!area.intersect(Rect(0, 0, frame.width, frame.height))) return null
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val sizes = intArrayOf(42, 50, 58, 66, 74, 82, 90)
+            .map { (it * density).toInt().coerceAtLeast(24) }
+            .filter { it <= area.width() && it <= area.height() }
+        val candidates = mutableListOf<CarouselThumbnailCandidate>()
+        val maxDistance = 9
+        for (size in sizes) {
+            val step = maxOf((6f * density).toInt(), size / 5).coerceAtLeast(1)
+            var top = area.top
+            while (top + size <= area.bottom) {
+                var left = area.left
+                while (left + size <= area.right) {
+                    val distance = java.lang.Long.bitCount(
+                        hashBitmapRegion(frame, left, top, size) xor targetHash
+                    )
+                    if (distance <= maxDistance) {
+                        val candidate = CarouselThumbnailCandidate(
+                            left + size / 2, top + size / 2, size, distance
+                        )
+                        val nearby = candidates.indexOfFirst {
+                            kotlin.math.hypot(
+                                (it.x - candidate.x).toDouble(),
+                                (it.y - candidate.y).toDouble()
+                            ) < maxOf(it.size, candidate.size) * 0.70
+                        }
+                        if (nearby < 0) candidates.add(candidate)
+                        else if (distance < candidates[nearby].distance) candidates[nearby] = candidate
+                    }
+                    left += step
+                }
+                top += step
+            }
+        }
+        val ranked = candidates.sortedBy { it.distance }
+        val best = ranked.firstOrNull() ?: return null
+        val secondDistinct = ranked.drop(1).firstOrNull {
+            kotlin.math.hypot(
+                (it.x - best.x).toDouble(), (it.y - best.y).toDouble()
+            ) >= maxOf(it.size, best.size) * 0.75
+        }
+        // Refuse two spatially separate, nearly equal matches rather than risk
+        // opening a different creator with a similar avatar.
+        if (secondDistinct != null && secondDistinct.distance <= best.distance + 1) return null
+        return best.x to best.y
+    }
+
+    private fun onCarouselThumbnailFrame(frameBytes: ByteArray?) {
+        if (frameBytes == null || step != Step.OPEN_INBOX || carouselThumbnailTapInFlight) return
+        val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("carousel_thumbnail_scan_active", false)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now < carouselThumbnailTapAllowedAt || now - lastCarouselThumbnailFrameAt < 350L) return
+        lastCarouselThumbnailFrameAt = now
+        if (!isTikTokForeground()) return
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != TIKTOK_PACKAGE || findInboxNameBounds(root) != null) return
+
+        val targetKey = normalize(targetName)
+        if (targetKey.isBlank()) return
+        val hudNames = prefs.getStringSet("active_hud_names", emptySet()) ?: emptySet()
+        if (targetKey !in hudNames) return
+        val encoded = prefs.getString("thumbnail_v4_$targetKey", null) ?: return
+        val storedBytes = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { return }
+        val targetHash = thumbnailHash(storedBytes) ?: return
+        val frame = BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.size) ?: return
+        val matchArea = carouselMatchRect(root)
+        val point = if (matchArea == null) null else findCarouselThumbnailPoint(frame, targetHash, matchArea)
+        frame.recycle()
+        if (point == null) return
+
+        val latestRoot = rootInActiveWindow ?: return
+        if (latestRoot.packageName?.toString() != TIKTOK_PACKAGE ||
+            findInboxNameBounds(latestRoot) != null) return
+        val latestArea = carouselMatchRect(latestRoot) ?: return
+        if (!latestArea.contains(point.first, point.second)) return
+
+        carouselThumbnailTapInFlight = true
+        setCarouselThumbnailScanActive(false)
+        step = Step.VERIFY_LIVE
+        toast("HUD thumbnail matched $targetName; opening the matching LIVE…")
+        val path = Path().apply { moveTo(point.first.toFloat(), point.second.toFloat()) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 75L)).build()
+        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                toast("Matching stream thumbnail tapped; verifying $targetName…")
+                handler.postDelayed({ verifyLiveOpened() }, 1800L)
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                carouselThumbnailTapInFlight = false
+                fail("Android cancelled the matching stream-thumbnail tap for $targetName")
+            }
+        }, handler)
+        if (!accepted) {
+            carouselThumbnailTapInFlight = false
+            fail("Android rejected the matching stream-thumbnail tap for $targetName")
+        }
+    }
+
     private fun cancelFetchHudDuplicateWatch() {
         fetchHudDuplicateWatchActive = false
         handler.removeCallbacks(fetchHudDuplicateWatchRunnable)
@@ -1139,6 +1280,8 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun cancelAllAutomations() {
+        setCarouselThumbnailScanActive(false)
+        carouselThumbnailTapInFlight = false
         automationCancelled = true
         fetchRestartPending = false
         endStatsRun()
@@ -1253,6 +1396,8 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun beginNavigation(name: String) {
+        setCarouselThumbnailScanActive(false)
+        carouselThumbnailTapInFlight = false
         val requestedName = name.replace(Regex("[.…]+\\s*$"), "").trim()
         if (requestedName.isBlank()) {
             fail("The stream name only contained an ellipsis")
@@ -1583,8 +1728,10 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Set Settings > Targeting > Carousel Swipe Location before navigating")
             return
         }
+        setCarouselThumbnailScanActive(true)
         val match = findInboxNameBounds(root)
         if (match != null) {
+            setCarouselThumbnailScanActive(false)
             step = Step.VERIFY_LIVE
             toast("$targetName is already visible; confirming and opening it now…")
             if (!tapCarouselNameText()) {
@@ -1594,6 +1741,7 @@ class TikTokNavigationService : AccessibilityService() {
             handler.postDelayed({ verifyLiveOpened() }, 1800L)
             return
         }
+        setCarouselThumbnailScanActive(false)
         toast("$targetName isn't visible yet; refreshing Inbox before the carousel search…")
         handler.postDelayed({ startInboxRefresh() }, 100L)
     }
@@ -1784,8 +1932,11 @@ class TikTokNavigationService : AccessibilityService() {
         if (!isTikTokForeground()) { fail("TikTok left the foreground while opening Inbox"); return }
         val root = rootInActiveWindow ?: run { fail("Couldn't read TikTok's Inbox LIVE carousel"); return }
         if (!hasCarouselTarget()) { fail("Set Settings > Targeting > Carousel Swipe Location before navigating"); return }
+        setCarouselThumbnailScanActive(true)
+        carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime()
         val match = findInboxNameBounds(root)
         if (match != null) {
+            setCarouselThumbnailScanActive(false)
             step = Step.VERIFY_LIVE
             toast("Found creator name $targetName; tapping the text…")
             if (!tapCarouselNameText()) {
@@ -1799,6 +1950,7 @@ class TikTokNavigationService : AccessibilityService() {
         // attempt cap can terminate early on creators farther along the row.
         val beforeSwipe = carouselVisibleNameSignature(root)
         softScanCandidateFound = false
+        carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime() + 750L
         toast("Stream not visible; soft-scanning during swipe (" + (attempt + 1) + ")…")
         swipeInboxCarouselLeft {
             if (step != Step.OPEN_INBOX) return@swipeInboxCarouselLeft
@@ -2393,6 +2545,8 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun verifyLiveOpened(attempt: Int = 0) {
+        setCarouselThumbnailScanActive(false)
+        carouselThumbnailTapInFlight = false
         if (!isTikTokForeground()) {
             fail("TikTok left the foreground; couldn't confirm the LIVE opened")
             return
@@ -2949,6 +3103,8 @@ class TikTokNavigationService : AccessibilityService() {
         value.lowercase().filter { it.isLetterOrDigit() }
 
     private fun fail(message: String) {
+        setCarouselThumbnailScanActive(false)
+        carouselThumbnailTapInFlight = false
         endStatsRun()
         cancelFetchHudDuplicateWatch()
         cancelFetchTimerTimeout()
@@ -2992,6 +3148,8 @@ class TikTokNavigationService : AccessibilityService() {
             return true
         }
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && step != Step.IDLE) {
+            setCarouselThumbnailScanActive(false)
+            carouselThumbnailTapInFlight = false
             endStatsRun()
             handler.removeCallbacksAndMessages(null)
             softScanPollingActive = false
@@ -3125,6 +3283,8 @@ class TikTokNavigationService : AccessibilityService() {
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(identityReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(fetchControlReceiver) } catch (_: Exception) {}
+        setCarouselThumbnailScanActive(false)
+        carouselThumbnailTapInFlight = false
         handler.removeCallbacksAndMessages(null)
         softScanPollingActive = false
         softScanCandidateFound = false
