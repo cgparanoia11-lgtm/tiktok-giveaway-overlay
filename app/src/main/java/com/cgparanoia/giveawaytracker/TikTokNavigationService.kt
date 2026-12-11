@@ -2948,22 +2948,6 @@ class TikTokNavigationService : AccessibilityService() {
     private fun normalize(value: String): String =
         value.lowercase().filter { it.isLetterOrDigit() }
 
-    private fun isOneEditApart(first: String, second: String): Boolean {
-        if (first == second || first.length < 5 || second.length < 5 ||
-            kotlin.math.abs(first.length - second.length) > 1) return false
-        var previous = IntArray(second.length + 1) { it }
-        for (i in first.indices) {
-            val current = IntArray(second.length + 1)
-            current[0] = i + 1
-            for (j in second.indices) {
-                val cost = if (first[i] == second[j]) 0 else 1
-                current[j + 1] = minOf(current[j] + 1, previous[j + 1] + 1, previous[j] + cost)
-            }
-            previous = current
-        }
-        return previous[second.length] == 1
-    }
-
     private fun fail(message: String) {
         endStatsRun()
         cancelFetchHudDuplicateWatch()
