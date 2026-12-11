@@ -891,10 +891,10 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         if (isInsideTikTokLive()) {
-            // A repeated identity immediately after a swipe is not proof that
-            // the carousel has ended. Keep Fetch's established scan/advance
-            // loop intact; only TikTok's explicit end-of-list banner restarts
-            // Fetch.
+            // Fetch's LIVE-to-LIVE swipe verification is separate from
+            // Monitor's horizontal Inbox carousel search. A repeated identity
+            // during settling is retried briefly, but never restarts Fetch:
+            // continue the normal scan/advance cycle after the final retry.
             val currentIdentity = currentFetchLiveIdentityKey()
             val previousIdentity = fetchSwipeStartIdentity
             if (previousIdentity.isNotBlank() && currentIdentity == previousIdentity &&
