@@ -654,7 +654,7 @@ class OverlayService : Service() {
    }
   }
   val tabButtons=mutableMapOf<String,TextView>()
-  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Automation","Fetch","Adjustments","Targeting")
+  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Smart Conflict Removal","Automation","Fetch","Adjustments","Targeting")
   tabNames.chunked(2).forEach { pair ->
    val tabRow=LinearLayout(this).apply {
     orientation=LinearLayout.HORIZONTAL
@@ -685,7 +685,7 @@ class OverlayService : Service() {
     setPadding(dp(2),dp(5),dp(2),dp(5))
     setOnCheckedChangeListener { _,checked ->
      settings.edit().putBoolean(key,checked).apply()
-     if(key=="colored_threshold_enabled") refresh()
+     if(key=="colored_threshold_enabled" || key=="smart_conflict_removal_enabled") refresh()
      if(key=="debug_notifications_enabled") GoblinNotice.setEnabled(checked)
     }
    })
@@ -885,6 +885,12 @@ class OverlayService : Service() {
      }
      body.addView(suggestionColorGroup)
      description("Suggested streams appear in your selected color and bold text. All remaining conflicts retain the regular highlight color until resolved.")
+    }
+    "Smart Conflict Removal" -> {
+     heading("Smart Conflict Removal")
+     description("Automatically resolve timer collisions inside the Main Alert's internal cooldown window.")
+     toggle("Enable Smart Conflict Removal","smart_conflict_removal_enabled",false)
+     description("Conflicting stream rows are removed from the HUD only. They are not added to the Ignore List and may be detected again later.")
     }
     "Automation" -> {
      heading("Carousel Automation")
@@ -1330,37 +1336,18 @@ class OverlayService : Service() {
  }
  private fun collapse(){ panel?.let{try{wm.removeView(it)}catch(_:Exception){}};panel=null;panelParams=null;expanded=false; bubble?.let { b -> val appIcon=packageManager.getApplicationIcon(packageName); appIcon.setBounds(0,0,dp(30),dp(30)); b.text=""; b.setCompoundDrawables(appIcon,null,null,null); b.contentDescription="Open Givvy Goblin"; b.visibility=View.VISIBLE } }
  private fun refresh(){
-  // Keep a normalized snapshot available to Fetch so it can skip channels
-  // already represented in the HUD before waiting for a new overlay receipt.
-  settings.edit().putStringSet("active_hud_names",
-   active.map { normalizedName(it.name) }.filter { it.isNotBlank() }.toSet()).apply()
   // Derive remaining time from a monotonic deadline so the display stays
   // accurate through minimization, UI pauses, and delayed ticker callbacks.
   val now=SystemClock.elapsedRealtime()
   active.forEach { it.millis=(it.deadlineElapsedRealtime-now).coerceAtLeast(0L) }
-  val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return
-  rows.removeAllViews()
   // A timer competes when another active timer is within the Main Alert's
   // actual global cooldown window (selected alert threshold plus five seconds).
-  // Recomputed on every refresh so changes to the alert setting apply immediately.
   val competingThresholdMs=mainAlertCooldownSeconds()*1000L
-  val alertThresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
-  val competingColor=when(settings.getInt("competing_timer_color",0).coerceIn(0,2)) {
-   1 -> 0xFFB388FF.toInt()
-   2 -> 0xFF00C853.toInt()
-   else -> 0xFFFFFF00.toInt()
-  }
-  val suggestionColor=when(settings.getInt("smart_conflict_suggestion_color",0).coerceIn(0,2)) {
-   1 -> 0xFFFF9800.toInt()
-   2 -> 0xFF40C4FF.toInt()
-   else -> 0xFFFF5252.toInt()
-  }
-  // Build conflict blocks as connected components: timers belong to the same
-  // block when they are linked by one or more within-threshold conflicts.
-  // This allows a 3-timer chain (A conflicts with B, B with C) to qualify,
-  // while three separate pairs remain three blocks of only two.
+
+  // Build connected conflict blocks. A chain of timers is one block when
+  // each adjacent pair falls inside the Main Alert cooldown window.
   val unvisited=active.toMutableSet()
-  val qualifyingBlocks=mutableListOf<List<Entry>>()
+  val conflictBlocks=mutableListOf<List<Entry>>()
   while(unvisited.isNotEmpty()) {
    val seed=unvisited.first()
    unvisited.remove(seed)
@@ -1378,25 +1365,75 @@ class OverlayService : Service() {
      queue.add(neighbor)
     }
    }
-   if(component.size>=3) qualifyingBlocks.add(component)
+   if(component.size>=2) conflictBlocks.add(component)
   }
-  // Keep the same greedy removal-selection behavior as the original resolver:
-  // retain the soonest non-conflicting timers and suggest the rest for removal.
-  // Apply it independently inside each qualifying block only.
-  val suggestedRemovals=mutableSetOf<Entry>()
-  if(settings.getBoolean("smart_conflict_resolution_enabled",true)) {
-   qualifyingBlocks.forEach { block ->
-    val keptForResolution=mutableListOf<Entry>()
-    block.sortedWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() }).forEach { candidate ->
-     if(keptForResolution.none { kept ->
-       kotlin.math.abs(candidate.millis-kept.millis)<=competingThresholdMs
-      }) {
-      keptForResolution.add(candidate)
-     } else {
-      suggestedRemovals.add(candidate)
+
+  // Preserve the existing red-conflict classification: within blocks of
+  // three or more, retain the shortest non-conflicting timers and mark the
+  // competing timers as red candidates for first-pass removal.
+  val redConflictEntries=mutableSetOf<Entry>()
+  conflictBlocks.filter { it.size>=3 }.forEach { block ->
+   val keptForResolution=mutableListOf<Entry>()
+   block.sortedWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() }).forEach { candidate ->
+    if(keptForResolution.none { kept ->
+      kotlin.math.abs(candidate.millis-kept.millis)<=competingThresholdMs
+     }) {
+     keptForResolution.add(candidate)
+    } else {
+     redConflictEntries.add(candidate)
+    }
+   }
+  }
+  val suggestedRemovals=if(settings.getBoolean("smart_conflict_resolution_enabled",true))
+   redConflictEntries.toMutableSet() else mutableSetOf()
+
+  // Automatic cleanup is deliberately HUD-only. For a pair, keep the
+  // shortest timer. For a block of three or more, remove red candidates
+  // first, then keep the shortest timer still remaining in that block.
+  if(settings.getBoolean("smart_conflict_removal_enabled",false)) {
+   val entriesToRemove=mutableListOf<Entry>()
+   conflictBlocks.forEach { block ->
+    if(block.size==2) {
+     entriesToRemove.add(block.maxBy { it.millis })
+    } else {
+     val remaining=block.filterNot { candidate ->
+      redConflictEntries.any { it===candidate }
+     }
+     if(remaining.size>1) {
+      val keep=remaining.minWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() })
+      remaining.filter { it!==keep }.forEach { entriesToRemove.add(it) }
      }
     }
    }
+   if(entriesToRemove.isNotEmpty()) {
+    val suppressUntil=SystemClock.elapsedRealtime()+removedStreamCooldownMs
+    entriesToRemove.forEach { entry ->
+     val key=normalizedName(entry.name)
+     if(key.isNotBlank())removedStreamCooldowns[key]=suppressUntil
+    }
+    active.removeAll { candidate -> entriesToRemove.any { it===candidate } }
+    // Rebuild the HUD snapshot and conflict groups after the removals.
+    refresh()
+    return
+   }
+  }
+
+  // Keep Fetch's duplicate-detection snapshot synchronized even while the
+  // floating panel is minimized and no row views are attached.
+  settings.edit().putStringSet("active_hud_names",
+   active.map { normalizedName(it.name) }.filter { it.isNotBlank() }.toSet()).apply()
+  val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return
+  rows.removeAllViews()
+  val alertThresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
+  val competingColor=when(settings.getInt("competing_timer_color",0).coerceIn(0,2)) {
+   1 -> 0xFFB388FF.toInt()
+   2 -> 0xFF00C853.toInt()
+   else -> 0xFFFFFF00.toInt()
+  }
+  val suggestionColor=when(settings.getInt("smart_conflict_suggestion_color",0).coerceIn(0,2)) {
+   1 -> 0xFFFF9800.toInt()
+   2 -> 0xFF40C4FF.toInt()
+   else -> 0xFFFF5252.toInt()
   }
   // Soonest giveaway first; each channel gets its own fixed row.
   active.sortedBy { it.millis }.forEach { entry ->
