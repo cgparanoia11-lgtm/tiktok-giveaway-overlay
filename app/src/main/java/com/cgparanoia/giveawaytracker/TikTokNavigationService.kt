@@ -1933,6 +1933,7 @@ class TikTokNavigationService : AccessibilityService() {
         val root = rootInActiveWindow ?: run { fail("Couldn't read TikTok's Inbox LIVE carousel"); return }
         if (!hasCarouselTarget()) { fail("Set Settings > Targeting > Carousel Swipe Location before navigating"); return }
         setCarouselThumbnailScanActive(true)
+        carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime()
         val match = findInboxNameBounds(root)
         if (match != null) {
             setCarouselThumbnailScanActive(false)
