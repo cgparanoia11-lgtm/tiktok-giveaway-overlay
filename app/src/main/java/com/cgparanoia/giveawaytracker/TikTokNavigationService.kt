@@ -2255,7 +2255,7 @@ class TikTokNavigationService : AccessibilityService() {
                 monitorTimerTapInProgress = false
                 monitorTimerTapAttempted = true
                 monitorSendCommentCheckAfterElapsedRealtime =
-                    android.os.SystemClock.elapsedRealtime() + 7000L
+                    android.os.SystemClock.elapsedRealtime() + 5000L
                 android.util.Log.i("GivvyMonitor", "pink giveaway bag tap dispatched; verifying giveaway panel")
                 toast("Pink giveaway bag tap sent. Verifying the giveaway window…")
                 handler.removeCallbacks(monitorVerifyRunnable)
@@ -2346,9 +2346,15 @@ class TikTokNavigationService : AccessibilityService() {
     private fun continueFetchWhenSendCommentIsMissing() {
         if (!monitorAutoOpenPending) return
         val fetchWasAlreadyRunning = fetchRunning
-        android.util.Log.i("GivvyMonitor", "Send comment button not visible after panel settle; continuing Fetch")
+        android.util.Log.i("GivvyMonitor", "Send comment button not found within 5 seconds; pressing Back once, then restarting Fetch")
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
+
+        // The timeout owns exactly one Back press to dismiss the giveaway
+        // comment sheet. Do not retry Back here; Fetch resumes immediately after.
+        val backPressed = isTikTokForeground() && performGlobalAction(GLOBAL_ACTION_BACK)
+        android.util.Log.i("GivvyMonitor", "Missing Send comment safeguard Back pressed=$backPressed")
+
         monitorAutoOpenPending = false
         setMonitorGiveawayScanActive(false)
         monitorSendCommentCheckAfterElapsedRealtime = 0L
@@ -2361,7 +2367,11 @@ class TikTokNavigationService : AccessibilityService() {
         monitorSendCommentInProgress = false
         monitorSendCommentConfirmed = false
         if (!fetchWasAlreadyRunning) step = Step.IDLE
-        toast("Send comment button wasn't found. Continuing to Fetch…")
+        toast(if (backPressed) {
+            "Send comment wasn't found in 5 seconds. Closed the comment window; restarting Fetch…"
+        } else {
+            "Send comment wasn't found in 5 seconds. Back couldn't be sent; restarting Fetch…"
+        })
         if (!fetchWasAlreadyRunning) {
             handler.postDelayed({
                 if (!fetchRunning && step == Step.IDLE) beginFetch()
