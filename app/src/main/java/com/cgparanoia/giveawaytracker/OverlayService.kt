@@ -113,8 +113,10 @@ class OverlayService : Service() {
  private var lastAlertAt=0L
  // The main alert cooldown follows the selected threshold, measured from the
  // moment a main alarm is actually started—not when a timer first crosses it.
+ private fun mainAlertCooldownSeconds():Int =
+  settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)+5
  private fun canFireMainAlertNow():Boolean {
-  val cooldownMs=(settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)+5)*1000L
+  val cooldownMs=mainAlertCooldownSeconds()*1000L
   val now=SystemClock.elapsedRealtime()
   return lastAlertAt==0L || now-lastAlertAt>=cooldownMs
  }
@@ -831,8 +833,13 @@ class OverlayService : Service() {
     }
     "Timer Options" -> {
      heading("Competing Timer Highlight")
-     description("Highlight countdowns when another active giveaway is within your selected time window.")
-     slider("Competing timer threshold","competing_timer_threshold_seconds",10,50,30,"s")
+     description("Highlight countdowns when another active giveaway is within the Main Alert cooldown window.")
+     body.addView(TextView(this).apply {
+      text="Automatic threshold: ${mainAlertCooldownSeconds()}s (Main Alert threshold + 5s)"
+      textSize=14f
+      setTextColor(0xFFB5FF39.toInt())
+      setPadding(0,dp(4),0,dp(8))
+     })
      heading("Highlight color")
      val colorGroup=RadioGroup(this).apply { orientation=RadioGroup.VERTICAL }
      val selectedColor=settings.getInt("competing_timer_color",0).coerceIn(0,2)
@@ -1333,9 +1340,10 @@ class OverlayService : Service() {
   active.forEach { it.millis=(it.deadlineElapsedRealtime-now).coerceAtLeast(0L) }
   val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return
   rows.removeAllViews()
-  // A timer competes when any other active timer is within the saved threshold.
-  // Recomputed on every refresh so removals and countdown ticks update immediately.
-  val competingThresholdMs=settings.getInt("competing_timer_threshold_seconds",30).coerceIn(10,50)*1000L
+  // A timer competes when another active timer is within the Main Alert's
+  // actual global cooldown window (selected alert threshold plus five seconds).
+  // Recomputed on every refresh so changes to the alert setting apply immediately.
+  val competingThresholdMs=mainAlertCooldownSeconds()*1000L
   val alertThresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
   val competingColor=when(settings.getInt("competing_timer_color",0).coerceIn(0,2)) {
    1 -> 0xFFB388FF.toInt()
