@@ -506,7 +506,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun monitorGiveawayTargetRect(width:Int,height:Int):Rect? {
-        val prefs=getSharedPreferences("overlay_settings",Context.MODE_PRIVATE)
+        val prefs=DeviceTargetingStore.preferences(this)
         if(!prefs.getBoolean("monitor_giveaway_target_saved",false))return null
         val left=prefs.getInt("monitor_giveaway_target_left",0)/10000f
         val top=prefs.getInt("monitor_giveaway_target_top",0)/10000f
@@ -610,15 +610,16 @@ class ScreenCaptureService : Service() {
     private fun findMonitorGiveawayMatch(
         result:com.google.mlkit.vision.text.Text,width:Int,height:Int
     ):Pair<Int,Rect>? {
-        val target=monitorGiveawayTargetRect(width,height)
+        // Monitor must only scan the user's explicitly saved target. Never fall
+        // back to the original broad hardcoded scan area when no valid target exists.
+        val target=monitorGiveawayTargetRect(width,height) ?: run {
+            reportCaptureStatus("Monitor target not saved; set Giveaway Target in Settings")
+            return null
+        }
         val pattern=Regex("""(?<!\d)([0-5]?\d)\s*[:：]\s*([0-5]\d)(?!\d)""")
         val candidates=result.textBlocks.flatMap { block -> block.lines.mapNotNull { line ->
             val bounds=line.boundingBox ?: return@mapNotNull null
-            if(target!=null) {
-                if(!target.contains(bounds))return@mapNotNull null
-            } else if(bounds.left>width*0.80f || bounds.top>height*0.60f) {
-                return@mapNotNull null
-            }
+            if(!target.contains(bounds))return@mapNotNull null
             val match=pattern.find(line.text) ?: return@mapNotNull null
             val minutes=match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
             val seconds=match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
