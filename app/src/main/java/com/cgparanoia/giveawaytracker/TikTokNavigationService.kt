@@ -128,6 +128,36 @@ class TikTokNavigationService : AccessibilityService() {
     private var step = Step.IDLE
     private var fetchRunning = false
     private var fetchRestartPending = false
+    private var fetchWatchdogLastProgressAt = 0L
+    private var fetchWatchdogRecoveryCount = 0
+    private var fetchWatchdogRecoveryWindowStartedAt = 0L
+    private var fetchWatchdogLastRecoveryAt = 0L
+    private val fetchWatchdogRunnable = object : Runnable {
+        override fun run() {
+            if (!fetchRunning) return
+            val now = android.os.SystemClock.elapsedRealtime()
+            val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("fetch_watchdog_enabled", true)) {
+                fetchWatchdogLastProgressAt = now
+                handler.postDelayed(this, 5_000L)
+                return
+            }
+            val monitorActive = monitorAutoOpenPending || step == Step.MONITOR_WAIT_TIMER ||
+                monitorSendCommentInProgress ||
+                prefs.getBoolean("monitor_giveaway_scan_active", false)
+            if (monitorActive) {
+                fetchWatchdogLastProgressAt = now
+                handler.postDelayed(this, 5_000L)
+                return
+            }
+            if (fetchWatchdogLastProgressAt == 0L) fetchWatchdogLastProgressAt = now
+            if (now - fetchWatchdogLastProgressAt >= 60_000L) {
+                recoverFetchWithWatchdog()
+                return
+            }
+            handler.postDelayed(this, 5_000L)
+        }
+    }
     private var fetchSwipeStartIdentity = ""
     // Cancel blocks queued automatic handoffs until Fetch is explicitly started again.
     private var automationCancelled = false
@@ -307,6 +337,44 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
+    private fun markFetchProgress() {
+        if (!fetchRunning) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        fetchWatchdogLastProgressAt = now
+        if (fetchWatchdogLastRecoveryAt > 0L &&
+            now - fetchWatchdogLastRecoveryAt >= 5 * 60_000L) {
+            fetchWatchdogRecoveryCount = 0
+            fetchWatchdogRecoveryWindowStartedAt = 0L
+        }
+    }
+
+    private fun startFetchWatchdog() {
+        handler.removeCallbacks(fetchWatchdogRunnable)
+        fetchWatchdogLastProgressAt = android.os.SystemClock.elapsedRealtime()
+        handler.postDelayed(fetchWatchdogRunnable, 5_000L)
+    }
+
+    private fun recoverFetchWithWatchdog() {
+        if (!fetchRunning || fetchRestartPending || automationCancelled) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (fetchWatchdogRecoveryWindowStartedAt == 0L ||
+            now - fetchWatchdogRecoveryWindowStartedAt > 10 * 60_000L) {
+            fetchWatchdogRecoveryWindowStartedAt = now
+            fetchWatchdogRecoveryCount = 0
+        }
+        if (fetchWatchdogRecoveryCount >= 2) {
+            stopFetch("Watchdog paused Fetch after two automatic recoveries within 10 minutes. Check TikTok, then restart Fetch manually.")
+            return
+        }
+        fetchWatchdogRecoveryCount += 1
+        fetchWatchdogLastRecoveryAt = now
+        android.util.Log.w(
+            "GivvyFetch",
+            "Watchdog recovery ${fetchWatchdogRecoveryCount}/2: no meaningful Fetch progress for 60 seconds; step=$step"
+        )
+        restartFetchFromBeginning("Watchdog detected no Fetch progress for 60 seconds.")
+    }
+
     private fun beginFetch() {
         if (fetchRunning) {
             toast("Fetch is already running.")
@@ -323,6 +391,7 @@ class TikTokNavigationService : AccessibilityService() {
         targetName = ""
         fetchRunning = true
         publishFetchState(true)
+        startFetchWatchdog()
         handler.post(fetchBannerWatchRunnable)
         step = Step.OPEN_INBOX
         coldLaunchPending = false
@@ -494,6 +563,7 @@ class TikTokNavigationService : AccessibilityService() {
         cancelFetchTimerTimeout()
         cancelFetchTransferCheck()
         pendingFetchTransferKey = key
+        markFetchProgress()
         fetchTransferReceiptConfirmed = receiptConfirmed
         pendingFetchPinkBagDetected = pinkBagDetected
 
@@ -571,6 +641,7 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         step = Step.FETCH_ADVANCING
+        markFetchProgress()
         performFetchNextLiveSwipe()
     }
 
@@ -615,6 +686,7 @@ class TikTokNavigationService : AccessibilityService() {
                 // Keep OCR broadcasts gated while TikTok transitions to the next
                 // LIVE. Only begin the 8-second scan after the new LIVE view is ready.
                 step = Step.FETCH_SETTLING_NEXT_LIVE
+                markFetchProgress()
                 startFetchLiveOpenTimeout()
                 handler.postDelayed({ verifyNextFetchLive() }, 1400L)
             }
@@ -802,6 +874,7 @@ class TikTokNavigationService : AccessibilityService() {
         cancelFetchTimerTimeout()
         stopFetchGiveawayAnimationObservation()
         step = Step.FETCH_WAIT_TIMER
+        markFetchProgress()
         startFetchHudDuplicateWatch()
         if (nextLive) {
             toast("Next LIVE is ready. Checking the timer area for giveaway animation (3 seconds)…")
@@ -929,6 +1002,7 @@ class TikTokNavigationService : AccessibilityService() {
         val tap = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(tapPath, 0L, 85L)).build()
         step = Step.FETCH_VERIFY_LIVE
+        markFetchProgress()
         val accepted = dispatchGesture(tap, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 startFetchLiveOpenTimeout()
@@ -1065,6 +1139,8 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         pendingHudExpiryClosures.clear()
         fetchRunning = false
+        fetchWatchdogLastProgressAt = 0L
+        handler.removeCallbacks(fetchWatchdogRunnable)
         publishFetchState(false)
         step = Step.IDLE
         coldLaunchPending = false
@@ -1126,6 +1202,8 @@ class TikTokNavigationService : AccessibilityService() {
         cancelFetchTransferCheck()
         cancelFetchHudDuplicateWatch()
         fetchRunning = false
+        fetchWatchdogLastProgressAt = 0L
+        handler.removeCallbacks(fetchWatchdogRunnable)
         publishFetchState(false)
         step = Step.IDLE
         coldLaunchPending = false
@@ -1433,6 +1511,7 @@ class TikTokNavigationService : AccessibilityService() {
                 bounds.centerY() <= screen.top + (screen.height() * 0.30f).toInt()
         }
         if (inboxHeadingVisible) {
+            markFetchProgress()
             if (fetchRunning) {
                 toast("Inbox opened. Selecting the first visible LIVE stream…")
                 handler.postDelayed({ fetchSelectFirstVisibleStream() }, 350L)
@@ -1452,6 +1531,7 @@ class TikTokNavigationService : AccessibilityService() {
                 bounds.centerY() >= screen.top + (screen.height() * 0.65f).toInt()
         }
         if (inboxTab != null && clickNodeOrParent(inboxTab)) {
+            markFetchProgress()
             toast("Opened TikTok's Inbox tab; waiting for its carousel")
             handler.postDelayed({ openInbox(allowLoadWait, attempt + 1) }, 650L)
             return
@@ -2960,6 +3040,8 @@ class TikTokNavigationService : AccessibilityService() {
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
         fetchRunning = false
+        fetchWatchdogLastProgressAt = 0L
+        handler.removeCallbacks(fetchWatchdogRunnable)
         publishFetchState(false)
         monitorAutoOpenPending = false
         setMonitorGiveawayScanActive(false)
@@ -2975,6 +3057,8 @@ class TikTokNavigationService : AccessibilityService() {
         cancelFetchHudDuplicateWatch()
         isConnected = false
         fetchRunning = false
+        fetchWatchdogLastProgressAt = 0L
+        handler.removeCallbacks(fetchWatchdogRunnable)
         publishFetchState(false)
         getSharedPreferences("overlay_settings", Context.MODE_PRIVATE).edit().putBoolean("tiktok_live_active", false).apply()
         try { unregisterReceiver(requestReceiver) } catch (_: Exception) {}
