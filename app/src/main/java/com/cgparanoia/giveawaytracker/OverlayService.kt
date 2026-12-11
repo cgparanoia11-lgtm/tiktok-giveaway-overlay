@@ -111,6 +111,9 @@ class OverlayService : Service() {
  private val ignoredNames by lazy {
   settings.getStringSet("ignored_streams", emptySet())?.toMutableSet() ?: mutableSetOf()
  }
+ private val favoriteNames by lazy {
+  settings.getStringSet("favorite_streams", emptySet())?.toMutableSet() ?: mutableSetOf()
+ }
  private var ticker:CountDownTimer?=null
  private var lastAlertAt=0L
  // The main alert cooldown follows the selected threshold, measured from the
@@ -124,6 +127,7 @@ class OverlayService : Service() {
  }
  data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var deadlineElapsedRealtime:Long=SystemClock.elapsedRealtime()+millis)
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
+ private fun isFavorite(name:String):Boolean = normalizedName(name) in favoriteNames
  private fun loadThumbnail(key:String):Bitmap? {
   return try {
    val encoded=settings.getString("thumbnail_v4_$key",null) ?: return null
@@ -143,6 +147,13 @@ class OverlayService : Service() {
    }
    settings.edit().putString("thumbnail_v4_$key",encoded).putStringSet("thumbnail_cache_keys",keys).apply()
   } catch(_:Exception){}
+ }
+ private fun setFavoriteStream(name:String,favorite:Boolean) {
+  val key=normalizedName(name)
+  if(key.isBlank())return
+  if(favorite) favoriteNames.add(key) else favoriteNames.remove(key)
+  settings.edit().putStringSet("favorite_streams",favoriteNames.toSet()).apply()
+  refresh()
  }
  private fun ignoreStream(name:String) {
   val key=normalizedName(name)
@@ -1337,11 +1348,11 @@ class OverlayService : Service() {
   // Menu is attached only to the selected stream name. The thumbnail keeps
   // its existing TikTok navigation click behavior.
   val menu=PopupMenu(this,anchor)
-  menu.menu.add(Menu.NONE,1,0,"Favorite")
+  menu.menu.add(Menu.NONE,1,0,if(isFavorite(name)) "Unfavorite" else "Favorite")
   menu.menu.add(Menu.NONE,2,1,"Ignore")
   menu.setOnMenuItemClickListener { item ->
    when(item.itemId) {
-    1 -> true // Reserved for future Favorite behavior.
+    1 -> { setFavoriteStream(name,!isFavorite(name)); true }
     2 -> { showIgnoreConfirmation(name); true }
     else -> false
    }
@@ -1424,7 +1435,8 @@ class OverlayService : Service() {
   val redConflictEntries=mutableSetOf<Entry>()
   conflictBlocks.filter { it.size>=3 }.forEach { block ->
    val keptForResolution=mutableListOf<Entry>()
-   block.sortedWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() }).forEach { candidate ->
+   block.sortedWith(compareByDescending<Entry> { isFavorite(it.name) }
+    .thenBy { it.millis }.thenBy { it.name.lowercase() }).forEach { candidate ->
     if(keptForResolution.none { kept ->
       kotlin.math.abs(candidate.millis-kept.millis)<=competingThresholdMs
      }) {
@@ -1444,13 +1456,21 @@ class OverlayService : Service() {
    val entriesToRemove=mutableListOf<Entry>()
    conflictBlocks.forEach { block ->
     if(block.size==2) {
-     entriesToRemove.add(block.maxBy { it.millis })
+     val favorites=block.filter { isFavorite(it.name) }
+     if(favorites.size==1) {
+      entriesToRemove.add(block.first { !isFavorite(it.name) })
+     } else {
+      // Keep the existing longer-timer removal and tie behavior when both
+      // streams have the same favorite status.
+      entriesToRemove.add(block.maxBy { it.millis })
+     }
     } else {
      val remaining=block.filterNot { candidate ->
       redConflictEntries.any { it===candidate }
      }
      if(remaining.size>1) {
-      val keep=remaining.minWith(compareBy<Entry> { it.millis }.thenBy { it.name.lowercase() })
+      val keep=remaining.minWith(compareByDescending<Entry> { isFavorite(it.name) }
+       .thenBy { it.millis }.thenBy { it.name.lowercase() })
       remaining.filter { it!==keep }.forEach { entriesToRemove.add(it) }
      }
     }
@@ -1519,6 +1539,13 @@ class OverlayService : Service() {
    nameView.setOnClickListener { showStreamOptions(entry.name,nameView) }
    nameView.setOnLongClickListener { showIgnoreConfirmation(entry.name); true }
    line.addView(nameView,LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+   line.addView(TextView(this).apply {
+    text=if(isFavorite(entry.name)) "★" else ""
+    textSize=(overlayTextSize-2f).coerceAtLeast(8f)
+    setTextColor(0xFFFFD54F.toInt())
+    gravity=Gravity.CENTER
+    contentDescription=if(isFavorite(entry.name)) "Favorite stream" else null
+   },LinearLayout.LayoutParams(dp(14),WindowManager.LayoutParams.WRAP_CONTENT))
    line.addView(TextView(this).apply {
     text=fmt(entry.millis)
     textSize=overlayTextSize+1f
