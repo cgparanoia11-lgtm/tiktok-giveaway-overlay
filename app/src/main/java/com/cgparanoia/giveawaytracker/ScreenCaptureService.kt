@@ -74,6 +74,12 @@ class ScreenCaptureService : Service() {
     private var pendingTimerCandidateKey = ""
     private var pendingTimerSeconds = -1
     private var pendingTimerAt = 0L
+    // Confirm the first timer for a newly recognized HUD stream against the next
+    // naturally advancing OCR reading before allowing it to establish a HUD deadline.
+    private var pendingInitialHudTimerName = ""
+    private var pendingInitialHudTimerSeconds = -1
+    private var pendingInitialHudTimerAt = 0L
+    private var confirmedInitialHudTimerName = ""
     override fun onCreate() {
         super.onCreate()
     }
@@ -325,6 +331,14 @@ class ScreenCaptureService : Service() {
                                 pendingEntryName=""
                                 pendingEntrySince=0L
                             }
+                            // A new stream's first OCR timer must be corroborated by a
+                            // second reading that advances at approximately one second per
+                            // second. Reuse the existing ~900ms OCR frames; do not add an
+                            // OCR pass or slow any established stream's timer updates.
+                            val verifiedInitialTimer = if (isNewEntry && nameConfirmedForThisFrame &&
+                                !candidateIsDifferentChannel) {
+                                confirmInitialHudTimer(name, detectedSeconds, now)
+                            } else null
         
                             // A visible name change is a hard handoff boundary. Do not send
                             // anything until OCR confirms the new name; never use the previous
@@ -332,7 +346,7 @@ class ScreenCaptureService : Service() {
                             val seconds=when {
                                 candidateIsDifferentChannel -> null
                                 !nameConfirmedForThisFrame -> null
-                                isNewEntry -> detectedSeconds ?: recentCandidateTimer
+                                isNewEntry -> verifiedInitialTimer
                                 else -> detectedSeconds ?: estimateOccludedTimer(now)
                             }
                             if (prefs.getBoolean("fetch_running", false) &&
@@ -548,6 +562,46 @@ class ScreenCaptureService : Service() {
             }
         }
         return stableName
+    }
+
+    private fun confirmInitialHudTimer(name: String, seconds: Int?, now: Long): Int? {
+        if (name.isBlank()) return null
+        if (confirmedInitialHudTimerName == name) return seconds
+
+        if (seconds == null || seconds <= 0) {
+            if (pendingInitialHudTimerName != name) {
+                pendingInitialHudTimerName = name
+                pendingInitialHudTimerSeconds = -1
+                pendingInitialHudTimerAt = 0L
+            }
+            return null
+        }
+
+        val previousName = pendingInitialHudTimerName
+        val previousSeconds = pendingInitialHudTimerSeconds
+        val elapsed = now - pendingInitialHudTimerAt
+        if (previousName != name || previousSeconds <= 0 || elapsed !in 1L..3500L) {
+            pendingInitialHudTimerName = name
+            pendingInitialHudTimerSeconds = seconds
+            pendingInitialHudTimerAt = now
+            return null
+        }
+
+        val expectedSeconds = previousSeconds - (elapsed / 1000L).toInt()
+        if (kotlin.math.abs(seconds - expectedSeconds) <= 2) {
+            confirmedInitialHudTimerName = name
+            pendingInitialHudTimerName = ""
+            pendingInitialHudTimerSeconds = -1
+            pendingInitialHudTimerAt = 0L
+            return seconds
+        }
+
+        // The readings disagree (for example 10:55 followed by 0:54). Treat
+        // the latest reading as a fresh candidate, not as a valid HUD timer.
+        pendingInitialHudTimerName = name
+        pendingInitialHudTimerSeconds = seconds
+        pendingInitialHudTimerAt = now
+        return null
     }
 
     private fun estimateOccludedTimer(now:Long):Int? {
