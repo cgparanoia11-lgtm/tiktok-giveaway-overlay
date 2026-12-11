@@ -99,7 +99,7 @@ class TikTokNavigationService : AccessibilityService() {
     private val monitorTargetWatchRunnable = Runnable {
         if (monitorAutoOpenPending && step == Step.MONITOR_WAIT_TIMER &&
             !monitorCountdownDiagnosticShown) {
-            toast("Monitor verified the LIVE, but no giveaway countdown was detected in the target area yet. Still watching.")
+            toast("Monitor verified the LIVE, but hasn't positively identified the pink giveaway bag beside a countdown yet. Still watching.")
         }
     }
     private val pendingHudExpiryClosures = mutableMapOf<String, Runnable>()
@@ -234,9 +234,8 @@ class TikTokNavigationService : AccessibilityService() {
                     stopFetch("TikTok's recommended LIVE streams message appeared. Fetch stopped; your HUD entries are preserved.", normalCompletion = true)
                 }
                 ScreenCaptureService.ACTION_TIMER_DETECTED -> {
-                    // Preserve the original HUD/Fetch timer event path unchanged.
-                    // This name-confirmed fallback also preserves Build 403 Monitor behavior.
-                    handleMonitorTimerDetected(intent)
+                    // HUD/Fetch keeps its existing timer event path. Monitor taps
+                    // only from the separate pink-bag-plus-countdown visual match.
                     onFetchTransferDetected(
                         intent.getStringExtra(ScreenCaptureService.EXTRA_STREAMER).orEmpty(),
                         intent.getBooleanExtra(ScreenCaptureService.EXTRA_PINK_GIVEAWAY_BAG, false)
@@ -2169,7 +2168,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
         step = Step.MONITOR_WAIT_TIMER
         monitorTimerTapInProgress = false
-        toast("$targetName's LIVE is open. Waiting for the giveaway countdown in the target area…")
+        toast("$targetName's LIVE is open. Looking for the pink giveaway bag beside its countdown…")
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
         handler.postDelayed(monitorTargetWatchRunnable, 5000L)
@@ -2188,57 +2187,61 @@ class TikTokNavigationService : AccessibilityService() {
         if (now - monitorLastTimerTapAt < 900L) return
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != TIKTOK_PACKAGE) return
-        val left = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_LEFT, -1)
-        val top = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_TOP, -1)
-        val right = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_RIGHT, -1)
-        val bottom = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_BOTTOM, -1)
-        if (left < 0 || top < 0 || right <= left || bottom <= top) {
+
+        val timerLeft = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_LEFT, -1)
+        val timerTop = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_TOP, -1)
+        val timerRight = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_RIGHT, -1)
+        val timerBottom = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_BOTTOM, -1)
+        val bagLeft = intent.getIntExtra(ScreenCaptureService.EXTRA_GIVEAWAY_BAG_LEFT, -1)
+        val bagTop = intent.getIntExtra(ScreenCaptureService.EXTRA_GIVEAWAY_BAG_TOP, -1)
+        val bagRight = intent.getIntExtra(ScreenCaptureService.EXTRA_GIVEAWAY_BAG_RIGHT, -1)
+        val bagBottom = intent.getIntExtra(ScreenCaptureService.EXTRA_GIVEAWAY_BAG_BOTTOM, -1)
+        if (timerLeft < 0 || timerTop < 0 || timerRight <= timerLeft || timerBottom <= timerTop ||
+            bagLeft < 0 || bagTop < 0 || bagRight <= bagLeft || bagBottom <= bagTop) {
             if (!monitorCountdownDiagnosticShown) {
                 monitorCountdownDiagnosticShown = true
                 handler.removeCallbacks(monitorTargetWatchRunnable)
-                toast("Monitor received a giveaway countdown match, but its screen coordinates were missing.")
+                toast("Monitor found a countdown but couldn't confirm the pink giveaway bag location. No tap sent.")
             }
             return
         }
-        if (!monitorCountdownDiagnosticShown) {
-            monitorCountdownDiagnosticShown = true
-            handler.removeCallbacks(monitorTargetWatchRunnable)
-            toast("Monitor detected the giveaway countdown (" + intent.getIntExtra(ScreenCaptureService.EXTRA_SECONDS, -1) + "s). Preparing target tap…")
-        }
+
         val screen = Rect()
         root.getBoundsInScreen(screen)
         if (screen.width() <= 0 || screen.height() <= 0) return
         val captureWidth = intent.getIntExtra(ScreenCaptureService.EXTRA_CAPTURE_WIDTH, screen.width()).coerceAtLeast(1)
         val captureHeight = intent.getIntExtra(ScreenCaptureService.EXTRA_CAPTURE_HEIGHT, screen.height()).coerceAtLeast(1)
-        val prefs = getSharedPreferences("overlay_settings", MODE_PRIVATE)
-        val targetSaved = prefs.getBoolean("monitor_giveaway_target_saved", false)
-        val tapX: Float
-        val tapY: Float
-        if (targetSaved) {
-            val targetLeft = prefs.getInt("monitor_giveaway_target_left", 0) / 10000f
-            val targetTop = prefs.getInt("monitor_giveaway_target_top", 0) / 10000f
-            val targetRight = prefs.getInt("monitor_giveaway_target_right", 0) / 10000f
-            val targetBottom = prefs.getInt("monitor_giveaway_target_bottom", 0) / 10000f
-            if (targetRight <= targetLeft || targetBottom <= targetTop) return
-            tapX = screen.left + ((targetLeft + targetRight) * 0.5f * screen.width())
-            tapY = screen.top + (targetTop + (targetBottom - targetTop) * 0.875f) * screen.height()
-        } else {
-            tapX = screen.left + ((left + right) * 0.5f / captureWidth) * screen.width()
-            tapY = screen.top + (top + (bottom - top) * 0.875f) / captureHeight * screen.height()
+        val bagWidth = bagRight - bagLeft
+        val bagHeight = bagBottom - bagTop
+        // Reject oversized or implausibly placed pink regions before any gesture.
+        if (bagWidth > captureWidth * 0.18f || bagHeight > captureHeight * 0.18f ||
+            bagRight > captureWidth || bagBottom > captureHeight ||
+            (bagTop + bagBottom) / 2f > captureHeight * 0.65f) return
+
+        if (!monitorCountdownDiagnosticShown) {
+            monitorCountdownDiagnosticShown = true
+            handler.removeCallbacks(monitorTargetWatchRunnable)
+            toast("Monitor positively identified the pink giveaway bag beside the countdown. Preparing bag tap…")
         }
+
+        val tapX = screen.left + ((bagLeft + bagRight) * 0.5f / captureWidth) * screen.width()
+        val tapY = screen.top + ((bagTop + bagBottom) * 0.5f / captureHeight) * screen.height()
         if (tapX < screen.left || tapX >= screen.right || tapY < screen.top || tapY >= screen.bottom) return
-        android.util.Log.i("GivvyMonitor", "countdown=" + intent.getIntExtra(ScreenCaptureService.EXTRA_SECONDS, -1) + "s bounds=" + left + "," + top + "," + right + "," + bottom + " capture=" + captureWidth + "x" + captureHeight + " screen=" + screen + " targetSaved=" + targetSaved + " tap=" + tapX + "," + tapY)
+
+        android.util.Log.i("GivvyMonitor",
+            "pinkBag=$bagLeft,$bagTop,$bagRight,$bagBottom timer=$timerLeft,$timerTop,$timerRight,$timerBottom " +
+                "capture=${captureWidth}x${captureHeight} screen=$screen tap=$tapX,$tapY")
         val path = Path().apply { moveTo(tapX, tapY) }
         val tap = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 85L)).build()
-        // Lock before dispatchGesture: another OCR broadcast can arrive before
-        // Android invokes the gesture callback. Never retry this target tap.
+        // Lock before dispatch: a repeated OCR frame must never toggle the
+        // giveaway panel closed with a second bag tap.
         monitorGiveawayTapLocked = true
         monitorTimerTapInProgress = true
         monitorLastTimerTapAt = now
         if (!monitorTapDiagnosticShown) {
             monitorTapDiagnosticShown = true
-            toast("Monitor is tapping the detected giveaway countdown target…")
+            toast("Monitor is tapping the detected pink giveaway bag…")
         }
         val accepted = dispatchGesture(tap, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
@@ -2246,23 +2249,23 @@ class TikTokNavigationService : AccessibilityService() {
                 monitorTimerTapAttempted = true
                 monitorSendCommentCheckAfterElapsedRealtime =
                     android.os.SystemClock.elapsedRealtime() + 7000L
-                android.util.Log.i("GivvyMonitor", "tap dispatched; visually scanning for the red Send comment bar for up to 7 seconds")
-                toast("Giveaway window opened. Searching for the red Send comment bar…")
+                android.util.Log.i("GivvyMonitor", "pink giveaway bag tap dispatched; verifying giveaway panel")
+                toast("Pink giveaway bag tap sent. Verifying the giveaway window…")
                 handler.removeCallbacks(monitorVerifyRunnable)
                 handler.post(monitorVerifyRunnable)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
-                android.util.Log.w("GivvyMonitor", "tap cancelled; waiting for next countdown frame")
-                toast("Monitor's target tap was cancelled. Waiting for another countdown frame…")
+                android.util.Log.w("GivvyMonitor", "pink giveaway bag tap cancelled; no repeat tap")
+                toast("Pink giveaway bag tap was cancelled. No second tap will be sent.")
             }
         }, handler)
         if (!accepted) {
             monitorTimerTapInProgress = false
-            toast("Android rejected Monitor's target tap gesture.")
+            android.util.Log.w("GivvyMonitor", "Android rejected pink giveaway bag tap")
+            toast("Android rejected the pink giveaway bag tap. No repeat tap will be sent.")
         }
     }
-
     private fun handleMonitorSendCommentDetected(intent: Intent) {
         if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER ||
             !monitorTimerTapAttempted || monitorSendCommentAttempted ||
