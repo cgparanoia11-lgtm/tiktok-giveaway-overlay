@@ -205,6 +205,15 @@ class TikTokNavigationService : AccessibilityService() {
             monitorTapDiagnosticShown = false
             handler.removeCallbacks(monitorVerifyRunnable)
             handler.removeCallbacks(monitorTargetWatchRunnable)
+            // If the alarm belongs to the LIVE already on screen, do not
+            // back out to Inbox and search for the same creator again.
+            // Hand the current room directly into Monitor's existing giveaway flow.
+            if (monitorAutoOpenPending && isCurrentTikTokLive(name)) {
+                targetName = name
+                toast("Alarm belongs to the LIVE already open. Going straight to the giveaway…")
+                onMonitorNavigationLiveConfirmed("Already on $name's LIVE. Monitor is going straight to the giveaway…")
+                return
+            }
             toast("Goblin navigation received: $name")
             beginNavigation(name)
         }
