@@ -113,9 +113,7 @@ class TikTokNavigationService : AccessibilityService() {
                 finishMonitorAttempt("Monitor stopped: the HUD giveaway timer reached zero before the comment window opened.")
                 return
             }
-            val root = rootInActiveWindow
-            if (monitorTimerTapAttempted && root != null &&
-                root.packageName?.toString() == TIKTOK_PACKAGE &&
+            if (monitorTimerTapAttempted &&
                 monitorSendCommentCheckAfterElapsedRealtime > 0L &&
                 now >= monitorSendCommentCheckAfterElapsedRealtime) {
                 continueFetchWhenSendCommentIsMissing()
