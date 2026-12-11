@@ -55,6 +55,8 @@ private class GoblinHeaderArtView(context:Context):View(context) {
 
 internal const val ACTION_FETCH_AUTO_SELECT_SHORTEST =
  "com.cgparanoia.giveawaytracker.FETCH_AUTO_SELECT_SHORTEST"
+internal const val ACTION_MONITOR_PRESS_FETCH =
+ "com.cgparanoia.giveawaytracker.MONITOR_PRESS_HUD_FETCH"
 
 // Build 380 keeps Fetch shutdown handling and main-alert cooldown isolated from scanning.
 class OverlayService : Service() {
@@ -67,6 +69,7 @@ class OverlayService : Service() {
  private var settingsDialog:AlertDialog?=null
  private var fetchRunningUi=false
  private var fetchStatusView:TextView?=null
+ private var fetchButtonView:FrameLayout?=null
   private var monitorStatusView:TextView?=null
   private var monitorButtonView:FrameLayout?=null
   private var monitorEnabledUi=false
@@ -158,6 +161,23 @@ class OverlayService : Service() {
   override fun onReceive(context:Context?, intent:Intent?) {
    if(intent?.action != ACTION_FETCH_AUTO_SELECT_SHORTEST)return
    autoSelectShortestHudEntry()
+  }
+ }
+ private val monitorPressFetchReceiver = object : BroadcastReceiver() {
+  override fun onReceive(context:Context?, intent:Intent?) {
+   if(intent?.action != ACTION_MONITOR_PRESS_FETCH)return
+   val button=fetchButtonView
+   if(button==null) {
+    GoblinNotice.show(this@OverlayService, "HUD Fetch button isn't available. Expand the HUD and tap Fetch manually.", Toast.LENGTH_LONG)
+    return
+   }
+   button.post {
+    if(button.isAttachedToWindow && button.isEnabled) {
+     button.performClick()
+    } else {
+     GoblinNotice.show(this@OverlayService, "HUD Fetch button isn't currently available. Expand the HUD and tap Fetch manually.", Toast.LENGTH_LONG)
+    }
+   }
   }
  }
  private fun autoSelectShortestHudEntry() {
@@ -425,6 +445,8 @@ class OverlayService : Service() {
   if(Build.VERSION.SDK_INT>=33) registerReceiver(fetchStateReceiver,fetchStateFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(fetchStateReceiver,fetchStateFilter)
   val autoSelectFilter=IntentFilter(ACTION_FETCH_AUTO_SELECT_SHORTEST)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(fetchAutoSelectReceiver,autoSelectFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(fetchAutoSelectReceiver,autoSelectFilter)
+  val monitorPressFetchFilter=IntentFilter(ACTION_MONITOR_PRESS_FETCH)
+  if(Build.VERSION.SDK_INT>=33) registerReceiver(monitorPressFetchReceiver,monitorPressFetchFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(monitorPressFetchReceiver,monitorPressFetchFilter)
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
   if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Givvy Goblin running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
@@ -502,6 +524,7 @@ class OverlayService : Service() {
     sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_START).setPackage(packageName).addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
    }
   }
+  fetchButtonView=fetch
   val monitorLabel=TextView(this).apply {
    text="Cancel"; textSize=8f; maxLines=1; isSingleLine=true; includeFontPadding=false
    typeface=android.graphics.Typeface.create("sans-serif-black",android.graphics.Typeface.BOLD)
@@ -1641,6 +1664,6 @@ class OverlayService : Service() {
   }
   override fun onFinish(){}
  }.start()}
- override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchStateReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchAutoSelectReceiver)}catch(_:Exception){};collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchStateReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchAutoSelectReceiver)}catch(_:Exception){};try{unregisterReceiver(monitorPressFetchReceiver)}catch(_:Exception){};fetchButtonView=null;collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
