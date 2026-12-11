@@ -25,6 +25,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var carouselThumbnailTapAllowedAt = 0L
     private var lastCarouselThumbnailFrameAt = 0L
     private var carouselThumbnailTapInFlight = false
+    // Remembers that the requested HUD avatar independently matched the carousel before opening.
+    private var carouselThumbnailMatchUsed = false
     // Set only for a main-alarm Monitor navigation; manual thumbnail navigation is unaffected.
     private var monitorAutoOpenPending = false
     private var monitorTimerTapInProgress = false
@@ -934,6 +936,7 @@ class TikTokNavigationService : AccessibilityService() {
         if (!latestArea.contains(point.first, point.second)) return
 
         carouselThumbnailTapInFlight = true
+        carouselThumbnailMatchUsed = true
         setCarouselThumbnailScanActive(false)
         step = Step.VERIFY_LIVE
         toast("HUD thumbnail matched $targetName; opening the matching LIVE…")
@@ -1413,6 +1416,7 @@ class TikTokNavigationService : AccessibilityService() {
 
         handler.removeCallbacksAndMessages(null)
         targetName = requestedName
+        carouselThumbnailMatchUsed = false
         lastNavigationRequestAt = now
         step = Step.OPEN_INBOX
         coldLaunchPending = false
@@ -2207,12 +2211,10 @@ class TikTokNavigationService : AccessibilityService() {
             if (handleMatches.size == 1) return handleMatches.single()
         }
 
-        // Last resort: allow one OCR/accessibility edit only when there is exactly
-        // one distinct candidate label in the existing top-25% match region.
-        val nearLabels = labels.map { it.first }.distinct()
-            .filter { isOneEditApart(it, wanted) }
-        if (nearLabels.size != 1) return null
-        return nearest(labels.filter { it.first == nearLabels.single() }.map { it.second })
+        // Fail closed on partial or approximate OCR matches. A carousel text
+        // candidate must match the complete normalized display name or saved handle.
+        // The independent HUD-thumbnail matcher remains the alternate identity route.
+        return null
     }
 
     private fun isOneEditApart(first: String, second: String): Boolean {
@@ -2555,6 +2557,34 @@ class TikTokNavigationService : AccessibilityService() {
             fail("Couldn't confirm that $targetName's LIVE opened")
             return
         }
+        val wantedName = normalize(targetName.removePrefix("@"))
+        val savedHandle = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getString(identityPreferenceKey(targetName), "").orEmpty().removePrefix("@")
+        val wantedHandle = normalize(savedHandle)
+        val screenBounds = Rect()
+        root.getBoundsInScreen(screenBounds)
+        val fullIdentityVisible = findNodes(root) { node ->
+            if (!node.isVisibleToUser) false else {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val label = normalize(nodeText(node).removePrefix("@"))
+                bounds.width() > 0 && bounds.height() > 0 &&
+                    bounds.top <= screenBounds.top + (screenBounds.height() * 0.45f).toInt() &&
+                    (label == wantedName || (wantedHandle.isNotBlank() && label == wantedHandle))
+            }
+        }.isNotEmpty()
+        val thumbnailIdentityVerified = carouselThumbnailMatchUsed
+        if (!fullIdentityVisible && !thumbnailIdentityVerified) {
+            if (monitorAutoOpenPending && attempt < 30 && isTikTokForeground()) {
+                if (attempt == 8) {
+                    toast("LIVE opened, but the full creator identity hasn't been verified yet. Still checking…")
+                }
+                handler.postDelayed({ verifyLiveOpened(attempt + 1) }, 500L)
+            } else {
+                fail("A LIVE opened, but its full creator name or saved handle didn't match $targetName. No Monitor action was started.")
+            }
+            return
+        }
         val labels = findNodes(root) { it.isVisibleToUser }.map { nodeText(it).lowercase() }
         val allText = labels.joinToString(" ")
         // Prefer visible room controls, but also accept the service's established
@@ -2568,7 +2598,12 @@ class TikTokNavigationService : AccessibilityService() {
                 "GivvyMonitor",
                 "LIVE verification passed; visibleSignals=$liveRoomSignals fallback=$establishedLiveRoomCheck attempt=$attempt"
             )
-            onMonitorNavigationLiveConfirmed("Monitor verified TikTok LIVE. Waiting for the giveaway countdown…")
+            android.util.Log.i(
+                "GivvyMonitor",
+                "Creator identity verified; exactTextOrHandle=$fullIdentityVisible thumbnailMatch=$thumbnailIdentityVerified target=$targetName"
+            )
+            carouselThumbnailMatchUsed = false
+            onMonitorNavigationLiveConfirmed("Monitor verified the correct creator's LIVE. Waiting for the giveaway countdown…")
         } else if (monitorAutoOpenPending && attempt < 30 && isTikTokForeground()) {
             // Keep waiting for TikTok's accessibility tree to expose the room controls.
             if (attempt == 8) {
