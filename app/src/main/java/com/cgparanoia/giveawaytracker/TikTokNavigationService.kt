@@ -56,10 +56,10 @@ class TikTokNavigationService : AccessibilityService() {
                 .getStringSet("active_hud_names", emptySet()) ?: emptySet()
             val stillInHud = wanted.isNotBlank() && activeNames.any { normalize(it) == wanted }
             if (!stillInHud) {
-                // Keep the watcher marked active during the two-second delay so
+                // Keep the watcher marked active during the three-second delay so
                 // the HUD-expiry callback cannot schedule a second Back handoff.
-                android.util.Log.i("GivvyMonitor", "Associated HUD row cleared; waiting 2 seconds before one Back press")
-                toast("HUD entry cleared. Waiting 2 seconds before returning to Fetch…")
+                android.util.Log.i("GivvyMonitor", "Associated HUD row cleared; waiting 3 seconds before one Back press")
+                toast("HUD entry cleared. Waiting 3 seconds before returning to Fetch…")
                 handler.postDelayed({
                     monitorHudClearWatchActive = false
                     if (!monitorAutoOpenPending || !monitorSendCommentConfirmed ||
@@ -93,7 +93,7 @@ class TikTokNavigationService : AccessibilityService() {
                                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
                         }
                     }, 1000L)
-                }, 2000L)
+                }, 3000L)
                 return
             }
             handler.postDelayed(this, 250L)
