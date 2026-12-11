@@ -63,11 +63,13 @@ class TikTokNavigationService : AccessibilityService() {
                     if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
                         toast("Monitor couldn't press Back after the HUD cleared. Fetch was not restarted.")
                         monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
                         monitorSendCommentConfirmed = false
                         step = Step.IDLE
                         return@postDelayed
                     }
                     monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
                     monitorSendCommentConfirmed = false
                     monitorSendCommentAttempted = false
                     monitorSendCommentInProgress = false
@@ -185,6 +187,7 @@ class TikTokNavigationService : AccessibilityService() {
                 return
             }
             if (intent?.action != ACTION_NAVIGATE) return
+            setMonitorGiveawayScanActive(false)
             if (automationCancelled && intent.getBooleanExtra(EXTRA_MONITOR_AUTO_OPEN, false)) return
             val name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty()
             if (name.isBlank()) {
@@ -861,6 +864,7 @@ class TikTokNavigationService : AccessibilityService() {
         val alreadyOnTarget = isCurrentTikTokLive(channel)
         stopFetch("Fetch stopped by threshold alert for $channel. Monitor taking over…", returnToInbox = false)
 
+        setMonitorGiveawayScanActive(false)
         monitorAutoOpenPending = true
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = deadlineElapsedRealtime
@@ -982,6 +986,7 @@ class TikTokNavigationService : AccessibilityService() {
         fetchTransferReceiptConfirmed = false
         pendingFetchPinkBagDetected = false
         monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
@@ -2162,11 +2167,13 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun onMonitorNavigationLiveConfirmed(message: String) {
         if (!monitorAutoOpenPending) {
+            setMonitorGiveawayScanActive(false)
             step = Step.IDLE
             toast(message)
             return
         }
         step = Step.MONITOR_WAIT_TIMER
+        setMonitorGiveawayScanActive(true)
         monitorTimerTapInProgress = false
         toast("$targetName's LIVE is open. Looking for the pink giveaway bag beside its countdown…")
         handler.removeCallbacks(monitorVerifyRunnable)
@@ -2343,6 +2350,7 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
         monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
         monitorSendCommentCheckAfterElapsedRealtime = 0L
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
@@ -2574,9 +2582,11 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun finishMonitorAttempt(message: String) {
+        setMonitorGiveawayScanActive(false)
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
         monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
         monitorSendCommentConfirmed = false
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
@@ -2585,6 +2595,13 @@ class TikTokNavigationService : AccessibilityService() {
         monitorGiveawayTapLocked = false
         step = Step.IDLE
         toast(message)
+    }
+
+    private fun setMonitorGiveawayScanActive(active: Boolean) {
+        getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("monitor_giveaway_scan_active", active)
+            .apply()
     }
 
     private fun clickHeaderNode(node: AccessibilityNodeInfo): Boolean {
@@ -2646,6 +2663,7 @@ class TikTokNavigationService : AccessibilityService() {
         fetchedStreamNames.clear()
         step = Step.IDLE
         monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
         monitorSendCommentConfirmed = false
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
@@ -2688,6 +2706,7 @@ class TikTokNavigationService : AccessibilityService() {
             coldLaunchHandoffStarted = false
             step = Step.IDLE
             monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
             monitorSendCommentConfirmed = false
             monitorTimerTapInProgress = false
             monitorDeadlineElapsedRealtime = 0L
@@ -2774,6 +2793,7 @@ class TikTokNavigationService : AccessibilityService() {
         fetchRunning = false
         publishFetchState(false)
         monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
         monitorSendCommentConfirmed = false
         monitorGiveawayTapLocked = false
         handler.removeCallbacks(monitorVerifyRunnable)
@@ -2797,6 +2817,7 @@ class TikTokNavigationService : AccessibilityService() {
         coldLaunchPending = false
         coldLaunchHandoffStarted = false
         monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
         monitorGiveawayTapLocked = false
         handler.removeCallbacks(monitorVerifyRunnable)
         super.onDestroy()
