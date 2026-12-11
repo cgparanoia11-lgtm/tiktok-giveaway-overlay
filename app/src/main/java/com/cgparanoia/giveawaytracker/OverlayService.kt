@@ -70,6 +70,8 @@ class OverlayService : Service() {
  private var fetchRunningUi=false
  private var fetchStatusView:TextView?=null
  private var fetchButtonView:FrameLayout?=null
+ private var lifetimeStatsView:TextView?=null
+ private var runStatsView:TextView?=null
   private var monitorStatusView:TextView?=null
   private var monitorButtonView:FrameLayout?=null
   private var monitorEnabledUi=false
@@ -152,6 +154,13 @@ class OverlayService : Service() {
   refresh()
  }
 
+ private val statsReceiver = object : BroadcastReceiver() {
+  override fun onReceive(context:Context?, intent:Intent?) { refreshStatisticsViews() }
+ }
+ private fun refreshStatisticsViews() {
+  lifetimeStatsView?.text=settings.getInt("stats_lifetime_entered",0).coerceAtLeast(0).toString()
+  runStatsView?.text=settings.getInt("stats_run_entered",0).coerceAtLeast(0).toString()
+ }
  private val fetchStateReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
    fetchRunningUi=intent?.getBooleanExtra(TikTokNavigationService.EXTRA_FETCH_RUNNING,false) ?: false
@@ -449,6 +458,8 @@ class OverlayService : Service() {
   if(Build.VERSION.SDK_INT>=33) registerReceiver(fetchAutoSelectReceiver,autoSelectFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(fetchAutoSelectReceiver,autoSelectFilter)
   val monitorPressFetchFilter=IntentFilter(ACTION_MONITOR_PRESS_FETCH)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(monitorPressFetchReceiver,monitorPressFetchFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(monitorPressFetchReceiver,monitorPressFetchFilter)
+  val statsFilter=IntentFilter(TikTokNavigationService.ACTION_STATS_UPDATED)
+  if(Build.VERSION.SDK_INT>=33) registerReceiver(statsReceiver,statsFilter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(statsReceiver,statsFilter)
   val filter=IntentFilter(ScreenCaptureService.ACTION_TIMER_DETECTED)
   if(Build.VERSION.SDK_INT>=33) registerReceiver(timerReceiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(timerReceiver,filter)
   if(Build.VERSION.SDK_INT>=26){ val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager; nm.createNotificationChannel(NotificationChannel("giveaway","Giveaway overlay",NotificationManager.IMPORTANCE_LOW)); startForeground(1,Notification.Builder(this,"giveaway").setContentTitle("Givvy Goblin running").setSmallIcon(android.R.drawable.ic_menu_recent_history).build()) }
@@ -654,7 +665,7 @@ class OverlayService : Service() {
    }
   }
   val tabButtons=mutableMapOf<String,TextView>()
-  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Smart Conflict Removal","Automation","Fetch","Adjustments","Targeting")
+  val tabNames=listOf("Goblin Alerts","Ignore List","Timer Options","Smart Conflict Removal","Automation","Fetch","Adjustments","Targeting","Statistics")
   tabNames.chunked(2).forEach { pair ->
    val tabRow=LinearLayout(this).apply {
     orientation=LinearLayout.HORIZONTAL
@@ -751,6 +762,8 @@ class OverlayService : Service() {
   }
   renderTab = { selected ->
    body.removeAllViews()
+   lifetimeStatsView=null
+   runStatsView=null
    tabButtons.forEach { (name,button) ->
     val isSelected=name==selected
     button.background=GradientDrawable().apply {
@@ -763,6 +776,25 @@ class OverlayService : Service() {
     else { button.setTextColor(0xFFE9E1F5.toInt()); button.typeface=android.graphics.Typeface.DEFAULT_BOLD }
    }
    when(selected) {
+    "Statistics" -> {
+     heading("Giveaways Entered")
+     description("Only Monitor-confirmed Send comment submissions count. Detecting a giveaway or adding it to the HUD does not increase these numbers.")
+     heading("Lifetime")
+     lifetimeStatsView=TextView(this).apply {
+      text=settings.getInt("stats_lifetime_entered",0).coerceAtLeast(0).toString()
+      textSize=32f; typeface=android.graphics.Typeface.DEFAULT_BOLD
+      setTextColor(0xFFB8FF42.toInt()); setPadding(0,0,0,dp(8))
+     }
+     body.addView(lifetimeStatsView)
+     heading("This Run")
+     runStatsView=TextView(this).apply {
+      text=settings.getInt("stats_run_entered",0).coerceAtLeast(0).toString()
+      textSize=32f; typeface=android.graphics.Typeface.DEFAULT_BOLD
+      setTextColor(0xFFB8FF42.toInt()); setPadding(0,0,0,dp(8))
+     }
+     body.addView(runStatsView)
+     description("This Run starts when Fetch starts. Automatic end-of-row restarts and Monitor handoffs stay within the same run. A manual stop or a completed or failed sequence ends it; the last count remains visible until the next run starts.")
+    }
     "Goblin Alerts" -> {
      toggle("Mute all alerts","alerts_muted",false)
      heading("Main Alert")
@@ -1569,6 +1601,6 @@ class OverlayService : Service() {
   }
   override fun onFinish(){}
  }.start()}
- override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchStateReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchAutoSelectReceiver)}catch(_:Exception){};try{unregisterReceiver(monitorPressFetchReceiver)}catch(_:Exception){};fetchButtonView=null;collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(statsReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchStateReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchAutoSelectReceiver)}catch(_:Exception){};try{unregisterReceiver(monitorPressFetchReceiver)}catch(_:Exception){};fetchButtonView=null;collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
