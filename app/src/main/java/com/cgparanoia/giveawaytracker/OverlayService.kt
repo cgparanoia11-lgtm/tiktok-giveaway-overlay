@@ -125,7 +125,7 @@ class OverlayService : Service() {
   val now=SystemClock.elapsedRealtime()
   return lastAlertAt==0L || now-lastAlertAt>=cooldownMs
  }
- data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var deadlineElapsedRealtime:Long=SystemClock.elapsedRealtime()+millis)
+ data class Entry(var name:String,var millis:Long,var expiredAt:Long=0L,var thumbnail:Bitmap?=null,var alertFired:Boolean=false,var criticalAlertFired:Boolean=false,var monitorSequenceTriggered:Boolean=false,var deadlineElapsedRealtime:Long=SystemClock.elapsedRealtime()+millis)
  private fun normalizedName(value:String)=value.lowercase().filter { it.isLetterOrDigit() }
  private fun isFavorite(name:String):Boolean = normalizedName(name) in favoriteNames
  private fun loadThumbnail(key:String):Bitmap? {
@@ -319,6 +319,7 @@ class OverlayService : Service() {
      thumbnailReady=newEntry.thumbnail!=null
      requestStreamIdentity(label)
      maybeFireAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
+     maybeFireMonitorThresholdFallback(newEntry,Long.MAX_VALUE,newEntry.millis,true)
      maybeFireCriticalAlert(newEntry,Long.MAX_VALUE,newEntry.millis,true)
     }
     refresh()
@@ -339,6 +340,42 @@ class OverlayService : Service() {
  // OCR can append a tiny stray token (for example "gg") to a real
  // channel name. Treat a short trailing addition as the same channel,
  // while requiring a substantial exact prefix to avoid merging unrelated users.
+ // Both the normal main alarm and the independent HUD-threshold backup use this
+ // single claim point. The per-entry flag prevents either path from launching
+ // a second Monitor handoff for the same giveaway.
+ private fun startMonitorSequenceIfEligible(entry:Entry) {
+  if(entry.monitorSequenceTriggered)return
+  val fetchThresholdHandoff=settings.getBoolean("fetch_threshold_enabled",false) &&
+   settings.getBoolean("fetch_running",fetchRunningUi)
+  val monitorEnabled=settings.getBoolean("monitor_enabled",false)
+  if(!monitorEnabled && !fetchThresholdHandoff)return
+
+  // Claim before sending any broadcast so a second trigger cannot race it.
+  entry.monitorSequenceTriggered=true
+  if(fetchThresholdHandoff) {
+   sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_THRESHOLD_ALERT)
+    .setPackage(packageName)
+    .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_STREAM_NAME,entry.name)
+    .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_DEADLINE,entry.deadlineElapsedRealtime))
+  } else {
+   openStreamInTikTok(entry.name,monitorAutoOpen=true,
+    monitorDeadlineElapsedRealtime=entry.deadlineElapsedRealtime)
+  }
+ }
+
+ // Backup check follows the displayed HUD countdown second, not just the
+ // millisecond deadline. It therefore catches an exact threshold display and
+ // also a skipped OCR/ticker value (for example 00:31 -> 00:29).
+ private fun maybeFireMonitorThresholdFallback(
+  entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean
+ ) {
+  val thresholdSeconds=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
+  val previousDisplayedSeconds=(previousMillis.coerceAtLeast(0L)/1000L).toInt()
+  val currentDisplayedSeconds=(newMillis.coerceAtLeast(0L)/1000L).toInt()
+  val reachedThreshold=(isNewEntry && currentDisplayedSeconds<=thresholdSeconds) ||
+   (previousDisplayedSeconds>thresholdSeconds && currentDisplayedSeconds<=thresholdSeconds)
+  if(reachedThreshold) startMonitorSequenceIfEligible(entry)
+ }
  private fun maybeFireAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
   val thresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
   // Fire only when this stream first reaches the configured threshold.
@@ -359,22 +396,8 @@ class OverlayService : Service() {
   // that is actually allowed to play, and lasts threshold + five seconds.
   if(!canFireMainAlertNow())return
 
-  // If Fetch is active and configured to stop at this threshold, let its
-  // threshold handoff start Monitor itself. Avoid launching two navigation
-  // sequences for the same accepted main alarm.
-  val fetchThresholdHandoff=settings.getBoolean("fetch_threshold_enabled",false) &&
-   settings.getBoolean("fetch_running",fetchRunningUi)
-  // Outside an active Fetch handoff, Monitor follows accepted main alarms.
-  if(settings.getBoolean("monitor_enabled",false) && !fetchThresholdHandoff) openStreamInTikTok(
-   entry.name,monitorAutoOpen=true,monitorDeadlineElapsedRealtime=entry.deadlineElapsedRealtime
-  )
-  // Fetch stops and transfers this exact HUD target to Monitor.
-  if(fetchThresholdHandoff) {
-   sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_THRESHOLD_ALERT)
-    .setPackage(packageName)
-    .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_STREAM_NAME,entry.name)
-    .putExtra(TikTokNavigationService.EXTRA_FETCH_THRESHOLD_DEADLINE,entry.deadlineElapsedRealtime))
-  }
+  // Primary alarm path claims the same one-time Monitor handoff as the backup.
+  startMonitorSequenceIfEligible(entry)
   if(soundEnabled) playMainAlertSound()
   if(vibrationEnabled) vibrateMainAlert()
   lastAlertAt=SystemClock.elapsedRealtime()
@@ -1662,6 +1685,7 @@ class OverlayService : Service() {
     val nextMillis=(entry.deadlineElapsedRealtime-now).coerceAtLeast(0L)
     entry.millis=nextMillis
     maybeFireAlert(entry,previousMillis,nextMillis,false)
+    maybeFireMonitorThresholdFallback(entry,previousMillis,nextMillis,false)
     maybeFireCriticalAlert(entry,previousMillis,nextMillis,false)
    }
    // Remove completed channels immediately; no expired rows are retained.
