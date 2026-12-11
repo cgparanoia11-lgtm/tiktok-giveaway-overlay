@@ -237,7 +237,8 @@ class ScreenCaptureService : Service() {
 
                             // OCR coordinates stay in full-screen bitmap space. The
                             // target rectangle filters which name line may identify a stream.
-                            val candidate = findStreamerName(fullResult, width, height, target)
+                            val rawCandidate = findStreamerName(fullResult, width, height, target)
+                            val candidate = canonicalizeKnownOcrAlias(rawCandidate)
                             val candidateKey=normalizeChannelName(candidate)
                             if(candidateKey.isNotBlank()) {
                                 val samePendingCandidate=pendingTimerCandidateKey.isNotBlank() && namesLikelySameChannel(pendingTimerCandidateKey,candidateKey)
@@ -258,7 +259,7 @@ class ScreenCaptureService : Service() {
                                 // Extract from the same full-screen frame and OCR result,
                                 // but reject any avatar crop extending outside the target box.
                                 createStreamerThumbnail(
-                                    bitmap, fullResult, candidate, width, height, target
+                                    bitmap, fullResult, rawCandidate, width, height, target
                                 )
                             } else null
                             val stableKey=normalizeChannelName(name)
@@ -310,7 +311,7 @@ class ScreenCaptureService : Service() {
                             if (prefs.getBoolean("fetch_running", false) &&
                                 nameConfirmedForThisFrame && !candidateIsDifferentChannel && candidate.isNotBlank()) {
                                 val probeThumbnail = createStreamerThumbnail(
-                                    bitmap, fullResult, candidate, width, height, target
+                                    bitmap, fullResult, rawCandidate, width, height, target
                                 )
                                 if (probeThumbnail != null) {
                                     sendBroadcast(Intent(ACTION_FETCH_DUPLICATE_CANDIDATE).setPackage(packageName)
@@ -420,6 +421,15 @@ class ScreenCaptureService : Service() {
 
     private fun normalizeChannelName(value:String):String =
         value.lowercase().filter { it.isLetterOrDigit() }
+
+    // Exact, user-identified OCR aliases for iDistroSlabs. Keep this mapping
+    // local to the capture pipeline; never broaden global channel matching.
+    private fun canonicalizeKnownOcrAlias(value:String):String {
+        return when (normalizeChannelName(value)) {
+            "oistr", "oistra", "olstr" -> "iDistroSlabs"
+            else -> value
+        }
+    }
 
     // Permit only tiny OCR variations. Do not use broad prefix matching:
     // names such as poketok and pokewheel must remain distinct.
