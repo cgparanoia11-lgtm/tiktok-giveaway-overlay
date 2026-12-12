@@ -1606,9 +1606,8 @@ class OverlayService : Service() {
    line.addView(nameView,LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
    line.addView(TextView(this).apply {
     text=if(isFavorite(entry.name)) "★" else ""
-    // Double the previous rendered star size and let the glyph use its natural width.
-    // This avoids clipping while keeping the star immediately beside the timer.
-    textSize=((overlayTextSize-2f).coerceAtLeast(8f))*2f
+    // Keep the favorite indicator at half its previous rendered size.
+    textSize=(overlayTextSize-2f).coerceAtLeast(8f)
     setTextColor(0xFFFFD54F.toInt())
     gravity=Gravity.CENTER
     contentDescription=if(isFavorite(entry.name)) "Favorite stream" else null
@@ -1629,19 +1628,6 @@ class OverlayService : Service() {
     setTypeface(null,if(isHighlighted)android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
     gravity=Gravity.END or Gravity.CENTER_VERTICAL
    },LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT))
-   line.addView(TextView(this).apply {
-    text="×"
-    textSize=20f
-    setTextColor(Color.WHITE)
-    gravity=Gravity.CENTER
-    contentDescription="Remove ${entry.name}"
-    setOnClickListener {
-     val key=normalizedName(entry.name)
-     if(key.isNotBlank())removedStreamCooldowns[key]=SystemClock.elapsedRealtime()+removedStreamCooldownMs
-     active.remove(entry)
-     refresh()
-    }
-   },LinearLayout.LayoutParams(dp(32),dp(34)))
    rows.addView(line,LinearLayout.LayoutParams(-1,WindowManager.LayoutParams.WRAP_CONTENT))
   }
  }
