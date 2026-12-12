@@ -2887,6 +2887,7 @@ class TikTokNavigationService : AccessibilityService() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
                 monitorTimerTapAttempted = true
+                markFetchProgress()
                 monitorSendCommentCheckAfterElapsedRealtime =
                     android.os.SystemClock.elapsedRealtime() + 5000L
                 android.util.Log.i("GivvyMonitor", "pink giveaway bag tap dispatched; verifying giveaway panel")
