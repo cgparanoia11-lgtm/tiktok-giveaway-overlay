@@ -327,7 +327,6 @@ class TikTokNavigationService : AccessibilityService() {
                 ACTION_FETCH_STOP -> {
                     if (fetchRestartPending) {
                         fetchRestartPending = false
-                        endStatsRun()
                         toast("Pending Fetch restart cancelled. Your HUD entries and timers are preserved.")
                     } else if (fetchRunning) stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
@@ -349,7 +348,6 @@ class TikTokNavigationService : AccessibilityService() {
         setCarouselThumbnailScanActive(false)
         carouselThumbnailTapInFlight = false
         isConnected = true
-        endStatsRun()
         val filter = IntentFilter(ACTION_NAVIGATE).apply { addAction(ACTION_FETCH_START) }
         val fetchFilter = IntentFilter().apply {
             addAction(ACTION_FETCH_STREAM_ADDED)
@@ -1482,7 +1480,6 @@ class TikTokNavigationService : AccessibilityService() {
         // Only TikTok's recognized end-of-list banner is a normal Fetch finish.
         // Manual stops and every error path keep the default false value.
         val autoSelectAfterNormalCompletion = normalCompletion && fetchRunning
-        if (!preserveStatsRun) endStatsRun()
         fetchSwipeStartIdentity = ""
         cancelFetchTimerTimeout()
         stopFetchGiveawayAnimationObservation()
@@ -3243,7 +3240,6 @@ class TikTokNavigationService : AccessibilityService() {
         monitorAutoOpenPending = false
         monitorSendCommentConfirmed = false
         monitorSendCommentCheckAfterElapsedRealtime = 0L
-        endStatsRun()
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
@@ -3287,15 +3283,35 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun beginStatsRunIfNeeded() {
         val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("stats_run_active", false)) return
-        prefs.edit().putInt("stats_run_entered", 0).putBoolean("stats_run_active", true).apply()
+        if (prefs.getBoolean("stats_run_active", false)) {
+            // Recover the start marker if an older active run predates duration tracking.
+            if (prefs.getLong("stats_run_started_at_wall_ms", 0L) <= 0L) {
+                prefs.edit().putLong("stats_run_started_at_wall_ms", System.currentTimeMillis()).apply()
+            }
+            return
+        }
+        prefs.edit()
+            .putInt("stats_run_entered", 0)
+            .putLong("stats_run_elapsed_ms", 0L)
+            .putLong("stats_run_started_at_wall_ms", System.currentTimeMillis())
+            .putBoolean("stats_run_active", true)
+            .apply()
         sendBroadcast(Intent(ACTION_STATS_UPDATED).setPackage(packageName))
     }
 
     private fun endStatsRun() {
         val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("stats_run_active", false)) return
-        prefs.edit().putBoolean("stats_run_active", false).apply()
+        val startedAt = prefs.getLong("stats_run_started_at_wall_ms", 0L)
+        val previousElapsed = prefs.getLong("stats_run_elapsed_ms", 0L).coerceAtLeast(0L)
+        val currentElapsed = if (startedAt > 0L) {
+            (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+        } else 0L
+        prefs.edit()
+            .putLong("stats_run_elapsed_ms", previousElapsed + currentElapsed)
+            .putLong("stats_run_started_at_wall_ms", 0L)
+            .putBoolean("stats_run_active", false)
+            .apply()
         sendBroadcast(Intent(ACTION_STATS_UPDATED).setPackage(packageName))
     }
 
@@ -3360,7 +3376,6 @@ class TikTokNavigationService : AccessibilityService() {
     private fun fail(message: String) {
         setCarouselThumbnailScanActive(false)
         carouselThumbnailTapInFlight = false
-        endStatsRun()
         cancelFetchHudDuplicateWatch()
         cancelFetchTimerTimeout()
         stopFetchGiveawayAnimationObservation()
@@ -3405,7 +3420,6 @@ class TikTokNavigationService : AccessibilityService() {
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && step != Step.IDLE) {
             setCarouselThumbnailScanActive(false)
             carouselThumbnailTapInFlight = false
-            endStatsRun()
             handler.removeCallbacksAndMessages(null)
             softScanPollingActive = false
             softScanCandidateFound = false
@@ -3503,7 +3517,6 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        endStatsRun()
         stopFetchGiveawayAnimationObservation()
         cancelFetchHudDuplicateWatch()
         handler.removeCallbacksAndMessages(null)
@@ -3526,7 +3539,6 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        endStatsRun()
         stopFetchGiveawayAnimationObservation()
         cancelFetchHudDuplicateWatch()
         isConnected = false
