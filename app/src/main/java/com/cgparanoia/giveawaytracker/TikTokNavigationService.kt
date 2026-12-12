@@ -443,7 +443,12 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacks(monitorTargetWatchRunnable)
         handler.removeCallbacks(monitorHudClearWatchRunnable)
         monitorHudClearWatchActive = false
+        monitorHudHandoffPending = false
+        monitorHudAbsentSinceElapsedRealtime = 0L
         monitorAutoOpenPending = false
+        monitorHudClearWatchActive = false
+        monitorHudHandoffPending = false
+        monitorHudAbsentSinceElapsedRealtime = 0L
         setMonitorGiveawayScanActive(false)
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
@@ -3034,7 +3039,8 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun startMonitorHudClearWatch() {
         if (!monitorAutoOpenPending || !monitorSendCommentConfirmed ||
-            step != Step.MONITOR_WAIT_TIMER || monitorHudClearWatchActive) return
+            step != Step.MONITOR_WAIT_TIMER || monitorHudClearWatchActive || monitorHudHandoffPending) return
+        monitorHudAbsentSinceElapsedRealtime = 0L
         monitorHudClearWatchActive = true
         handler.removeCallbacks(monitorHudClearWatchRunnable)
         android.util.Log.i("GivvyMonitor", "Waiting for HUD removal of ${normalize(targetName)} before Back/Fetch")
