@@ -864,8 +864,46 @@ class TikTokNavigationService : AccessibilityService() {
         return hash
     }
 
+    private fun thumbnailDifferenceHash(bytes: ByteArray): Long? {
+        val source = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val tiny = Bitmap.createScaledBitmap(source, 9, 8, true)
+        if (tiny !== source) source.recycle()
+        val values = IntArray(72)
+        for (y in 0 until 8) for (x in 0 until 9) {
+            val pixel = tiny.getPixel(x, y)
+            values[y * 9 + x] = (((pixel shr 16) and 0xff) * 299 +
+                ((pixel shr 8) and 0xff) * 587 + (pixel and 0xff) * 114) / 1000
+        }
+        tiny.recycle()
+        var hash = 0L
+        for (y in 0 until 8) for (x in 0 until 8) {
+            if (values[y * 9 + x] > values[y * 9 + x + 1]) {
+                hash = hash or (1L shl (y * 8 + x))
+            }
+        }
+        return hash
+    }
+
+    private fun differenceHashBitmapRegion(bitmap: Bitmap, left: Int, top: Int, size: Int): Long {
+        val values = IntArray(72)
+        for (y in 0 until 8) for (x in 0 until 9) {
+            val px = (left + ((x + 0.5f) * size / 9f).toInt()).coerceIn(0, bitmap.width - 1)
+            val py = (top + ((y + 0.5f) * size / 8f).toInt()).coerceIn(0, bitmap.height - 1)
+            val pixel = bitmap.getPixel(px, py)
+            values[y * 9 + x] = (((pixel shr 16) and 0xff) * 299 +
+                ((pixel shr 8) and 0xff) * 587 + (pixel and 0xff) * 114) / 1000
+        }
+        var hash = 0L
+        for (y in 0 until 8) for (x in 0 until 8) {
+            if (values[y * 9 + x] > values[y * 9 + x + 1]) {
+                hash = hash or (1L shl (y * 8 + x))
+            }
+        }
+        return hash
+    }
+
     private fun findCarouselThumbnailPoint(
-        frame: Bitmap, targetHash: Long, matchArea: Rect
+        frame: Bitmap, targetHash: Long, targetDifferenceHash: Long, matchArea: Rect
     ): Pair<Int, Int>? {
         val area = Rect(matchArea)
         if (!area.intersect(Rect(0, 0, frame.width, frame.height))) return null
@@ -882,12 +920,16 @@ class TikTokNavigationService : AccessibilityService() {
             while (top + size <= area.bottom) {
                 var left = area.left
                 while (left + size <= area.right) {
-                    val distance = java.lang.Long.bitCount(
+                    val averageDistance = java.lang.Long.bitCount(
                         hashBitmapRegion(frame, left, top, size) xor targetHash
                     )
-                    if (distance <= maxDistance) {
+                    val differenceDistance = java.lang.Long.bitCount(
+                        differenceHashBitmapRegion(frame, left, top, size) xor targetDifferenceHash
+                    )
+                    if (averageDistance <= maxDistance && differenceDistance <= 24) {
+                        val combinedDistance = averageDistance + differenceDistance / 3
                         val candidate = CarouselThumbnailCandidate(
-                            left + size / 2, top + size / 2, size, distance
+                            left + size / 2, top + size / 2, size, combinedDistance
                         )
                         val nearby = candidates.indexOfFirst {
                             kotlin.math.hypot(
@@ -934,9 +976,11 @@ class TikTokNavigationService : AccessibilityService() {
         val encoded = prefs.getString("thumbnail_v4_$targetKey", null) ?: return
         val storedBytes = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { return }
         val targetHash = thumbnailHash(storedBytes) ?: return
+        val targetDifferenceHash = thumbnailDifferenceHash(storedBytes) ?: return
         val frame = BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.size) ?: return
         val matchArea = carouselMatchRect(root)
-        val point = if (matchArea == null) null else findCarouselThumbnailPoint(frame, targetHash, matchArea)
+        val point = if (matchArea == null) null else
+            findCarouselThumbnailPoint(frame, targetHash, targetDifferenceHash, matchArea)
         frame.recycle()
         if (point == null) return
 
