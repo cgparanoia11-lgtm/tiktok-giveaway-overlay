@@ -190,18 +190,14 @@ class OverlayService : Service() {
  private val monitorPressFetchReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
    if(intent?.action != ACTION_MONITOR_PRESS_FETCH)return
-   val button=fetchButtonView
-   if(button==null) {
-    GoblinNotice.show(this@OverlayService, "HUD Fetch button isn't available. Expand the HUD and tap Fetch manually.", Toast.LENGTH_LONG)
-    return
-   }
-   button.post {
-    if(button.isAttachedToWindow && button.isEnabled) {
-     button.performClick()
-    } else {
-     GoblinNotice.show(this@OverlayService, "HUD Fetch button isn't currently available. Expand the HUD and tap Fetch manually.", Toast.LENGTH_LONG)
-    }
-   }
+   // Start Fetch through its existing command instead of clicking the visual HUD
+   // button, which is detached whenever the HUD is minimized/collapsed.
+   GoblinNotice.show(this@OverlayService, "Monitor finished. Restarting Fetch…", Toast.LENGTH_SHORT)
+   sendBroadcast(
+    Intent(TikTokNavigationService.ACTION_FETCH_START)
+     .setPackage(packageName)
+     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+   )
   }
  }
  private fun autoSelectShortestHudEntry() {
