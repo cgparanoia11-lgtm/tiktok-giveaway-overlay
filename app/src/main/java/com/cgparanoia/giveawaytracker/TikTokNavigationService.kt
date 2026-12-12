@@ -2184,7 +2184,7 @@ class TikTokNavigationService : AccessibilityService() {
             moveTo(holdStart, y.toFloat())
             lineTo(holdStart + 2f, y.toFloat())
         }
-        val holdStroke = GestureDescription.StrokeDescription(holdPath, 0L, 300L, true)
+        val holdStroke = GestureDescription.StrokeDescription(holdPath, 0L, 100L, true)
 
         // Android requires the continuing stroke to be dispatched in a second
         // gesture. The drag is split into short continuations so a soft-scan hit
