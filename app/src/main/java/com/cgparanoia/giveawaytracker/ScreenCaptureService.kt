@@ -223,6 +223,16 @@ class ScreenCaptureService : Service() {
                             val detectedSeconds=findGiveawayTime(fullResult,width,height)
                             observeFetchGiveawayAnimation(bitmap, width, height, prefs.getBoolean("fetch_giveaway_animation_observation_active", false))
 
+                            // Watch the full Monitor sequence for TikTok's explicit late-entry rejection.
+                            // Normalize spaces/punctuation to tolerate small OCR formatting differences.
+                            if (prefs.getBoolean("monitor_giveaway_scan_active", false)) {
+                                val monitorNoticeText = fullResult.text.lowercase().filter { it.isLetterOrDigit() }
+                                if (monitorNoticeText.contains("notenoughtimetojoin") ||
+                                    monitorNoticeText.contains("toolatetojointhislivegiveaway")) {
+                                    sendBroadcast(Intent(ACTION_MONITOR_NOT_ENOUGH_TIME).setPackage(packageName))
+                                }
+                            }
+
                             // Monitor gets one OCR match containing both the recognized
                             // countdown and its exact rectangle. Its optional target region
                             // is independent of the HUD's existing timer/name/thumbnail path.
@@ -985,6 +995,7 @@ class ScreenCaptureService : Service() {
         const val ACTION_TIMER_DETECTED="com.cgparanoia.giveawaytracker.TIMER_DETECTED"
         const val ACTION_MONITOR_GIVEAWAY_DETECTED="com.cgparanoia.giveawaytracker.MONITOR_GIVEAWAY_DETECTED"
         const val ACTION_MONITOR_SEND_COMMENT_FOUND="com.cgparanoia.giveawaytracker.MONITOR_SEND_COMMENT_FOUND"
+        const val ACTION_MONITOR_NOT_ENOUGH_TIME="com.cgparanoia.giveawaytracker.MONITOR_NOT_ENOUGH_TIME"
         const val ACTION_FETCH_DUPLICATE_CANDIDATE="com.cgparanoia.giveawaytracker.FETCH_DUPLICATE_CANDIDATE"
         const val ACTION_CAROUSEL_FRAME="com.cgparanoia.giveawaytracker.CAROUSEL_FRAME"
         const val ACTION_FETCH_GIVEAWAY_ANIMATION_DETECTED="com.cgparanoia.giveawaytracker.FETCH_GIVEAWAY_ANIMATION_DETECTED"

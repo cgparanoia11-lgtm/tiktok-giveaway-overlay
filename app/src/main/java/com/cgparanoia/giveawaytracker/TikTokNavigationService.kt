@@ -40,6 +40,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var monitorSendCommentAttempted = false
     private var monitorSendCommentInProgress = false
     private var monitorSendCommentConfirmed = false
+    // One-shot guard for TikTok's "Not enough time to join" rejection.
+    private var monitorNotEnoughTimeTerminationHandled = false
     private var monitorStatsCounted = false
     // Give TikTok a brief moment to render the post-tap panel before a missing
     // Send comment button is treated as a negative result.
@@ -251,6 +253,7 @@ class TikTokNavigationService : AccessibilityService() {
             monitorSendCommentAttempted = false
             monitorSendCommentInProgress = false
             monitorSendCommentConfirmed = false
+            monitorNotEnoughTimeTerminationHandled = false
             monitorStatsCounted = false
             monitorSendCommentCheckAfterElapsedRealtime = 0L
             monitorCountdownDiagnosticShown = false
@@ -313,6 +316,7 @@ class TikTokNavigationService : AccessibilityService() {
                     } else if (fetchRunning) stopFetch("Fetch stopped manually. Your HUD entries are preserved.")
                 }
                 ACTION_CANCEL_AUTOMATIONS -> cancelAllAutomations()
+                ScreenCaptureService.ACTION_MONITOR_NOT_ENOUGH_TIME -> handleMonitorNotEnoughTime()
                 ACTION_FETCH_THRESHOLD_ALERT -> if (!automationCancelled) onFetchThresholdAlert(
                     intent.getStringExtra(EXTRA_FETCH_THRESHOLD_STREAM_NAME).orEmpty(),
                     intent.getLongExtra(EXTRA_FETCH_THRESHOLD_DEADLINE, 0L)
@@ -2809,6 +2813,48 @@ class TikTokNavigationService : AccessibilityService() {
             toast("Android rejected the pink giveaway bag tap. No repeat tap will be sent.")
         }
     }
+    // TikTok can reject a giveaway entry when its remaining time is too short.
+    // This terminal path stops Monitor, presses Back once, then restarts Fetch.
+    private fun handleMonitorNotEnoughTime() {
+        if (!monitorAutoOpenPending || monitorNotEnoughTimeTerminationHandled ||
+            step != Step.MONITOR_WAIT_TIMER || !isTikTokForeground()) return
+
+        monitorNotEnoughTimeTerminationHandled = true
+        android.util.Log.i("GivvyMonitor", "TikTok displayed Not enough time to join; terminating giveaway attempt")
+        handler.removeCallbacks(monitorVerifyRunnable)
+        handler.removeCallbacks(monitorTargetWatchRunnable)
+        handler.removeCallbacks(monitorHudClearWatchRunnable)
+        monitorHudClearWatchActive = false
+        monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
+        monitorSendCommentCheckAfterElapsedRealtime = 0L
+        monitorTimerTapInProgress = false
+        monitorDeadlineElapsedRealtime = 0L
+        monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
+        monitorGiveawayTapLocked = false
+        monitorSendCommentAttempted = false
+        monitorSendCommentInProgress = false
+        monitorSendCommentConfirmed = false
+        endStatsRun()
+        step = Step.IDLE
+
+        toast("TikTok says there isn't enough time to join. Ending this giveaway and returning to Fetch…")
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+            android.util.Log.w("GivvyMonitor", "Back failed after Not enough time to join; Fetch not restarted")
+            toast("Goblin couldn't dismiss the giveaway window. Fetch was not restarted.")
+            return
+        }
+        toast("Giveaway window dismissed. Restarting Fetch…")
+        handler.postDelayed({
+            if (step == Step.IDLE && !fetchRunning && !automationCancelled && isTikTokForeground()) {
+                sendBroadcast(Intent(ACTION_MONITOR_PRESS_FETCH)
+                    .setPackage(packageName)
+                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
+            }
+        }, 1000L)
+    }
+
     private fun handleMonitorSendCommentDetected(intent: Intent) {
         if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER ||
             !monitorTimerTapAttempted || monitorSendCommentAttempted ||
