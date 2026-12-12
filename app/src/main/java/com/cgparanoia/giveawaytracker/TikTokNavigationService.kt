@@ -2819,7 +2819,6 @@ class TikTokNavigationService : AccessibilityService() {
         if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER ||
             monitorTimerTapInProgress || monitorGiveawayTapLocked) return
         if (!isTikTokForeground()) return
-        markFetchProgress()
         val now = android.os.SystemClock.elapsedRealtime()
         if (monitorDeadlineElapsedRealtime > 0L && now >= monitorDeadlineElapsedRealtime) {
             finishMonitorAttempt("Monitor stopped: the HUD giveaway timer reached zero before the comment window opened.")
@@ -2888,6 +2887,7 @@ class TikTokNavigationService : AccessibilityService() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
                 monitorTimerTapAttempted = true
+                markFetchProgress()
                 monitorSendCommentCheckAfterElapsedRealtime =
                     android.os.SystemClock.elapsedRealtime() + 5000L
                 android.util.Log.i("GivvyMonitor", "pink giveaway bag tap dispatched; verifying giveaway panel")
@@ -2954,7 +2954,6 @@ class TikTokNavigationService : AccessibilityService() {
             !monitorTimerTapAttempted || monitorSendCommentAttempted ||
             monitorSendCommentInProgress || !isTikTokForeground()) return
 
-        markFetchProgress()
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != TIKTOK_PACKAGE) return
         val left = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_LEFT, -1)
@@ -2974,6 +2973,9 @@ class TikTokNavigationService : AccessibilityService() {
         val bottomThirdTop = screen.top + (screen.height() * (2f / 3f)).toInt()
         if (tapX < screen.left || tapX >= screen.right ||
             tapY < bottomThirdTop || tapY >= screen.bottom) return
+
+        // Count only a validated Send comment match, not repeated visual/OCR polling.
+        markFetchProgress()
 
         // The visual OCR + red-bar + white-panel match is the positive result.
         // Only one tap is permitted for this giveaway window.
