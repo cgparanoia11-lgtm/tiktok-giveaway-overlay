@@ -128,7 +128,7 @@ class ScreenCaptureService : Service() {
             // capture session or OCR pass.
             val carouselPrefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
             if (carouselPrefs.getBoolean("carousel_thumbnail_scan_active", false) &&
-                capturedAt - lastCarouselFrameSentAt >= 650L) {
+                capturedAt - lastCarouselFrameSentAt >= 180L) {
                 try {
                     val stripHeight = (height * 0.25f).toInt().coerceIn(1, height)
                     val strip = Bitmap.createBitmap(bitmap, 0, 0, width, stripHeight)

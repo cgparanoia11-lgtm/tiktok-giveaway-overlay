@@ -347,9 +347,10 @@ class OverlayService : Service() {
   if(entry.monitorSequenceTriggered)return
   val fetchThresholdHandoff=settings.getBoolean("fetch_threshold_enabled",false) &&
    settings.getBoolean("fetch_running",fetchRunningUi)
-  val monitorEnabled=settings.getBoolean("monitor_enabled",false)
-  if(!monitorEnabled && !fetchThresholdHandoff)return
-
+  // A main-alarm threshold is itself the Monitor activation signal. Do not
+  // gate this handoff on the legacy monitor_enabled preference: V3 resets that
+  // preference during overlay startup and no longer exposes a separate enable
+  // control. Fetch's configured threshold handoff still takes priority.
   // Claim before sending any broadcast so a second trigger cannot race it.
   entry.monitorSequenceTriggered=true
   if(fetchThresholdHandoff) {
@@ -388,6 +389,11 @@ class OverlayService : Service() {
   // cooldown is active, skip it permanently; this stream cannot replay later.
   entry.alertFired=true
 
+  // Start Monitor from the threshold event itself, independently of whether
+  // the user muted the alert, disabled sound/vibration, or is in alert cooldown.
+  // Audible/vibration settings control notification only, never automation.
+  startMonitorSequenceIfEligible(entry)
+
   val soundEnabled=settings.getBoolean("alert_sound_enabled",true)
   val vibrationEnabled=settings.getBoolean("alert_vibration_enabled",true)
   if(settings.getBoolean("alerts_muted",false) || (!soundEnabled && !vibrationEnabled))return
@@ -396,8 +402,6 @@ class OverlayService : Service() {
   // that is actually allowed to play, and lasts threshold + five seconds.
   if(!canFireMainAlertNow())return
 
-  // Primary alarm path claims the same one-time Monitor handoff as the backup.
-  startMonitorSequenceIfEligible(entry)
   if(soundEnabled) playMainAlertSound()
   if(vibrationEnabled) vibrateMainAlert()
   lastAlertAt=SystemClock.elapsedRealtime()

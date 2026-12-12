@@ -233,6 +233,16 @@ class TikTokNavigationService : AccessibilityService() {
                 return
             }
             monitorAutoOpenPending = intent.getBooleanExtra(EXTRA_MONITOR_AUTO_OPEN, false)
+            // A Monitor alarm takes ownership away from Fetch. Stop Fetch without
+            // navigating away from the current TikTok screen; Monitor's own
+            // beginNavigation flow will perform the required Inbox handoff.
+            if (monitorAutoOpenPending && fetchRunning) {
+                stopFetch(
+                    "Fetch paused for Monitor. Finding the alarmed stream…",
+                    returnToInbox = false,
+                    preserveStatsRun = true
+                )
+            }
             monitorTimerTapInProgress = false
             monitorDeadlineElapsedRealtime = intent.getLongExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L)
             monitorLastTimerTapAt = 0L
@@ -854,29 +864,72 @@ class TikTokNavigationService : AccessibilityService() {
         return hash
     }
 
+    private fun thumbnailDifferenceHash(bytes: ByteArray): Long? {
+        val source = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val tiny = Bitmap.createScaledBitmap(source, 9, 8, true)
+        if (tiny !== source) source.recycle()
+        val values = IntArray(72)
+        for (y in 0 until 8) for (x in 0 until 9) {
+            val pixel = tiny.getPixel(x, y)
+            values[y * 9 + x] = (((pixel shr 16) and 0xff) * 299 +
+                ((pixel shr 8) and 0xff) * 587 + (pixel and 0xff) * 114) / 1000
+        }
+        tiny.recycle()
+        var hash = 0L
+        for (y in 0 until 8) for (x in 0 until 8) {
+            if (values[y * 9 + x] > values[y * 9 + x + 1]) {
+                hash = hash or (1L shl (y * 8 + x))
+            }
+        }
+        return hash
+    }
+
+    private fun differenceHashBitmapRegion(bitmap: Bitmap, left: Int, top: Int, size: Int): Long {
+        val values = IntArray(72)
+        for (y in 0 until 8) for (x in 0 until 9) {
+            val px = (left + ((x + 0.5f) * size / 9f).toInt()).coerceIn(0, bitmap.width - 1)
+            val py = (top + ((y + 0.5f) * size / 8f).toInt()).coerceIn(0, bitmap.height - 1)
+            val pixel = bitmap.getPixel(px, py)
+            values[y * 9 + x] = (((pixel shr 16) and 0xff) * 299 +
+                ((pixel shr 8) and 0xff) * 587 + (pixel and 0xff) * 114) / 1000
+        }
+        var hash = 0L
+        for (y in 0 until 8) for (x in 0 until 8) {
+            if (values[y * 9 + x] > values[y * 9 + x + 1]) {
+                hash = hash or (1L shl (y * 8 + x))
+            }
+        }
+        return hash
+    }
+
     private fun findCarouselThumbnailPoint(
-        frame: Bitmap, targetHash: Long, matchArea: Rect
+        frame: Bitmap, targetHash: Long, targetDifferenceHash: Long, matchArea: Rect
     ): Pair<Int, Int>? {
         val area = Rect(matchArea)
         if (!area.intersect(Rect(0, 0, frame.width, frame.height))) return null
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        val sizes = intArrayOf(42, 50, 58, 66, 74, 82, 90)
+        // Search a wider range of avatar sizes with denser overlapping samples.
+        val sizes = intArrayOf(30, 36, 42, 48, 54, 60, 66, 72, 78, 84, 92, 100, 108, 116)
             .map { (it * density).toInt().coerceAtLeast(24) }
             .filter { it <= area.width() && it <= area.height() }
         val candidates = mutableListOf<CarouselThumbnailCandidate>()
-        val maxDistance = 9
+        val maxDistance = 8
         for (size in sizes) {
-            val step = maxOf((6f * density).toInt(), size / 5).coerceAtLeast(1)
+            val step = maxOf((4f * density).toInt(), size / 8).coerceAtLeast(1)
             var top = area.top
             while (top + size <= area.bottom) {
                 var left = area.left
                 while (left + size <= area.right) {
-                    val distance = java.lang.Long.bitCount(
+                    val averageDistance = java.lang.Long.bitCount(
                         hashBitmapRegion(frame, left, top, size) xor targetHash
                     )
-                    if (distance <= maxDistance) {
+                    val differenceDistance = java.lang.Long.bitCount(
+                        differenceHashBitmapRegion(frame, left, top, size) xor targetDifferenceHash
+                    )
+                    if (averageDistance <= maxDistance && differenceDistance <= 24) {
+                        val combinedDistance = averageDistance + differenceDistance / 3
                         val candidate = CarouselThumbnailCandidate(
-                            left + size / 2, top + size / 2, size, distance
+                            left + size / 2, top + size / 2, size, combinedDistance
                         )
                         val nearby = candidates.indexOfFirst {
                             kotlin.math.hypot(
@@ -885,7 +938,7 @@ class TikTokNavigationService : AccessibilityService() {
                             ) < maxOf(it.size, candidate.size) * 0.70
                         }
                         if (nearby < 0) candidates.add(candidate)
-                        else if (distance < candidates[nearby].distance) candidates[nearby] = candidate
+                        else if (combinedDistance < candidates[nearby].distance) candidates[nearby] = candidate
                     }
                     left += step
                 }
@@ -910,7 +963,7 @@ class TikTokNavigationService : AccessibilityService() {
         val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("carousel_thumbnail_scan_active", false)) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now < carouselThumbnailTapAllowedAt || now - lastCarouselThumbnailFrameAt < 350L) return
+        if (now < carouselThumbnailTapAllowedAt || now - lastCarouselThumbnailFrameAt < 120L) return
         lastCarouselThumbnailFrameAt = now
         if (!isTikTokForeground()) return
         val root = rootInActiveWindow ?: return
@@ -923,11 +976,21 @@ class TikTokNavigationService : AccessibilityService() {
         val encoded = prefs.getString("thumbnail_v4_$targetKey", null) ?: return
         val storedBytes = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { return }
         val targetHash = thumbnailHash(storedBytes) ?: return
+        val targetDifferenceHash = thumbnailDifferenceHash(storedBytes) ?: return
         val frame = BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.size) ?: return
         val matchArea = carouselMatchRect(root)
-        val point = if (matchArea == null) null else findCarouselThumbnailPoint(frame, targetHash, matchArea)
+        val point = if (matchArea == null) null else
+            findCarouselThumbnailPoint(frame, targetHash, targetDifferenceHash, matchArea)
         frame.recycle()
         if (point == null) return
+
+        // During a swipe, signal the gesture controller to release at the next
+        // segment edge. Never tap coordinates from a moving carousel frame.
+        if (softScanPollingActive) {
+            softScanCandidateFound = true
+            toast("HUD thumbnail spotted during scroll; stopping to confirm $targetName…")
+            return
+        }
 
         val latestRoot = rootInActiveWindow ?: return
         if (latestRoot.packageName?.toString() != TIKTOK_PACKAGE ||
@@ -1673,8 +1736,17 @@ class TikTokNavigationService : AccessibilityService() {
                 bounds.centerY() <= screen.top + (screen.height() * 0.30f).toInt()
         }
         if (inboxHeadingVisible) {
-            markFetchProgress()
-            if (fetchRunning) {
+            if (monitorAutoOpenPending) {
+                // Monitor must search for its exact alarm target even if a stale
+                // Fetch-running flag is still present during the handoff.
+                toast("Inbox opened. Monitor is locating $targetName…")
+                handler.postDelayed({
+                    if (monitorAutoOpenPending && step == Step.OPEN_INBOX) {
+                        checkVisibleTargetBeforeRefresh()
+                    }
+                }, 350L)
+            } else if (fetchRunning) {
+                markFetchProgress()
                 toast("Inbox opened. Selecting the first visible LIVE stream…")
                 handler.postDelayed({ fetchSelectFirstVisibleStream() }, 350L)
             } else {
@@ -1954,18 +2026,19 @@ class TikTokNavigationService : AccessibilityService() {
         // attempt cap can terminate early on creators farther along the row.
         val beforeSwipe = carouselVisibleNameSignature(root)
         softScanCandidateFound = false
-        carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime() + 750L
-        toast("Stream not visible; soft-scanning during swipe (" + (attempt + 1) + ")…")
+        carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime()
+        toast("Stream not visible; checking names and thumbnails during swipe (" + (attempt + 1) + ")…")
         swipeInboxCarouselLeft {
             if (step != Step.OPEN_INBOX) return@swipeInboxCarouselLeft
             if (softScanCandidateFound) {
-                // Never use coordinates captured while the carousel was moving.
-                // Re-enter the normal scan path so it reads a fresh tree and
-                // performs the unchanged exact-name verification before tapping.
+                // Re-read text from the settled accessibility tree and give the
+                // image matcher a fresh post-swipe frame before another swipe starts.
                 softScanCandidateFound = false
+                carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime()
+                lastCarouselThumbnailFrameAt = 0L
                 handler.postDelayed({
                     if (step == Step.OPEN_INBOX) scanInboxStreamList(attempt)
-                }, 120L)
+                }, 750L)
             } else {
                 handler.postDelayed({
                     if (step != Step.OPEN_INBOX) return@postDelayed
@@ -2211,9 +2284,18 @@ class TikTokNavigationService : AccessibilityService() {
             if (handleMatches.size == 1) return handleMatches.single()
         }
 
-        // Fail closed on partial or approximate OCR matches. A carousel text
-        // candidate must match the complete normalized display name or saved handle.
-        // The independent HUD-thumbnail matcher remains the alternate identity route.
+        // Secondary route: exact first eight normalized characters. Require one
+        // unique visible label so similar creator names cannot cause an ambiguous tap.
+        val wantedPrefix = wanted.take(8)
+        if (wantedPrefix.length == 8) {
+            val prefixMatches = labels.filter { it.first.length >= 8 && it.first.take(8) == wantedPrefix }
+                .map { it.second }
+                .distinctBy { listOf(it.left, it.top, it.right, it.bottom) }
+            if (prefixMatches.size == 1) return prefixMatches.single()
+        }
+
+        // Fail closed on ambiguous or approximate OCR matches. The independent
+        // HUD-thumbnail matcher remains the alternate identity route.
         return null
     }
 
