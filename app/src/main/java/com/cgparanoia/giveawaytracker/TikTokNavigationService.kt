@@ -63,8 +63,8 @@ class TikTokNavigationService : AccessibilityService() {
     // One-shot guard for TikTok's "Not enough time to join" rejection.
     private var monitorNotEnoughTimeTerminationHandled = false
     private var monitorStatsCounted = false
-    // Give TikTok a brief moment to render the post-tap panel before a missing
-    // Send comment button is treated as a negative result.
+    // After a pink-bag tap, allow TikTok time to render the Send comment window.
+    // If it is not positively detected, release the bag-tap lock and keep scanning.
     private var monitorSendCommentCheckAfterElapsedRealtime = 0L
     // After Send comment succeeds, wait for this exact stream's HUD row to vanish.
     private var monitorHudClearWatchActive = false
@@ -137,15 +137,15 @@ class TikTokNavigationService : AccessibilityService() {
         override fun run() {
             if (!monitorAutoOpenPending) return
             val now = android.os.SystemClock.elapsedRealtime()
-            if (!monitorTimerTapAttempted && monitorDeadlineElapsedRealtime > 0L && now >= monitorDeadlineElapsedRealtime) {
-                finishMonitorAttempt("Monitor stopped: the HUD giveaway timer reached zero before the comment window opened.")
+            if (!monitorSendCommentConfirmed && monitorDeadlineElapsedRealtime > 0L &&
+                now >= monitorDeadlineElapsedRealtime) {
+                finishMonitorAttempt("The HUD giveaway entry expired before the Send comment window was confirmed.")
                 return
             }
-            if (monitorTimerTapAttempted &&
+            if (!monitorSendCommentConfirmed && monitorTimerTapAttempted &&
                 monitorSendCommentCheckAfterElapsedRealtime > 0L &&
                 now >= monitorSendCommentCheckAfterElapsedRealtime) {
-                continueFetchWhenSendCommentIsMissing()
-                return
+                retryMonitorPinkBagUntilWindow()
             }
             handler.postDelayed(this, 180L)
         }
@@ -1351,10 +1351,11 @@ class TikTokNavigationService : AccessibilityService() {
             // Keep the giveaway panel open while the visual Send comment scan is
             // active. If it is found, the confirmed click may use this same close
             // path afterward; if not, Fetch owns the normal handoff.
-            if (monitorAutoOpenPending && monitorTimerTapAttempted &&
-                !monitorSendCommentConfirmed &&
-                monitorSendCommentCheckAfterElapsedRealtime > 0L) {
-                handler.postDelayed({ scheduleGiveawayWindowClose(channel) }, 1000L)
+            if (monitorAutoOpenPending &&
+                normalize(channel) == normalize(targetName) &&
+                !monitorSendCommentConfirmed) {
+                // Monitor owns this target until its HUD deadline. Its deadline
+                // watcher performs the single Back/Fetch handoff after expiry.
                 return@Runnable
             }
 
@@ -2817,6 +2818,7 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun handleMonitorTimerDetected(intent: Intent) {
         if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER ||
+            monitorSendCommentConfirmed || monitorSendCommentAttempted ||
             monitorTimerTapInProgress || monitorGiveawayTapLocked) return
         if (!isTikTokForeground()) return
         val now = android.os.SystemClock.elapsedRealtime()
@@ -2888,23 +2890,31 @@ class TikTokNavigationService : AccessibilityService() {
                 monitorTimerTapInProgress = false
                 monitorTimerTapAttempted = true
                 markFetchProgress()
+                // A completed Android gesture only proves the tap was dispatched.
+                // It does not prove TikTok opened the giveaway window.
                 monitorSendCommentCheckAfterElapsedRealtime =
-                    android.os.SystemClock.elapsedRealtime() + 5000L
-                android.util.Log.i("GivvyMonitor", "pink giveaway bag tap dispatched; verifying giveaway panel")
-                toast("Pink giveaway bag tap sent. Verifying the giveaway window…")
+                    android.os.SystemClock.elapsedRealtime() + 1400L
+                android.util.Log.i("GivvyMonitor", "pink giveaway bag tap dispatched; waiting for positive Send comment window detection")
+                toast("Pink giveaway bag tap sent. Confirming the Send comment window…")
                 handler.removeCallbacks(monitorVerifyRunnable)
                 handler.post(monitorVerifyRunnable)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 monitorTimerTapInProgress = false
-                android.util.Log.w("GivvyMonitor", "pink giveaway bag tap cancelled; no repeat tap")
-                toast("Pink giveaway bag tap was cancelled. No second tap will be sent.")
+                monitorTimerTapAttempted = false
+                monitorGiveawayTapLocked = false
+                monitorSendCommentCheckAfterElapsedRealtime = 0L
+                android.util.Log.w("GivvyMonitor", "pink giveaway bag tap cancelled; Monitor will retry while the HUD entry remains active")
+                toast("Pink giveaway bag tap was cancelled. Retrying while the HUD entry is active…")
             }
         }, handler)
         if (!accepted) {
             monitorTimerTapInProgress = false
-            android.util.Log.w("GivvyMonitor", "Android rejected pink giveaway bag tap")
-            toast("Android rejected the pink giveaway bag tap. No repeat tap will be sent.")
+            monitorTimerTapAttempted = false
+            monitorGiveawayTapLocked = false
+            monitorSendCommentCheckAfterElapsedRealtime = 0L
+            android.util.Log.w("GivvyMonitor", "Android rejected pink giveaway bag tap; Monitor will retry")
+            toast("Android rejected the pink giveaway bag tap. Retrying…")
         }
     }
     // TikTok can reject a giveaway entry when its remaining time is too short.
@@ -2913,46 +2923,17 @@ class TikTokNavigationService : AccessibilityService() {
         if (!monitorAutoOpenPending || monitorNotEnoughTimeTerminationHandled ||
             step != Step.MONITOR_WAIT_TIMER || !isTikTokForeground()) return
 
+        // This notice is not the HUD-expiry signal. Monitor retains ownership and
+        // keeps watching/retrying until the original HUD target deadline expires.
         monitorNotEnoughTimeTerminationHandled = true
-        android.util.Log.i("GivvyMonitor", "TikTok displayed Not enough time to join; terminating giveaway attempt")
-        handler.removeCallbacks(monitorVerifyRunnable)
-        handler.removeCallbacks(monitorTargetWatchRunnable)
-        handler.removeCallbacks(monitorHudClearWatchRunnable)
-        monitorHudClearWatchActive = false
-        monitorAutoOpenPending = false
-        setMonitorGiveawayScanActive(false)
-        monitorSendCommentCheckAfterElapsedRealtime = 0L
-        monitorTimerTapInProgress = false
-        monitorDeadlineElapsedRealtime = 0L
-        monitorLastTimerTapAt = 0L
-        monitorTimerTapAttempted = false
-        monitorGiveawayTapLocked = false
-        monitorSendCommentAttempted = false
-        monitorSendCommentInProgress = false
-        monitorSendCommentConfirmed = false
-        endStatsRun()
-        step = Step.IDLE
-
-        toast("TikTok says there isn't enough time to join. Ending this giveaway and returning to Fetch…")
-        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-            android.util.Log.w("GivvyMonitor", "Back failed after Not enough time to join; Fetch not restarted")
-            toast("Goblin couldn't dismiss the giveaway window. Fetch was not restarted.")
-            return
-        }
-        toast("Giveaway window dismissed. Restarting Fetch…")
-        handler.postDelayed({
-            if (step == Step.IDLE && !fetchRunning && !automationCancelled && isTikTokForeground()) {
-                sendBroadcast(Intent(ACTION_MONITOR_PRESS_FETCH)
-                    .setPackage(packageName)
-                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
-            }
-        }, 1000L)
+        android.util.Log.i("GivvyMonitor", "TikTok displayed Not enough time to join; retaining Monitor ownership until HUD expiry")
+        toast("TikTok says there may not be enough time. Monitor will keep watching until the HUD entry expires.")
     }
 
     private fun handleMonitorSendCommentDetected(intent: Intent) {
         if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER ||
-            !monitorTimerTapAttempted || monitorSendCommentAttempted ||
-            monitorSendCommentInProgress || !isTikTokForeground()) return
+            monitorSendCommentAttempted || monitorSendCommentInProgress ||
+            !isTikTokForeground()) return
 
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != TIKTOK_PACKAGE) return
@@ -3022,38 +3003,18 @@ class TikTokNavigationService : AccessibilityService() {
         handler.post(monitorHudClearWatchRunnable)
     }
 
-    private fun continueFetchWhenSendCommentIsMissing() {
-        if (!monitorAutoOpenPending || !monitorTimerTapAttempted) return
-        android.util.Log.i("GivvyMonitor", "Send comment not detected within 5 seconds; pressing Android Back before resuming Fetch")
-        handler.removeCallbacks(monitorVerifyRunnable)
-        handler.removeCallbacks(monitorTargetWatchRunnable)
-        handler.removeCallbacks(monitorHudClearWatchRunnable)
-        monitorHudClearWatchActive = false
-        monitorAutoOpenPending = false
-        setMonitorGiveawayScanActive(false)
+    private fun retryMonitorPinkBagUntilWindow() {
+        if (!monitorAutoOpenPending || monitorSendCommentConfirmed ||
+            !monitorTimerTapAttempted || monitorSendCommentAttempted ||
+            monitorSendCommentInProgress) return
+
+        // No Send comment window was positively detected after the last tap.
+        // Unlock only now, so the next confirmed bag/countdown frame can retry.
         monitorSendCommentCheckAfterElapsedRealtime = 0L
-        monitorTimerTapInProgress = false
-        monitorDeadlineElapsedRealtime = 0L
-        monitorLastTimerTapAt = 0L
         monitorTimerTapAttempted = false
         monitorGiveawayTapLocked = false
-        monitorSendCommentAttempted = false
-        monitorSendCommentInProgress = false
-        monitorSendCommentConfirmed = false
-        step = Step.IDLE
-
-        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-            android.util.Log.w("GivvyMonitor", "Android Back failed after Send comment timeout; Fetch was not restarted")
-            toast("Send comment wasn't found within 5 seconds, but Android Back failed. Fetch was not restarted.")
-            return
-        }
-
-        toast("Send comment wasn't found within 5 seconds. Back pressed; resuming Fetch…")
-        handler.postDelayed({
-            if (!automationCancelled && step == Step.IDLE && !fetchRunning && isTikTokForeground()) {
-                beginFetch()
-            }
-        }, 1000L)
+        monitorLastTimerTapAt = 0L
+        android.util.Log.i("GivvyMonitor", "Send comment window not detected after bag tap; resuming pink-bag scan until HUD expiry")
     }
 
     private fun confirmMonitorGiveawayWindow(root: AccessibilityNodeInfo) {
@@ -3277,17 +3238,37 @@ class TikTokNavigationService : AccessibilityService() {
         setMonitorGiveawayScanActive(false)
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
+        handler.removeCallbacks(monitorHudClearWatchRunnable)
+        monitorHudClearWatchActive = false
         monitorAutoOpenPending = false
-        setMonitorGiveawayScanActive(false)
         monitorSendCommentConfirmed = false
+        monitorSendCommentCheckAfterElapsedRealtime = 0L
         endStatsRun()
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
         monitorLastTimerTapAt = 0L
         monitorTimerTapAttempted = false
         monitorGiveawayTapLocked = false
+        monitorSendCommentAttempted = false
+        monitorSendCommentInProgress = false
         step = Step.IDLE
-        toast(message)
+        toast("$message Returning to Fetch…")
+
+        if (!isTikTokForeground()) {
+            android.util.Log.w("GivvyMonitor", "HUD target expired, but TikTok is not foreground; Fetch handoff deferred")
+            toast("HUD entry expired. Open TikTok to resume Fetch.")
+            return
+        }
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+            android.util.Log.w("GivvyMonitor", "Back failed after HUD target expiry; Fetch was not restarted")
+            toast("HUD entry expired, but Goblin couldn't press Back. Fetch was not restarted.")
+            return
+        }
+        handler.postDelayed({
+            if (!automationCancelled && step == Step.IDLE && !fetchRunning && isTikTokForeground()) {
+                beginFetch()
+            }
+        }, 1000L)
     }
 
     private fun confirmMonitorSendCommentSuccess() {
