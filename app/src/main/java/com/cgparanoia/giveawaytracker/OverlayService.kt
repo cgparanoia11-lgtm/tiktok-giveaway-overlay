@@ -844,31 +844,34 @@ class OverlayService : Service() {
    }
    when(selected) {
     "Statistics" -> {
-     heading("Giveaways Entered")
-     description("Only confirmed red Send comment button activations count as giveaway entries. Detecting a giveaway or adding it to the HUD does not increase these numbers.")
-     heading("Lifetime")
+     fun statRow(label:String,valueView:TextView) {
+      val row=LinearLayout(this).apply {
+       orientation=LinearLayout.HORIZONTAL
+       gravity=Gravity.CENTER_VERTICAL
+       setPadding(0,dp(5),0,dp(5))
+      }
+      row.addView(TextView(this).apply {
+       text=label
+       textSize=18f
+       typeface=android.graphics.Typeface.DEFAULT_BOLD
+       setTextColor(Color.WHITE)
+      },LinearLayout.LayoutParams(0,WindowManager.LayoutParams.WRAP_CONTENT,1f))
+      valueView.textSize=22f
+      valueView.typeface=android.graphics.Typeface.DEFAULT_BOLD
+      valueView.setTextColor(0xFFB8FF42.toInt())
+      row.addView(valueView)
+      body.addView(row)
+     }
      lifetimeStatsView=TextView(this).apply {
       text=settings.getInt("stats_lifetime_entered",0).coerceAtLeast(0).toString()
-      textSize=32f; typeface=android.graphics.Typeface.DEFAULT_BOLD
-      setTextColor(0xFFB8FF42.toInt()); setPadding(0,0,0,dp(8))
      }
-     body.addView(lifetimeStatsView)
-     heading("This Run")
-     description("Automation Time")
-     runStatsView=TextView(this).apply {
-      text="00:00"
-      textSize=32f; typeface=android.graphics.Typeface.DEFAULT_BOLD
-      setTextColor(0xFFB8FF42.toInt()); setPadding(0,0,0,dp(8))
-     }
-     body.addView(runStatsView)
-     heading("Red Button Press Successes")
+     runStatsView=TextView(this).apply { text="00:00" }
      runSuccessStatsView=TextView(this).apply {
       text=settings.getInt("stats_run_entered",0).coerceAtLeast(0).toString()
-      textSize=32f; typeface=android.graphics.Typeface.DEFAULT_BOLD
-      setTextColor(0xFFB8FF42.toInt()); setPadding(0,0,0,dp(8))
      }
-     body.addView(runSuccessStatsView)
-     description("This Run starts when Fetch is pressed and continues through automatic Fetch restarts and Monitor handoffs. It stops when Cancel is pressed. Lifetime keeps accumulating confirmed giveaway entries across runs.")
+     statRow("This Run -",runStatsView!!)
+     statRow("Value",runSuccessStatsView!!)
+     statRow("Lifetime",lifetimeStatsView!!)
      refreshStatisticsViews()
     }
     "Goblin Alerts" -> {
@@ -1449,10 +1452,12 @@ class OverlayService : Service() {
   val menu=PopupMenu(this,anchor)
   menu.menu.add(Menu.NONE,1,0,if(isFavorite(name)) "Unfavorite" else "Favorite")
   menu.menu.add(Menu.NONE,2,1,"Ignore")
+  menu.menu.add(Menu.NONE,3,2,"Remove")
   menu.setOnMenuItemClickListener { item ->
    when(item.itemId) {
     1 -> { setFavoriteStream(name,!isFavorite(name)); true }
     2 -> { showIgnoreConfirmation(name); true }
+    3 -> { removeStreamFromHud(name); true }
     else -> false
    }
   }
