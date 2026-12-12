@@ -38,6 +38,15 @@ class ScreenCaptureService : Service() {
     private var handler: Handler? = null
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private var processing = false
+    // Reusable work buffers for Monitor pink-bag connected-component scans.
+    private var pinkMaskScratch = ByteArray(0)
+    private var pinkVisitedScratch = IntArray(0)
+    private var pinkQueueScratch = IntArray(0)
+    private var pinkVisitGeneration = 0
+    private var pinkScanInProgress = false
+    private var pinkScanCount = 0L
+    private var pinkScanSlowCount = 0L
+    private var pinkScanSkippedBusy = 0L
     private var lastScanAt = 0L
     private var lastCaptureStatus = ""
     private var lastTimerScanRegionSamples: IntArray? = null
@@ -207,6 +216,20 @@ class ScreenCaptureService : Service() {
         streamBitmap: Bitmap?,
         capturedAt: Long
     ) {
+        // Cache the bag result within this captured frame. Monitor can ask for
+        // the same timer-adjacent bag in two parts of the frame pipeline.
+        var pinkBagScanBounds: Rect? = null
+        var pinkBagScanResult: Rect? = null
+        var pinkBagScanPerformed = false
+        fun pinkBagForTimer(bounds: Rect?): Rect? {
+            if (bounds == null) return null
+            if (!pinkBagScanPerformed || pinkBagScanBounds != bounds) {
+                pinkBagScanBounds = Rect(bounds)
+                pinkBagScanResult = findPinkGiveawayBagNearTimer(bitmap, width, height, bounds)
+                pinkBagScanPerformed = true
+            }
+            return pinkBagScanResult
+        }
                             if (hasRecommendedLiveBanner(fullResult, height)) {
                                 android.util.Log.i("GivvyFetch", "OCR recognized recommended-streams end-of-row notice")
                                 sendBroadcast(Intent(TikTokNavigationService.ACTION_FETCH_RECOMMENDED_LIVE_BANNER)
@@ -257,7 +280,7 @@ class ScreenCaptureService : Service() {
                                 val monitorMatch=findMonitorGiveawayMatch(fullResult,width,height)
                                 val giveawayTimerBounds = monitorMatch?.second ?: findGiveawayTimeBounds(fullResult,width,height)
                                 val giveawayBagBounds = giveawayTimerBounds?.let {
-                                    findPinkGiveawayBagNearTimer(bitmap,width,height,it)
+                                    pinkBagForTimer(it)
                                 }
                                 // Monitor only receives a tap target when both the countdown
                                 // and the pink giveaway bag are positively identified together.
@@ -381,7 +404,7 @@ class ScreenCaptureService : Service() {
                                 val monitorScanActive = prefs.getBoolean("monitor_giveaway_scan_active", false)
                                 val timerBounds = findGiveawayTimeBounds(fullResult,width,height)
                                 val pinkBagDetected = monitorScanActive && timerBounds?.let {
-                                    findPinkGiveawayBagNearTimer(bitmap,width,height,it) != null
+                                    pinkBagForTimer(it) != null
                                 } == true
                                 val update = Intent(ACTION_TIMER_DETECTED).setPackage(packageName)
                                     .putExtra(EXTRA_SECONDS,seconds).putExtra(EXTRA_STREAMER,name)
@@ -634,93 +657,132 @@ class ScreenCaptureService : Service() {
         height: Int,
         timerBounds: Rect
     ): Rect? {
-        val horizontalPad = maxOf(timerBounds.height() * 5, (72f * resources.displayMetrics.density).toInt())
-        val verticalPad = maxOf(timerBounds.height() * 2, (28f * resources.displayMetrics.density).toInt())
-        val left = (timerBounds.left - horizontalPad).coerceAtLeast(0)
-        val top = (timerBounds.top - verticalPad).coerceAtLeast(0)
-        val right = (timerBounds.right + horizontalPad).coerceAtMost(width)
-        val bottom = (timerBounds.bottom + verticalPad).coerceAtMost(height)
-        if (right <= left || bottom <= top) return null
-
-        val sampleStep = 2
-        val gridWidth = (right - left + sampleStep - 1) / sampleStep
-        val gridHeight = (bottom - top + sampleStep - 1) / sampleStep
-        if (gridWidth <= 0 || gridHeight <= 0) return null
-        val pink = Array(gridHeight) { BooleanArray(gridWidth) }
-
-        for (gy in 0 until gridHeight) {
-            val y = top + gy * sampleStep
-            for (gx in 0 until gridWidth) {
-                val x = left + gx * sampleStep
-                val pixel = bitmap.getPixel(x, y)
-                val red = Color.red(pixel)
-                val green = Color.green(pixel)
-                val blue = Color.blue(pixel)
-                pink[gy][gx] = red >= 170 && blue >= 105 && green <= 175 &&
-                    red > green * 1.18f && blue > green * 1.08f
-            }
+        // Capture processing is serialized; this guard also protects reusable
+        // buffers if a future code path calls the detector concurrently.
+        if (pinkScanInProgress) {
+            pinkScanSkippedBusy++
+            return null
         }
+        pinkScanInProgress = true
+        val scanStartedAt = SystemClock.elapsedRealtime()
+        try {
+            val horizontalPad = maxOf(timerBounds.height() * 5, (72f * resources.displayMetrics.density).toInt())
+            val verticalPad = maxOf(timerBounds.height() * 2, (28f * resources.displayMetrics.density).toInt())
+            val left = (timerBounds.left - horizontalPad).coerceAtLeast(0)
+            val top = (timerBounds.top - verticalPad).coerceAtLeast(0)
+            val right = (timerBounds.right + horizontalPad).coerceAtMost(width)
+            val bottom = (timerBounds.bottom + verticalPad).coerceAtMost(height)
+            if (right <= left || bottom <= top) return null
 
-        val visited = Array(gridHeight) { BooleanArray(gridWidth) }
-        val queue = java.util.ArrayDeque<Int>()
-        val maxBagDimension = maxOf(timerBounds.height() * 4, (36f * resources.displayMetrics.density).toInt())
-        var bestBounds: Rect? = null
-        var bestCount = 0
+            val sampleStep = 2
+            val gridWidth = (right - left + sampleStep - 1) / sampleStep
+            val gridHeight = (bottom - top + sampleStep - 1) / sampleStep
+            if (gridWidth <= 0 || gridHeight <= 0) return null
+            val sampleCount = gridWidth * gridHeight
 
-        for (startY in 0 until gridHeight) {
-            for (startX in 0 until gridWidth) {
-                if (!pink[startY][startX] || visited[startY][startX]) continue
-                queue.clear()
-                queue.add(startY * gridWidth + startX)
-                visited[startY][startX] = true
-                var count = 0
-                var minX = startX
-                var maxX = startX
-                var minY = startY
-                var maxY = startY
+            // Reuse flat primitive arrays instead of allocating row arrays and a
+            // boxed ArrayDeque for every scan. Buffers grow only when needed.
+            if (pinkMaskScratch.size < sampleCount) {
+                pinkMaskScratch = ByteArray(sampleCount)
+                pinkVisitedScratch = IntArray(sampleCount)
+                pinkQueueScratch = IntArray(sampleCount)
+                pinkVisitGeneration = 0
+            }
+            val pink = pinkMaskScratch
+            val visited = pinkVisitedScratch
+            val queue = pinkQueueScratch
+            if (pinkVisitGeneration == Int.MAX_VALUE) {
+                java.util.Arrays.fill(visited, 0)
+                pinkVisitGeneration = 1
+            } else {
+                pinkVisitGeneration++
+            }
+            val generation = pinkVisitGeneration
 
-                while (queue.isNotEmpty()) {
-                    val index = queue.removeFirst()
-                    val gx = index % gridWidth
-                    val gy = index / gridWidth
-                    count++
-                    minX = minOf(minX, gx)
-                    maxX = maxOf(maxX, gx)
-                    minY = minOf(minY, gy)
-                    maxY = maxOf(maxY, gy)
+            for (gy in 0 until gridHeight) {
+                val y = top + gy * sampleStep
+                val rowOffset = gy * gridWidth
+                for (gx in 0 until gridWidth) {
+                    val pixel = bitmap.getPixel(left + gx * sampleStep, y)
+                    val red = Color.red(pixel)
+                    val green = Color.green(pixel)
+                    val blue = Color.blue(pixel)
+                    pink[rowOffset + gx] = if (red >= 170 && blue >= 105 && green <= 175 &&
+                        red > green * 1.18f && blue > green * 1.08f) 1 else 0
+                }
+            }
 
-                    for (dy in -1..1) {
-                        for (dx in -1..1) {
-                            if (dx == 0 && dy == 0) continue
-                            val nx = gx + dx
-                            val ny = gy + dy
-                            if (nx !in 0 until gridWidth || ny !in 0 until gridHeight) continue
-                            if (!visited[ny][nx] && pink[ny][nx]) {
-                                visited[ny][nx] = true
-                                queue.add(ny * gridWidth + nx)
+            val maxBagDimension = maxOf(timerBounds.height() * 4, (36f * resources.displayMetrics.density).toInt())
+            var bestBounds: Rect? = null
+            var bestCount = 0
+            for (startY in 0 until gridHeight) {
+                val rowOffset = startY * gridWidth
+                for (startX in 0 until gridWidth) {
+                    val startIndex = rowOffset + startX
+                    if (pink[startIndex].toInt() == 0 || visited[startIndex] == generation) continue
+                    var head = 0
+                    var tail = 0
+                    queue[tail++] = startIndex
+                    visited[startIndex] = generation
+                    var count = 0
+                    var minX = startX
+                    var maxX = startX
+                    var minY = startY
+                    var maxY = startY
+                    while (head < tail) {
+                        val index = queue[head++]
+                        val gx = index % gridWidth
+                        val gy = index / gridWidth
+                        count++
+                        minX = minOf(minX, gx)
+                        maxX = maxOf(maxX, gx)
+                        minY = minOf(minY, gy)
+                        maxY = maxOf(maxY, gy)
+                        for (dy in -1..1) {
+                            for (dx in -1..1) {
+                                if (dx == 0 && dy == 0) continue
+                                val nx = gx + dx
+                                val ny = gy + dy
+                                if (nx !in 0 until gridWidth || ny !in 0 until gridHeight) continue
+                                val neighbor = ny * gridWidth + nx
+                                if (visited[neighbor] != generation && pink[neighbor].toInt() != 0) {
+                                    visited[neighbor] = generation
+                                    queue[tail++] = neighbor
+                                }
                             }
                         }
                     }
-                }
-
-                if (count < 18) continue
-                val candidate = Rect(
-                    left + minX * sampleStep,
-                    top + minY * sampleStep,
-                    (left + (maxX + 1) * sampleStep).coerceAtMost(right),
-                    (top + (maxY + 1) * sampleStep).coerceAtMost(bottom)
-                )
-                if (candidate.width() <= 0 || candidate.height() <= 0 ||
-                    candidate.width() > maxBagDimension || candidate.height() > maxBagDimension) continue
-                val aspect = candidate.width().toFloat() / candidate.height().coerceAtLeast(1)
-                if (aspect !in 0.35f..2.8f) continue
-                if (count > bestCount) {
-                    bestCount = count
-                    bestBounds = candidate
+                    if (count < 18) continue
+                    val candidate = Rect(
+                        left + minX * sampleStep,
+                        top + minY * sampleStep,
+                        (left + (maxX + 1) * sampleStep).coerceAtMost(right),
+                        (top + (maxY + 1) * sampleStep).coerceAtMost(bottom)
+                    )
+                    if (candidate.width() <= 0 || candidate.height() <= 0 ||
+                        candidate.width() > maxBagDimension || candidate.height() > maxBagDimension) continue
+                    val aspect = candidate.width().toFloat() / candidate.height().coerceAtLeast(1)
+                    if (aspect !in 0.35f..2.8f) continue
+                    if (count > bestCount) {
+                        bestCount = count
+                        bestBounds = candidate
+                    }
                 }
             }
+            return bestBounds
+        } finally {
+            pinkScanInProgress = false
+            pinkScanCount++
+            val elapsed = SystemClock.elapsedRealtime() - scanStartedAt
+            if (elapsed >= 120L) pinkScanSlowCount++
+            if (elapsed >= 120L || pinkScanCount % 30L == 0L) {
+                android.util.Log.d(
+                    "GivvyPinkBag",
+                    "scans=" + pinkScanCount + " slow=" + pinkScanSlowCount +
+                        " busySkips=" + pinkScanSkippedBusy + " lastMs=" + elapsed
+                )
+            }
         }
-        return bestBounds
     }
 
     private fun findMonitorSendCommentBar(
