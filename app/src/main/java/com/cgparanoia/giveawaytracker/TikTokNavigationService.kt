@@ -870,13 +870,14 @@ class TikTokNavigationService : AccessibilityService() {
         val area = Rect(matchArea)
         if (!area.intersect(Rect(0, 0, frame.width, frame.height))) return null
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        val sizes = intArrayOf(42, 50, 58, 66, 74, 82, 90)
+        // Search a wider range of avatar sizes with denser overlapping samples.
+        val sizes = intArrayOf(30, 36, 42, 48, 54, 60, 66, 72, 78, 84, 92, 100, 108, 116)
             .map { (it * density).toInt().coerceAtLeast(24) }
             .filter { it <= area.width() && it <= area.height() }
         val candidates = mutableListOf<CarouselThumbnailCandidate>()
-        val maxDistance = 9
+        val maxDistance = 8
         for (size in sizes) {
-            val step = maxOf((6f * density).toInt(), size / 5).coerceAtLeast(1)
+            val step = maxOf((4f * density).toInt(), size / 8).coerceAtLeast(1)
             var top = area.top
             while (top + size <= area.bottom) {
                 var left = area.left
@@ -938,6 +939,14 @@ class TikTokNavigationService : AccessibilityService() {
         val point = if (matchArea == null) null else findCarouselThumbnailPoint(frame, targetHash, matchArea)
         frame.recycle()
         if (point == null) return
+
+        // During a swipe, signal the gesture controller to release at the next
+        // segment edge. Never tap coordinates from a moving carousel frame.
+        if (softScanPollingActive) {
+            softScanCandidateFound = true
+            toast("HUD thumbnail spotted during scroll; stopping to confirm $targetName…")
+            return
+        }
 
         val latestRoot = rootInActiveWindow ?: return
         if (latestRoot.packageName?.toString() != TIKTOK_PACKAGE ||
@@ -1973,18 +1982,19 @@ class TikTokNavigationService : AccessibilityService() {
         // attempt cap can terminate early on creators farther along the row.
         val beforeSwipe = carouselVisibleNameSignature(root)
         softScanCandidateFound = false
-        carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime() + 750L
-        toast("Stream not visible; soft-scanning during swipe (" + (attempt + 1) + ")…")
+        carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime()
+        toast("Stream not visible; checking names and thumbnails during swipe (" + (attempt + 1) + ")…")
         swipeInboxCarouselLeft {
             if (step != Step.OPEN_INBOX) return@swipeInboxCarouselLeft
             if (softScanCandidateFound) {
-                // Never use coordinates captured while the carousel was moving.
-                // Re-enter the normal scan path so it reads a fresh tree and
-                // performs the unchanged exact-name verification before tapping.
+                // Re-read text from the settled accessibility tree and give the
+                // image matcher a fresh post-swipe frame before another swipe starts.
                 softScanCandidateFound = false
+                carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime()
+                lastCarouselThumbnailFrameAt = 0L
                 handler.postDelayed({
                     if (step == Step.OPEN_INBOX) scanInboxStreamList(attempt)
-                }, 120L)
+                }, 750L)
             } else {
                 handler.postDelayed({
                     if (step != Step.OPEN_INBOX) return@postDelayed
@@ -2230,9 +2240,18 @@ class TikTokNavigationService : AccessibilityService() {
             if (handleMatches.size == 1) return handleMatches.single()
         }
 
-        // Fail closed on partial or approximate OCR matches. A carousel text
-        // candidate must match the complete normalized display name or saved handle.
-        // The independent HUD-thumbnail matcher remains the alternate identity route.
+        // Secondary route: exact first eight normalized characters. Require one
+        // unique visible label so similar creator names cannot cause an ambiguous tap.
+        val wantedPrefix = wanted.take(8)
+        if (wantedPrefix.length == 8) {
+            val prefixMatches = labels.filter { it.first.length >= 8 && it.first.take(8) == wantedPrefix }
+                .map { it.second }
+                .distinctBy { listOf(it.left, it.top, it.right, it.bottom) }
+            if (prefixMatches.size == 1) return prefixMatches.single()
+        }
+
+        // Fail closed on ambiguous or approximate OCR matches. The independent
+        // HUD-thumbnail matcher remains the alternate identity route.
         return null
     }
 
