@@ -67,6 +67,7 @@ class OverlayService : Service() {
  private var bubbleParams:WindowManager.LayoutParams?=null
  private var expanded=false
  private var settingsDialog:AlertDialog?=null
+ private var notificationListWindow:View?=null
  private var fetchRunningUi=false
  private var fetchStatusView:TextView?=null
  private var fetchButtonView:FrameLayout?=null
@@ -658,6 +659,45 @@ class OverlayService : Service() {
   val scroll=ScrollView(this).apply { isFillViewport=true; addView(rows) }; box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
   panel=box; wm.addView(box,params); bubble?.visibility=View.GONE; attachDrag(dragHandleLeft,params); attachDrag(dragHandleRight,params); refresh()
  }
+
+ private fun showNotificationListWindow(){
+  if(notificationListWindow!=null)return
+  val d=resources.displayMetrics.density
+  fun px(v:Int)=(v*d+0.5f).toInt()
+  val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(px(12),px(10),px(12),px(10));background=GradientDrawable().apply{setColor(0xF20B0911.toInt());cornerRadius=px(15).toFloat();setStroke(px(1),0xFF7BDB27.toInt())}}
+  val header=TextView(this).apply{text="NOTIFICATION LIST  ⋮⋮";textSize=16f;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(0xFFB5FF39.toInt());gravity=Gravity.CENTER;setPadding(px(8),px(8),px(8),px(10));contentDescription="Drag to move notification list"}
+  root.addView(header,LinearLayout.LayoutParams(-1,px(44)))
+  val rows=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+  root.addView(ScrollView(this).apply{isFillViewport=true;addView(rows)},LinearLayout.LayoutParams(-1,0,1f))
+  val history=GoblinNotice.getHistory(this)
+  if(history.isEmpty())rows.addView(TextView(this).apply{text="No debug notifications have been recorded yet.";textSize=13f;setTextColor(0xFFBDB1D0.toInt());gravity=Gravity.CENTER;setPadding(px(8),px(24),px(8),px(24))})
+  else history.forEachIndexed{index,e->
+   if(index>0)rows.addView(View(this).apply{setBackgroundColor(0xFF493B55.toInt())},LinearLayout.LayoutParams(-1,px(1)).apply{topMargin=px(5);bottomMargin=px(5)})
+   rows.addView(TextView(this).apply{text=java.text.SimpleDateFormat("MM/dd/yyyy hh:mm:ss a",java.util.Locale.getDefault()).format(java.util.Date(e.timestamp));textSize=10f;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(0xFFB5FF39.toInt())})
+   rows.addView(TextView(this).apply{text=e.message;textSize=13f;setTextColor(Color.WHITE);setPadding(0,px(2),0,px(3))})
+  }
+  val actions=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;setPadding(0,px(8),0,0)}
+  fun action(label:String,click:()->Unit)=TextView(this).apply{text=label;textSize=13f;typeface=android.graphics.Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER;setTextColor(Color.WHITE);background=GradientDrawable().apply{cornerRadius=px(9).toFloat();setColor(0xFF21172D.toInt());setStroke(px(1),0xFF7BDB27.toInt())};setPadding(px(10),px(9),px(10),px(9));setOnClickListener{click()}}
+  actions.addView(action("Copy Notifications"){
+   val copy=buildString{append("GIVVY GOBLIN - DEBUG NOTIFICATIONS\\n\\n");history.forEach{e->append(java.text.SimpleDateFormat("MM/dd/yyyy hh:mm:ss a",java.util.Locale.getDefault()).format(java.util.Date(e.timestamp))).append(" - ").append(e.message).append("\\n")}}.trimEnd()
+   try{val cb=getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager;cb.setPrimaryClip(android.content.ClipData.newPlainText("Givvy Goblin debug notifications",copy));Toast.makeText(this@OverlayService,"Notification history copied",Toast.LENGTH_SHORT).show()}catch(_:Exception){Toast.makeText(this@OverlayService,"Couldn't copy notification history",Toast.LENGTH_SHORT).show()}
+  },LinearLayout.LayoutParams(0,px(42),1f).apply{rightMargin=px(5)})
+  actions.addView(action("Close"){try{notificationListWindow?.let{wm.removeView(it)}}catch(_:Exception){};notificationListWindow=null},LinearLayout.LayoutParams(0,px(42),0.65f).apply{leftMargin=px(5)})
+  root.addView(actions)
+  val type=if(Build.VERSION.SDK_INT>=26)WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
+  val sw=resources.displayMetrics.widthPixels;val sh=resources.displayMetrics.heightPixels
+  val lp=WindowManager.LayoutParams(px(330),px(430),type,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.START;x=((sw-width)/2).coerceAtLeast(0);y=((sh-height)/2).coerceAtLeast(0)}
+  var downX=0f;var downY=0f;var sx=0;var sy=0
+  header.setOnTouchListener{_,ev->when(ev.actionMasked){
+   MotionEvent.ACTION_DOWN->{downX=ev.rawX;downY=ev.rawY;sx=lp.x;sy=lp.y;true}
+   MotionEvent.ACTION_MOVE->{lp.x=(sx+(ev.rawX-downX).toInt()).coerceIn(0,(sw-root.width).coerceAtLeast(0));lp.y=(sy+(ev.rawY-downY).toInt()).coerceIn(0,(sh-root.height).coerceAtLeast(0));try{wm.updateViewLayout(root,lp)}catch(_:Exception){};true}
+   MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->true
+   else->true
+  }}
+  notificationListWindow=root
+  try{wm.addView(root,lp)}catch(_:Exception){notificationListWindow=null;Toast.makeText(this,"Couldn't open Notification List",Toast.LENGTH_SHORT).show()}
+ }
+
  private fun showSettings(){
   val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(8)); setBackgroundColor(0xFF0B0911.toInt()) }
   val settingsHeader=FrameLayout(this).apply {
@@ -732,7 +772,7 @@ class OverlayService : Service() {
    }
   }
   val tabButtons=mutableMapOf<String,TextView>()
-  val tabNames=listOf("Goblin Alerts","Favored / Ignored","Timer Options","Smart Conflict Removal","Automation","Fetch","Adjustments","Targeting","Statistics")
+  val tabNames=listOf("Goblin Alerts","Favored / Ignored","Timer Options","Smart Conflict Removal","Automation","Fetch","Adjustments","Targeting","Statistics","Debug Notifications")
   tabNames.chunked(2).forEach { pair ->
    val tabRow=LinearLayout(this).apply {
     orientation=LinearLayout.HORIZONTAL
@@ -843,6 +883,12 @@ class OverlayService : Service() {
     else { button.setTextColor(0xFFE9E1F5.toInt()); button.typeface=android.graphics.Typeface.DEFAULT_BOLD }
    }
    when(selected) {
+    "Debug Notifications" -> {
+     heading("Debug Notifications")
+     description("Control the existing popup notifications and review the 20 most recent messages Goblin has generated.")
+     toggle("Show debug notification window","debug_notifications_enabled",true)
+     body.addView(solidButton("Notification List") { showNotificationListWindow() },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(8) })
+    }
     "Statistics" -> {
      fun statRow(label:String,valueView:TextView) {
       val row=LinearLayout(this).apply {
@@ -1123,9 +1169,6 @@ class OverlayService : Service() {
      slider("Overlay window height","panel_height",180,660,panelHeight," dp")
      heading("Appearance")
      slider("Panel opacity","opacity",70,255,opacity,"")
-     heading("Debug Notifications")
-     description("Show or hide the centered status/debug popup window. This does not stop Fetch, Monitor, or HUD activity.")
-     toggle("Show debug notification window","debug_notifications_enabled",true)
      body.addView(solidButton("Default Settings") {
       val confirm=AlertDialog.Builder(this@OverlayService)
        .setTitle("Restore default adjustments?")
@@ -1740,6 +1783,6 @@ class OverlayService : Service() {
   }
   override fun onFinish(){}
  }.start()}
- override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(statsReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchStateReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchAutoSelectReceiver)}catch(_:Exception){};try{unregisterReceiver(monitorPressFetchReceiver)}catch(_:Exception){};fetchButtonView=null;collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
+ override fun onDestroy(){ticker?.cancel();settingsDialog?.dismiss();settingsDialog=null;try{notificationListWindow?.let{wm.removeView(it)}}catch(_:Exception){};notificationListWindow=null;try{unregisterReceiver(timerReceiver)}catch(_:Exception){};try{unregisterReceiver(statsReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchStateReceiver)}catch(_:Exception){};try{unregisterReceiver(fetchAutoSelectReceiver)}catch(_:Exception){};try{unregisterReceiver(monitorPressFetchReceiver)}catch(_:Exception){};fetchButtonView=null;collapse();bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;super.onDestroy()}
  override fun onBind(intent:Intent?):IBinder?=null
 }
