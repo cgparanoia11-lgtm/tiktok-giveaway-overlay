@@ -78,14 +78,17 @@ object GoblinNotice {
    }
    val params=WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,type,
     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-    PixelFormat.TRANSLUCENT).apply{
-     gravity=Gravity.TOP or Gravity.START
-     x=((appContext.resources.displayMetrics.widthPixels-dp(330))/2).coerceAtLeast(0)
-     y=appContext.resources.displayMetrics.heightPixels/2
-    }
-   var downX=0f;var downY=0f;var startX=params.x;var startY=params.y
+    PixelFormat.TRANSLUCENT).apply{gravity=Gravity.CENTER;x=0;y=0}
+   var downX=0f;var downY=0f;var startX=0;var startY=0
    notice.setOnTouchListener{view,event->when(event.actionMasked){
-    MotionEvent.ACTION_DOWN->{downX=event.rawX;downY=event.rawY;startX=params.x;startY=params.y;true}
+    MotionEvent.ACTION_DOWN->{
+     downX=event.rawX;downY=event.rawY
+     startX=((appContext.resources.displayMetrics.widthPixels-view.width)/2).coerceAtLeast(0)
+     startY=((appContext.resources.displayMetrics.heightPixels-view.height)/2).coerceAtLeast(0)
+     params.gravity=Gravity.TOP or Gravity.START;params.x=startX;params.y=startY
+     try{manager.updateViewLayout(notice,params)}catch(_:Exception){}
+     true
+    }
     MotionEvent.ACTION_MOVE->{
      val maxX=(appContext.resources.displayMetrics.widthPixels-view.width).coerceAtLeast(0)
      val maxY=(appContext.resources.displayMetrics.heightPixels-view.height).coerceAtLeast(0)
