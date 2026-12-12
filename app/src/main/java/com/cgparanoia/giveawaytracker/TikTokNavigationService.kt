@@ -135,6 +135,8 @@ class TikTokNavigationService : AccessibilityService() {
     private var step = Step.IDLE
     private var fetchRunning = false
     private var fetchRestartPending = false
+    // Ensures each Fetch activation performs the Inbox refresh swipe only once.
+    private var fetchInboxRefreshStarted = false
     private var fetchWatchdogLastProgressAt = 0L
     private var fetchWatchdogRecoveryCount = 0
     private var fetchWatchdogRecoveryWindowStartedAt = 0L
@@ -411,6 +413,7 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         fetchRestartPending = false
+        fetchInboxRefreshStarted = false
         beginStatsRunIfNeeded()
         handler.removeCallbacksAndMessages(null)
         fetchedStreamNames.clear()
@@ -644,8 +647,8 @@ class TikTokNavigationService : AccessibilityService() {
             if (fetchTransferReceiptConfirmed) {
                 toast("Pink giveaway detected. HUD transfer confirmed; fetching the next LIVE…")
                 advanceFetchToNextLive()
-            } else if (elapsedMs >= 4_750L) {
-                toast("Pink giveaway detected, but no HUD entry appeared within 5 seconds. Continuing Fetch anyway…")
+            } else if (elapsedMs >= 7_750L) {
+                toast("Pink giveaway detected, but no HUD entry appeared within 8 seconds. Continuing Fetch anyway…")
                 advanceFetchToNextLive()
             } else {
                 schedulePinkBagReceiptCheck(key, elapsedMs + 250L)
@@ -1751,8 +1754,20 @@ class TikTokNavigationService : AccessibilityService() {
                 }, 350L)
             } else if (fetchRunning) {
                 markFetchProgress()
-                toast("Inbox opened. Selecting the first visible LIVE stream…")
-                handler.postDelayed({ fetchSelectFirstVisibleStream() }, 350L)
+                if (!fetchInboxRefreshStarted) {
+                    fetchInboxRefreshStarted = true
+                    toast("Inbox opened. Performing Monitor's downward swipe before Fetch scanning…")
+                    handler.postDelayed({
+                        if (fetchRunning && step == Step.OPEN_INBOX) {
+                            startInboxRefresh {
+                                if (fetchRunning && step == Step.OPEN_INBOX) {
+                                    toast("Inbox refresh settled. Selecting the first visible LIVE stream…")
+                                    fetchSelectFirstVisibleStream()
+                                }
+                            }
+                        }
+                    }, 350L)
+                }
             } else {
                 toast("Inbox window is already open; going straight to carousel scan")
                 handler.postDelayed({ checkVisibleTargetBeforeRefresh() }, 350L)
@@ -1832,7 +1847,7 @@ class TikTokNavigationService : AccessibilityService() {
      * If TikTok does not expose one to Accessibility, use the existing Wait Time
      * setting as a fallback rather than blocking navigation indefinitely.
      */
-    private fun startInboxRefresh() {
+    private fun startInboxRefresh(onSettled: (() -> Unit)? = null) {
         if (step != Step.OPEN_INBOX) return
         if (!isTikTokForeground()) {
             fail("TikTok left the foreground before Inbox refresh")
@@ -1866,7 +1881,7 @@ class TikTokNavigationService : AccessibilityService() {
         val accepted = dispatchGesture(pullGesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 refreshGestureCompleted = true
-                handler.postDelayed({ pollInboxRefreshCompletion() }, 100L)
+                handler.postDelayed({ pollInboxRefreshCompletion(onSettled) }, 100L)
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
@@ -1880,7 +1895,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
     }
 
-    private fun pollInboxRefreshCompletion() {
+    private fun pollInboxRefreshCompletion(onSettled: (() -> Unit)? = null) {
         if (!refreshObservationActive || !refreshGestureCompleted || step != Step.OPEN_INBOX) return
 
         val root = rootInActiveWindow
@@ -1900,7 +1915,7 @@ class TikTokNavigationService : AccessibilityService() {
         if (refreshIndicatorSeen && !indicatorVisible) {
             refreshObservationActive = false
             toast("Inbox refresh completed; waiting for the carousel to settle…")
-            waitForInboxCarouselSettled()
+            waitForInboxCarouselSettled(onSettled = onSettled)
             return
         }
 
@@ -1909,7 +1924,7 @@ class TikTokNavigationService : AccessibilityService() {
         if (!refreshIndicatorSeen && elapsed >= fallbackMs) {
             refreshObservationActive = false
             toast("Refresh indicator unavailable; allowing the carousel to settle…")
-            waitForInboxCarouselSettled()
+            waitForInboxCarouselSettled(onSettled = onSettled)
             return
         }
 
@@ -1919,7 +1934,7 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
 
-        handler.postDelayed({ pollInboxRefreshCompletion() }, 100L)
+        handler.postDelayed({ pollInboxRefreshCompletion(onSettled) }, 100L)
     }
 
     /**
@@ -1930,7 +1945,8 @@ class TikTokNavigationService : AccessibilityService() {
     private fun waitForInboxCarouselSettled(
         previousSignature: String = "",
         stableSamples: Int = 0,
-        startedAt: Long = android.os.SystemClock.elapsedRealtime()
+        startedAt: Long = android.os.SystemClock.elapsedRealtime(),
+        onSettled: (() -> Unit)? = null
     ) {
         if (step != Step.OPEN_INBOX) return
         if (!isTikTokForeground()) {
@@ -1957,8 +1973,13 @@ class TikTokNavigationService : AccessibilityService() {
         // Require a readable, unchanged carousel across several samples and
         // a minimum settling interval after refresh completion.
         if (elapsed >= 600L && nextStableSamples >= 3) {
-            toast("Inbox carousel settled; scanning for $targetName…")
-            scanInboxStreamList(0)
+            if (onSettled != null) {
+                toast("Inbox carousel settled after refresh.")
+                onSettled()
+            } else {
+                toast("Inbox carousel settled; scanning for $targetName…")
+                scanInboxStreamList(0)
+            }
             return
         }
 
@@ -1970,7 +1991,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
 
         handler.postDelayed({
-            waitForInboxCarouselSettled(signature, nextStableSamples, startedAt)
+            waitForInboxCarouselSettled(signature, nextStableSamples, startedAt, onSettled)
         }, 150L)
     }
 
