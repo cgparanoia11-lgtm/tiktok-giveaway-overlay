@@ -171,16 +171,10 @@ class TikTokNavigationService : AccessibilityService() {
                 handler.postDelayed(this, 5_000L)
                 return
             }
-            val monitorActive = monitorAutoOpenPending || step == Step.MONITOR_WAIT_TIMER ||
-                monitorSendCommentInProgress ||
-                prefs.getBoolean("monitor_giveaway_scan_active", false)
-            if (monitorActive) {
-                fetchWatchdogLastProgressAt = now
-                handler.postDelayed(this, 5_000L)
-                return
-            }
+            val timeoutMs = prefs.getInt("fetch_watchdog_interval_seconds", 60)
+                .coerceIn(30, 60) * 1000L
             if (fetchWatchdogLastProgressAt == 0L) fetchWatchdogLastProgressAt = now
-            if (now - fetchWatchdogLastProgressAt >= 60_000L) {
+            if (now - fetchWatchdogLastProgressAt >= timeoutMs) {
                 recoverFetchWithWatchdog()
                 return
             }
@@ -418,9 +412,11 @@ class TikTokNavigationService : AccessibilityService() {
         fetchWatchdogLastRecoveryAt = now
         android.util.Log.w(
             "GivvyFetch",
-            "Watchdog recovery ${fetchWatchdogRecoveryCount}/2: no meaningful Fetch progress for 60 seconds; step=$step"
+            "Watchdog recovery ${fetchWatchdogRecoveryCount}/2: no automation progress; step=$step"
         )
-        restartFetchFromBeginning("Watchdog detected no Fetch progress for 60 seconds.")
+        val timeoutSeconds = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getInt("fetch_watchdog_interval_seconds", 60).coerceIn(30, 60)
+        restartFetchFromBeginning("Watchdog detected no Fetch or Monitor activity for $timeoutSeconds seconds.")
     }
 
     private fun beginFetch() {
