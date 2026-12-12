@@ -22,7 +22,7 @@ android {
 
     defaultConfig {
         // Keep this ID unchanged so the APK installs as an update.
-        applicationId = "com.cgparanoia.givvygoblin.v2"
+        applicationId = "com.cgparanoia.givvygoblin.v3"
         minSdk = 26
         targetSdk = 35
         versionCode = goblinBuildNumber
