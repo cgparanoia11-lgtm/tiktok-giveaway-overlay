@@ -292,6 +292,21 @@ class OverlayService : Service() {
     updateHudNotification("HUD skipped $detectedName: timer did not exceed the ${alarmThresholdSeconds}-second transfer threshold")
     return
    }
+   if(fetchActive && !alreadyTracked && seconds > alarmThresholdSeconds &&
+      settings.getBoolean("smart_conflict_resolution_enabled",true)) {
+    val candidateDeadline=capturedAt+seconds*1000L
+    val now=SystemClock.elapsedRealtime()
+    val conflictWindowMs=mainAlertCooldownSeconds()*1000L
+    val conflict=active.firstOrNull { existing ->
+     existing.deadlineElapsedRealtime>now &&
+      kotlin.math.abs(existing.deadlineElapsedRealtime-candidateDeadline)<=conflictWindowMs
+    }
+    if(conflict!=null) {
+     updateHudNotification("Fetch blocked $detectedName: Smart Conflict Resolution found a nearby HUD timer")
+     android.util.Log.i("GivvyFetch","Blocked HUD transfer for $detectedName: conflicts with ${conflict.name} inside the ${mainAlertCooldownSeconds()}s alert-plus-buffer window")
+     return
+    }
+   }
    if(nameKey.isNotBlank() && nameKey in ignoredNames) {
     updateHudNotification("HUD skipped an ignored stream")
     return
