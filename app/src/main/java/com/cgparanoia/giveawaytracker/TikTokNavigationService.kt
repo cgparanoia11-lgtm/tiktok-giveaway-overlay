@@ -233,6 +233,16 @@ class TikTokNavigationService : AccessibilityService() {
                 return
             }
             monitorAutoOpenPending = intent.getBooleanExtra(EXTRA_MONITOR_AUTO_OPEN, false)
+            // A Monitor alarm takes ownership away from Fetch. Stop Fetch without
+            // navigating away from the current TikTok screen; Monitor's own
+            // beginNavigation flow will perform the required Inbox handoff.
+            if (monitorAutoOpenPending && fetchRunning) {
+                stopFetch(
+                    "Fetch paused for Monitor. Finding the alarmed stream…",
+                    returnToInbox = false,
+                    preserveStatsRun = true
+                )
+            }
             monitorTimerTapInProgress = false
             monitorDeadlineElapsedRealtime = intent.getLongExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L)
             monitorLastTimerTapAt = 0L
@@ -1673,8 +1683,17 @@ class TikTokNavigationService : AccessibilityService() {
                 bounds.centerY() <= screen.top + (screen.height() * 0.30f).toInt()
         }
         if (inboxHeadingVisible) {
-            markFetchProgress()
-            if (fetchRunning) {
+            if (monitorAutoOpenPending) {
+                // Monitor must search for its exact alarm target even if a stale
+                // Fetch-running flag is still present during the handoff.
+                toast("Inbox opened. Monitor is locating $targetName…")
+                handler.postDelayed({
+                    if (monitorAutoOpenPending && step == Step.OPEN_INBOX) {
+                        checkVisibleTargetBeforeRefresh()
+                    }
+                }, 350L)
+            } else if (fetchRunning) {
+                markFetchProgress()
                 toast("Inbox opened. Selecting the first visible LIVE stream…")
                 handler.postDelayed({ fetchSelectFirstVisibleStream() }, 350L)
             } else {
