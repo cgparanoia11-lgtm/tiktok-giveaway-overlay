@@ -396,6 +396,29 @@ class TikTokNavigationService : AccessibilityService() {
         handler.postDelayed(fetchWatchdogRunnable, 5_000L)
     }
 
+    private fun clearMonitorStateForWatchdogRecovery() {
+        if (!monitorAutoOpenPending && !monitorSendCommentInProgress &&
+            !getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+                .getBoolean("monitor_giveaway_scan_active", false)) return
+        handler.removeCallbacks(monitorVerifyRunnable)
+        handler.removeCallbacks(monitorTargetWatchRunnable)
+        handler.removeCallbacks(monitorHudClearWatchRunnable)
+        monitorHudClearWatchActive = false
+        monitorAutoOpenPending = false
+        setMonitorGiveawayScanActive(false)
+        monitorTimerTapInProgress = false
+        monitorDeadlineElapsedRealtime = 0L
+        monitorLastTimerTapAt = 0L
+        monitorTimerTapAttempted = false
+        monitorGiveawayTapLocked = false
+        monitorSendCommentCheckAfterElapsedRealtime = 0L
+        monitorSendCommentAttempted = false
+        monitorSendCommentInProgress = false
+        monitorSendCommentConfirmed = false
+        monitorStatsCounted = false
+        step = Step.IDLE
+    }
+
     private fun recoverFetchWithWatchdog() {
         if (!fetchRunning || fetchRestartPending || automationCancelled) return
         val now = android.os.SystemClock.elapsedRealtime()
@@ -410,6 +433,7 @@ class TikTokNavigationService : AccessibilityService() {
         }
         fetchWatchdogRecoveryCount += 1
         fetchWatchdogLastRecoveryAt = now
+        clearMonitorStateForWatchdogRecovery()
         android.util.Log.w(
             "GivvyFetch",
             "Watchdog recovery ${fetchWatchdogRecoveryCount}/2: no automation progress; step=$step"
@@ -1522,6 +1546,7 @@ class TikTokNavigationService : AccessibilityService() {
 
         handler.removeCallbacksAndMessages(null)
         targetName = requestedName
+        markFetchProgress()
         carouselThumbnailMatchUsed = false
         lastNavigationRequestAt = now
         step = Step.OPEN_INBOX
@@ -2780,6 +2805,7 @@ class TikTokNavigationService : AccessibilityService() {
             return
         }
         step = Step.MONITOR_WAIT_TIMER
+        markFetchProgress()
         setMonitorGiveawayScanActive(true)
         monitorTimerTapInProgress = false
         toast("$targetName's LIVE is open. Looking for the pink giveaway bag beside its countdown…")
@@ -2793,6 +2819,7 @@ class TikTokNavigationService : AccessibilityService() {
         if (!monitorAutoOpenPending || step != Step.MONITOR_WAIT_TIMER ||
             monitorTimerTapInProgress || monitorGiveawayTapLocked) return
         if (!isTikTokForeground()) return
+        markFetchProgress()
         val now = android.os.SystemClock.elapsedRealtime()
         if (monitorDeadlineElapsedRealtime > 0L && now >= monitorDeadlineElapsedRealtime) {
             finishMonitorAttempt("Monitor stopped: the HUD giveaway timer reached zero before the comment window opened.")
@@ -2927,6 +2954,7 @@ class TikTokNavigationService : AccessibilityService() {
             !monitorTimerTapAttempted || monitorSendCommentAttempted ||
             monitorSendCommentInProgress || !isTikTokForeground()) return
 
+        markFetchProgress()
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != TIKTOK_PACKAGE) return
         val left = intent.getIntExtra(ScreenCaptureService.EXTRA_TIMER_LEFT, -1)
