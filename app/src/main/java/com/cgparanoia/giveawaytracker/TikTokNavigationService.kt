@@ -1100,12 +1100,23 @@ class TikTokNavigationService : AccessibilityService() {
         step = Step.FETCH_WAIT_TIMER
         markFetchProgress()
         startFetchHudDuplicateWatch()
-        if (nextLive) {
-            toast("Next LIVE is ready. Checking the timer area for giveaway animation (3 seconds)…")
+        val animationDetectionEnabled = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
+            .getBoolean("fetch_giveaway_animation_detection_enabled", false)
+        if (animationDetectionEnabled) {
+            if (nextLive) {
+                toast("Next LIVE is ready. Checking the timer area for giveaway animation (3 seconds)…")
+            } else {
+                toast("LIVE opened. Checking the timer area for giveaway animation (3 seconds)…")
+            }
+            startFetchGiveawayAnimationObservation()
         } else {
-            toast("LIVE opened. Checking the timer area for giveaway animation (3 seconds)…")
+            if (nextLive) {
+                toast("Next LIVE is ready. Checking for giveaway timer (8 seconds)…")
+            } else {
+                toast("LIVE opened. Checking for giveaway timer (8 seconds)…")
+            }
+            startFetchTimerTimeout()
         }
-        startFetchGiveawayAnimationObservation()
     }
 
     private fun verifyNextFetchLive(attempt: Int = 0) {
