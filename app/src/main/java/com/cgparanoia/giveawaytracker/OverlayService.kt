@@ -847,9 +847,6 @@ class OverlayService : Service() {
     }
     "Goblin Alerts" -> {
      toggle("Mute all alerts","alerts_muted",false)
-     heading("Fetch Protection")
-     toggle("Watchdog — 60-second Fetch recovery","fetch_watchdog_enabled",true)
-     description("Automatically restarts Fetch if its rotation makes no meaningful progress for 60 seconds. It won't interrupt active Monitor giveaway handling. After two recoveries within 10 minutes, Watchdog pauses Fetch and notifies you.")
      heading("Main Alert")
      description("Choose when the main alert triggers and how it sounds.")
      val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
@@ -978,6 +975,20 @@ class OverlayService : Service() {
      description("Conflicting stream rows are removed from the HUD only. They are not added to the Ignore List and may be detected again later.")
     }
     "Automation" -> {
+     heading("Watchdog Protection")
+     toggle("Enable Watchdog","fetch_watchdog_enabled",true)
+     description("Watchdog starts only when you start Fetch. It monitors meaningful activity across Fetch and Monitor, and performs the agreed recovery if automation stalls. Cancel stops Watchdog along with all other automation.")
+     val watchdogGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
+     val watchdogSeconds=settings.getInt("fetch_watchdog_interval_seconds",60).let { if(it<=30) 30 else 60 }
+     listOf(30,60).forEach { seconds ->
+      val option=RadioButton(this).apply { text=seconds.toString()+" seconds"; tag="alertWhiteText"; setTextColor(Color.WHITE); id=View.generateViewId(); isChecked=seconds==watchdogSeconds }
+      watchdogGroup.addView(option)
+      option.setOnCheckedChangeListener { _,checked ->
+       if(checked) settings.edit().putInt("fetch_watchdog_interval_seconds",seconds).apply()
+      }
+     }
+     body.addView(watchdogGroup)
+     description("If there are two automatic recoveries within 10 minutes, Watchdog pauses Fetch and notifies you instead of looping.")
      heading("Fetch Detection")
      description("When enabled, Fetch first watches for giveaway animation for 3 seconds, then uses the existing 8-second giveaway timer detection window. When disabled, Fetch skips the animation check and uses only the 8-second timer detection window.")
      toggle("3-Second Animation Detection","fetch_giveaway_animation_detection_enabled",false)
