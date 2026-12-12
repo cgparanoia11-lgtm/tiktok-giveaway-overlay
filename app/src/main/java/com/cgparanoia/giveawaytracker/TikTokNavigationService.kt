@@ -29,6 +29,26 @@ class TikTokNavigationService : AccessibilityService() {
     private var carouselThumbnailMatchUsed = false
     // Set only for a main-alarm Monitor navigation; manual thumbnail navigation is unaffected.
     private var monitorAutoOpenPending = false
+    // Bounds only Monitor's Inbox LIVE carousel search; it does not limit entry or timer handling.
+    private var monitorCarouselSearchStartedAt = 0L
+    private var monitorCarouselSearchHandoffStarted = false
+    private val monitorCarouselSearchTimeoutRunnable = object : Runnable {
+        override fun run() {
+            if (!monitorAutoOpenPending || step != Step.OPEN_INBOX ||
+                monitorCarouselSearchHandoffStarted || monitorCarouselSearchStartedAt == 0L) return
+            val elapsed = android.os.SystemClock.elapsedRealtime() - monitorCarouselSearchStartedAt
+            if (elapsed <= MONITOR_CAROUSEL_SEARCH_TIMEOUT_MS) {
+                handler.postDelayed(this, MONITOR_CAROUSEL_SEARCH_TIMEOUT_MS + 1L - elapsed)
+                return
+            }
+            monitorCarouselSearchHandoffStarted = true
+            android.util.Log.i("GivvyMonitor", "Monitor carousel search exceeded 25 seconds; handing control back to Fetch")
+            fail("Monitor couldn't find the alarmed stream within 25 seconds. Fetch is restarting.")
+            handler.postDelayed({
+                if (!automationCancelled && step == Step.IDLE && !fetchRunning) beginFetch()
+            }, 1200L)
+        }
+    }
     private var monitorTimerTapInProgress = false
     private var monitorDeadlineElapsedRealtime = 0L
     private var monitorLastTimerTapAt = 0L
@@ -1488,6 +1508,9 @@ class TikTokNavigationService : AccessibilityService() {
     private fun beginNavigation(name: String) {
         setCarouselThumbnailScanActive(false)
         carouselThumbnailTapInFlight = false
+        monitorCarouselSearchStartedAt = 0L
+        monitorCarouselSearchHandoffStarted = false
+        handler.removeCallbacks(monitorCarouselSearchTimeoutRunnable)
         val requestedName = name.replace(Regex("[.…]+\\s*$"), "").trim()
         if (requestedName.isBlank()) {
             fail("The stream name only contained an ellipsis")
@@ -2047,6 +2070,14 @@ class TikTokNavigationService : AccessibilityService() {
      */
     private fun scanInboxStreamList(attempt: Int) {
         if (step != Step.OPEN_INBOX) return
+        // Start the 25-second clock only once Monitor has reached the carousel
+        // search phase. Fetch and manual navigation never use this timeout.
+        if (monitorAutoOpenPending && monitorCarouselSearchStartedAt == 0L &&
+            !monitorCarouselSearchHandoffStarted) {
+            monitorCarouselSearchStartedAt = android.os.SystemClock.elapsedRealtime()
+            handler.removeCallbacks(monitorCarouselSearchTimeoutRunnable)
+            handler.postDelayed(monitorCarouselSearchTimeoutRunnable, MONITOR_CAROUSEL_SEARCH_TIMEOUT_MS + 1L)
+        }
         if (!isTikTokForeground()) { fail("TikTok left the foreground while opening Inbox"); return }
         val root = rootInActiveWindow ?: run { fail("Couldn't read TikTok's Inbox LIVE carousel"); return }
         if (!hasCarouselTarget()) { fail("Set Settings > Targeting > Carousel Swipe Location before navigating"); return }
@@ -2054,6 +2085,8 @@ class TikTokNavigationService : AccessibilityService() {
         carouselThumbnailTapAllowedAt = android.os.SystemClock.elapsedRealtime()
         val match = findInboxNameBounds(root)
         if (match != null) {
+            handler.removeCallbacks(monitorCarouselSearchTimeoutRunnable)
+            monitorCarouselSearchStartedAt = 0L
             setCarouselThumbnailScanActive(false)
             step = Step.VERIFY_LIVE
             toast("Found creator name $targetName; tapping the text…")
@@ -3525,6 +3558,7 @@ class TikTokNavigationService : AccessibilityService() {
         const val EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME = "monitor_deadline_elapsed_realtime"
         const val ACTION_HUD_TIMER_EXPIRED = "com.cgparanoia.giveawaytracker.HUD_TIMER_EXPIRED"
         const val EXTRA_HUD_EXPIRED_STREAM_NAME = "hud_expired_stream_name"
+        private const val MONITOR_CAROUSEL_SEARCH_TIMEOUT_MS = 25_000L
         private const val TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
     }
 }
