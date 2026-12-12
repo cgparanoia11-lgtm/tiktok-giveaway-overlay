@@ -938,7 +938,7 @@ class TikTokNavigationService : AccessibilityService() {
                             ) < maxOf(it.size, candidate.size) * 0.70
                         }
                         if (nearby < 0) candidates.add(candidate)
-                        else if (distance < candidates[nearby].distance) candidates[nearby] = candidate
+                        else if (combinedDistance < candidates[nearby].distance) candidates[nearby] = candidate
                     }
                     left += step
                 }
