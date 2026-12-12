@@ -3021,11 +3021,12 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private fun continueFetchWhenSendCommentIsMissing() {
-        if (!monitorAutoOpenPending) return
-        val fetchWasAlreadyRunning = fetchRunning
-        android.util.Log.i("GivvyMonitor", "Send comment not detected within 5 seconds; restarting Fetch")
+        if (!monitorAutoOpenPending || !monitorTimerTapAttempted) return
+        android.util.Log.i("GivvyMonitor", "Send comment not detected within 5 seconds; pressing Android Back before resuming Fetch")
         handler.removeCallbacks(monitorVerifyRunnable)
         handler.removeCallbacks(monitorTargetWatchRunnable)
+        handler.removeCallbacks(monitorHudClearWatchRunnable)
+        monitorHudClearWatchActive = false
         monitorAutoOpenPending = false
         setMonitorGiveawayScanActive(false)
         monitorSendCommentCheckAfterElapsedRealtime = 0L
@@ -3037,11 +3038,20 @@ class TikTokNavigationService : AccessibilityService() {
         monitorSendCommentAttempted = false
         monitorSendCommentInProgress = false
         monitorSendCommentConfirmed = false
-        if (!fetchWasAlreadyRunning) step = Step.IDLE
-        toast("Send comment wasn't detected within 5 seconds. Restarting Fetch…")
-        if (!fetchWasAlreadyRunning && step == Step.IDLE) {
-            beginFetch()
+        step = Step.IDLE
+
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+            android.util.Log.w("GivvyMonitor", "Android Back failed after Send comment timeout; Fetch was not restarted")
+            toast("Send comment wasn't found within 5 seconds, but Android Back failed. Fetch was not restarted.")
+            return
         }
+
+        toast("Send comment wasn't found within 5 seconds. Back pressed; resuming Fetch…")
+        handler.postDelayed({
+            if (!automationCancelled && step == Step.IDLE && !fetchRunning && isTikTokForeground()) {
+                beginFetch()
+            }
+        }, 1000L)
     }
 
     private fun confirmMonitorGiveawayWindow(root: AccessibilityNodeInfo) {
@@ -3057,6 +3067,10 @@ class TikTokNavigationService : AccessibilityService() {
         // part of this same attempt and can run only once.
         monitorSendCommentAttempted = true
         monitorSendCommentInProgress = true
+        // A positively identified Send comment button ends the five-second
+        // missing-button window, regardless of which detection path found it.
+        monitorSendCommentCheckAfterElapsedRealtime = 0L
+        handler.removeCallbacks(monitorVerifyRunnable)
         val accessibilityAccepted = performMonitorSendCommentAccessibilityClick(button, root)
         android.util.Log.i(
             "GivvyMonitor",
