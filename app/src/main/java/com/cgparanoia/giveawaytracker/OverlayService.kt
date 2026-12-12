@@ -72,6 +72,7 @@ class OverlayService : Service() {
  private var fetchButtonView:FrameLayout?=null
  private var lifetimeStatsView:TextView?=null
  private var runStatsView:TextView?=null
+ private var runSuccessStatsView:TextView?=null
   private var monitorStatusView:TextView?=null
   private var monitorButtonView:FrameLayout?=null
   private var monitorEnabledUi=false
@@ -120,7 +121,7 @@ class OverlayService : Service() {
  // The main alert cooldown follows the selected threshold, measured from the
  // moment a main alarm is actually started—not when a timer first crosses it.
  private fun mainAlertCooldownSeconds():Int =
-  settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)+5
+  settings.getInt("alert_threshold_seconds",20).coerceIn(20,60)+5
  private fun canFireMainAlertNow():Boolean {
   val cooldownMs=mainAlertCooldownSeconds()*1000L
   val now=SystemClock.elapsedRealtime()
@@ -181,7 +182,14 @@ class OverlayService : Service() {
  }
  private fun refreshStatisticsViews() {
   lifetimeStatsView?.text=settings.getInt("stats_lifetime_entered",0).coerceAtLeast(0).toString()
-  runStatsView?.text=settings.getInt("stats_run_entered",0).coerceAtLeast(0).toString()
+  val savedElapsed=settings.getLong("stats_run_elapsed_ms",0L).coerceAtLeast(0L)
+  val startedAt=settings.getLong("stats_run_started_at_wall_ms",0L)
+  val running=settings.getBoolean("stats_run_active",false)
+  val liveElapsed=if(running && startedAt>0L)
+   (System.currentTimeMillis()-startedAt).coerceAtLeast(0L) else 0L
+  val totalSeconds=(savedElapsed+liveElapsed)/1000L
+  runStatsView?.text="%02d:%02d".format(totalSeconds/60L,totalSeconds%60L)
+  runSuccessStatsView?.text=settings.getInt("stats_run_entered",0).coerceAtLeast(0).toString()
  }
  private val fetchStateReceiver = object : BroadcastReceiver() {
   override fun onReceive(context:Context?, intent:Intent?) {
@@ -274,7 +282,7 @@ class OverlayService : Service() {
    val detectedName=intent?.getStringExtra(ScreenCaptureService.EXTRA_STREAMER)?.trim().orEmpty()
    val nameKey=normalizedName(detectedName)
    val fetchActive=settings.getBoolean("fetch_running",false)
-   val alarmThresholdSeconds=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
+   val alarmThresholdSeconds=settings.getInt("alert_threshold_seconds",20).coerceIn(20,60)
    val alreadyTracked=active.any { namesReferToSameChannel(it.name,detectedName) }
    // Fetch must not create new HUD entries for giveaways at 25 seconds or less.
    // Existing HUD rows still receive timer refreshes so their countdowns remain accurate.
@@ -381,7 +389,7 @@ class OverlayService : Service() {
  private fun maybeFireMonitorThresholdFallback(
   entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean
  ) {
-  val thresholdSeconds=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
+  val thresholdSeconds=settings.getInt("alert_threshold_seconds",20).coerceIn(20,60)
   val previousDisplayedSeconds=(previousMillis.coerceAtLeast(0L)/1000L).toInt()
   val currentDisplayedSeconds=(newMillis.coerceAtLeast(0L)/1000L).toInt()
   val reachedThreshold=(isNewEntry && currentDisplayedSeconds<=thresholdSeconds) ||
@@ -389,7 +397,7 @@ class OverlayService : Service() {
   if(reachedThreshold) startMonitorSequenceIfEligible(entry)
  }
  private fun maybeFireAlert(entry:Entry,previousMillis:Long,newMillis:Long,isNewEntry:Boolean) {
-  val thresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
+  val thresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(20,60)*1000L
   // Fire only when this stream first reaches the configured threshold.
   // A stream discovered already below threshold is treated as having reached it.
   val reachedThreshold=(isNewEntry && newMillis<=thresholdMs) ||
@@ -837,7 +845,7 @@ class OverlayService : Service() {
    when(selected) {
     "Statistics" -> {
      heading("Giveaways Entered")
-     description("Only Monitor-confirmed Send comment submissions count. Detecting a giveaway or adding it to the HUD does not increase these numbers.")
+     description("Only confirmed red Send comment button activations count as giveaway entries. Detecting a giveaway or adding it to the HUD does not increase these numbers.")
      heading("Lifetime")
      lifetimeStatsView=TextView(this).apply {
       text=settings.getInt("stats_lifetime_entered",0).coerceAtLeast(0).toString()
@@ -846,21 +854,30 @@ class OverlayService : Service() {
      }
      body.addView(lifetimeStatsView)
      heading("This Run")
+     description("Automation Time")
      runStatsView=TextView(this).apply {
-      text=settings.getInt("stats_run_entered",0).coerceAtLeast(0).toString()
+      text="00:00"
       textSize=32f; typeface=android.graphics.Typeface.DEFAULT_BOLD
       setTextColor(0xFFB8FF42.toInt()); setPadding(0,0,0,dp(8))
      }
      body.addView(runStatsView)
-     description("This Run starts when Fetch starts. Automatic end-of-row restarts and Monitor handoffs stay within the same run. A manual stop or a completed or failed sequence ends it; the last count remains visible until the next run starts.")
+     heading("Red Button Press Successes")
+     runSuccessStatsView=TextView(this).apply {
+      text=settings.getInt("stats_run_entered",0).coerceAtLeast(0).toString()
+      textSize=32f; typeface=android.graphics.Typeface.DEFAULT_BOLD
+      setTextColor(0xFFB8FF42.toInt()); setPadding(0,0,0,dp(8))
+     }
+     body.addView(runSuccessStatsView)
+     description("This Run starts when Fetch is pressed and continues through automatic Fetch restarts and Monitor handoffs. It stops when Cancel is pressed. Lifetime keeps accumulating confirmed giveaway entries across runs.")
+     refreshStatisticsViews()
     }
     "Goblin Alerts" -> {
      toggle("Mute all alerts","alerts_muted",false)
      heading("Main Alert")
      description("Choose when the main alert triggers and how it sounds.")
      val thresholdGroup=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
-     val threshold=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)
-     listOf(45,30,20,10).forEach { seconds ->
+     val threshold=settings.getInt("alert_threshold_seconds",20).coerceIn(20,60)
+     listOf(20,30,40,50,60).forEach { seconds ->
       val option=RadioButton(this).apply { text=seconds.toString()+"s"; tag="alertWhiteText"; setTextColor(Color.WHITE); id=View.generateViewId(); isChecked=seconds==threshold }
       thresholdGroup.addView(option)
       option.setOnCheckedChangeListener { _,checked -> if(checked) { settings.edit().putInt("alert_threshold_seconds",seconds).apply(); refresh() } }
@@ -1575,7 +1592,7 @@ class OverlayService : Service() {
    active.map { normalizedName(it.name) }.filter { it.isNotBlank() }.toSet()).apply()
   val rows=panel?.findViewWithTag<LinearLayout>("rows")?:return
   rows.removeAllViews()
-  val alertThresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(10,45)*1000L
+  val alertThresholdMs=settings.getInt("alert_threshold_seconds",20).coerceIn(20,60)*1000L
   val competingColor=when(settings.getInt("competing_timer_color",0).coerceIn(0,2)) {
    1 -> 0xFFB388FF.toInt()
    2 -> 0xFF00C853.toInt()
@@ -1714,6 +1731,7 @@ class OverlayService : Service() {
      .putExtra(TikTokNavigationService.EXTRA_HUD_EXPIRED_STREAM_NAME,name))
    }
    refresh()
+   refreshStatisticsViews()
   }
   override fun onFinish(){}
  }.start()}
