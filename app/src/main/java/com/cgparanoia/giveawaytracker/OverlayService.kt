@@ -285,15 +285,11 @@ class OverlayService : Service() {
    val fetchActive=settings.getBoolean("fetch_running",false)
    val alarmThresholdSeconds=settings.getInt("alert_threshold_seconds",20).coerceIn(20,60)
    val alreadyTracked=active.any { namesReferToSameChannel(it.name,detectedName) }
-   // Fetch must not create new HUD entries for giveaways at 25 seconds or less.
-   // Existing HUD rows still receive timer refreshes so their countdowns remain accurate.
-   if(fetchActive && !alreadyTracked && seconds in 1..25) {
-    updateHudNotification("HUD skipped $detectedName: 25-second minimum")
-    return
-   }
-   if(fetchActive && !alreadyTracked &&
-      settings.getBoolean("fetch_skip_below_alarm_enabled",false) &&
-      seconds>0 && seconds<alarmThresholdSeconds) {
+   // During Fetch, only timers strictly above the active Goblin Alerts threshold
+   // may become new HUD rows. Shorter timers are handled by Fetch's Monitor
+   // handoff rule; boundary/gap timers are skipped without entering the HUD.
+   if(fetchActive && !alreadyTracked && seconds <= alarmThresholdSeconds) {
+    updateHudNotification("HUD skipped $detectedName: timer did not exceed the ${alarmThresholdSeconds}-second transfer threshold")
     return
    }
    if(nameKey.isNotBlank() && nameKey in ignoredNames) {
