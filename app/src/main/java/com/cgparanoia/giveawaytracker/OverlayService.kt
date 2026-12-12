@@ -285,16 +285,27 @@ class OverlayService : Service() {
    val fetchActive=settings.getBoolean("fetch_running",false)
    val alarmThresholdSeconds=settings.getInt("alert_threshold_seconds",20).coerceIn(20,60)
    val alreadyTracked=active.any { namesReferToSameChannel(it.name,detectedName) }
-   // Fetch must not create new HUD entries for giveaways at 25 seconds or less.
-   // Existing HUD rows still receive timer refreshes so their countdowns remain accurate.
-   if(fetchActive && !alreadyTracked && seconds in 1..25) {
-    updateHudNotification("HUD skipped $detectedName: 25-second minimum")
+   // During Fetch, only timers strictly above the active Goblin Alerts threshold
+   // may become new HUD rows. Shorter timers are handled by Fetch's Monitor
+   // handoff rule; boundary/gap timers are skipped without entering the HUD.
+   if(fetchActive && !alreadyTracked && seconds <= alarmThresholdSeconds) {
+    updateHudNotification("HUD skipped $detectedName: timer did not exceed the ${alarmThresholdSeconds}-second transfer threshold")
     return
    }
-   if(fetchActive && !alreadyTracked &&
-      settings.getBoolean("fetch_skip_below_alarm_enabled",false) &&
-      seconds>0 && seconds<alarmThresholdSeconds) {
-    return
+   if(fetchActive && !alreadyTracked && seconds > alarmThresholdSeconds &&
+      settings.getBoolean("smart_conflict_resolution_enabled",true)) {
+    val candidateDeadline=capturedAt+seconds*1000L
+    val now=SystemClock.elapsedRealtime()
+    val conflictWindowMs=mainAlertCooldownSeconds()*1000L
+    val conflict=active.firstOrNull { existing ->
+     existing.deadlineElapsedRealtime>now &&
+      kotlin.math.abs(existing.deadlineElapsedRealtime-candidateDeadline)<=conflictWindowMs
+    }
+    if(conflict!=null) {
+     updateHudNotification("Fetch blocked $detectedName: Smart Conflict Resolution found a nearby HUD timer")
+     android.util.Log.i("GivvyFetch","Blocked HUD transfer for $detectedName: conflicts with ${conflict.name} inside the ${mainAlertCooldownSeconds()}s alert-plus-buffer window")
+     return
+    }
    }
    if(nameKey.isNotBlank() && nameKey in ignoredNames) {
     updateHudNotification("HUD skipped an ignored stream")

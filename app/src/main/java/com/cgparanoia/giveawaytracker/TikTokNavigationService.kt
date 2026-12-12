@@ -131,6 +131,7 @@ class TikTokNavigationService : AccessibilityService() {
             android.util.Log.i("GivvyMonitor", "Monitor cleanup complete; waiting 3 seconds before one Back press")
             handler.postDelayed({
                 if (!monitorHudHandoffPending) return@postDelayed
+                if (dispatchNextPendingMonitorAlarmIfEligible()) return@postDelayed
                 if (automationCancelled || !isTikTokForeground()) {
                     android.util.Log.w("GivvyMonitor", "Handoff cancelled before Back: automation cancelled or TikTok not foreground")
                     monitorHudHandoffPending = false
@@ -264,6 +265,8 @@ class TikTokNavigationService : AccessibilityService() {
     }
 
     private enum class Step { IDLE, OPEN_INBOX, FETCH_VERIFY_LIVE, FETCH_WAIT_TIMER, FETCH_ADVANCING, FETCH_SETTLING_NEXT_LIVE, MONITOR_WAIT_TIMER, OPEN_INBOX_SEARCH, ENTER_QUERY, SELECT_RESULT, OPEN_CREATOR_PROFILE, OPEN_LIVE, VERIFY_LIVE, OPEN_SAVED_LIVE }
+    private data class PendingMonitorAlarm(val name: String, val deadlineElapsedRealtime: Long)
+    private val pendingMonitorAlarms = mutableListOf<PendingMonitorAlarm>()
 
     private val identityReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -284,14 +287,20 @@ class TikTokNavigationService : AccessibilityService() {
                 return
             }
             if (intent?.action != ACTION_NAVIGATE) return
-            setMonitorGiveawayScanActive(false)
-            if (automationCancelled && intent.getBooleanExtra(EXTRA_MONITOR_AUTO_OPEN, false)) return
+            val requestedMonitorAlarm = intent.getBooleanExtra(EXTRA_MONITOR_AUTO_OPEN, false)
+            if (automationCancelled && requestedMonitorAlarm) return
             val name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty()
             if (name.isBlank()) {
                 toast("No stream name is available")
                 return
             }
-            monitorAutoOpenPending = intent.getBooleanExtra(EXTRA_MONITOR_AUTO_OPEN, false)
+            val requestedDeadline = intent.getLongExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L)
+            if (requestedMonitorAlarm && (monitorAutoOpenPending || monitorHudHandoffPending)) {
+                enqueuePendingMonitorAlarm(name, requestedDeadline)
+                return
+            }
+            setMonitorGiveawayScanActive(false)
+            monitorAutoOpenPending = requestedMonitorAlarm
             // A Monitor alarm takes ownership away from Fetch. Stop Fetch without
             // navigating away from the current TikTok screen; Monitor's own
             // beginNavigation flow will perform the required Inbox handoff.
@@ -303,7 +312,7 @@ class TikTokNavigationService : AccessibilityService() {
                 )
             }
             monitorTimerTapInProgress = false
-            monitorDeadlineElapsedRealtime = intent.getLongExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, 0L)
+            monitorDeadlineElapsedRealtime = requestedDeadline
             monitorLastTimerTapAt = 0L
             monitorTimerTapAttempted = false
             monitorGiveawayTapLocked = false
@@ -624,26 +633,30 @@ class TikTokNavigationService : AccessibilityService() {
         if (!fetchRunning || isMonitorSendCommentCheckActive()) return
         stopFetchGiveawayAnimationObservation()
         val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
-        if (seconds in 1..25 && !hudAlreadyContains(name) &&
-            step in setOf(Step.FETCH_WAIT_TIMER, Step.FETCH_VERIFY_LIVE, Step.FETCH_SETTLING_NEXT_LIVE)) {
-            toast("$name has $seconds seconds remaining. Fetch only transfers streams with more than 25 seconds remaining. Skipping this LIVE…")
-            advanceFetchToNextLive()
-            return
-        }
-        val alarmThresholdSeconds = prefs.getInt("alert_threshold_seconds", 20).coerceIn(10, 45)
-        if (prefs.getBoolean("fetch_skip_below_alarm_enabled", false) &&
-            seconds > 0 && seconds < alarmThresholdSeconds &&
-            step in setOf(Step.FETCH_WAIT_TIMER, Step.FETCH_VERIFY_LIVE, Step.FETCH_SETTLING_NEXT_LIVE)) {
-            toast("$name has $seconds seconds remaining, below the ${alarmThresholdSeconds}-second Goblin Alarm setting. Skipping this LIVE…")
-            advanceFetchToNextLive()
-            return
-        }
+        val alarmThresholdSeconds = prefs.getInt("alert_threshold_seconds", 20).coerceIn(20, 60)
         if (hudAlreadyContains(name)) {
             toast("$name is already in the HUD. Skipping the giveaway scan and moving on…")
             advanceFetchToNextLive()
             return
         }
-        beginFetchTransferVerification(name, receiptConfirmed = false, pinkBagDetected = pinkBagDetected)
+
+        // HUD transfer and short-timer Monitor handoff use the same live alert
+        // setting. The 4-second offset leaves a deliberate no-action gap below
+        // the HUD threshold; the lower handoff boundary is strictly above 6s.
+        if (seconds > alarmThresholdSeconds) {
+            beginFetchTransferVerification(name, receiptConfirmed = false, pinkBagDetected = pinkBagDetected)
+            return
+        }
+        val monitorHandoffUpperExclusive = alarmThresholdSeconds - 4
+        if (seconds > 6 && seconds < monitorHandoffUpperExclusive) {
+            val deadline = android.os.SystemClock.elapsedRealtime() + seconds * 1000L
+            toast("$name has $seconds seconds remaining, below the ${alarmThresholdSeconds}-second Goblin Alerts setting. Stopping Fetch and handing this LIVE to Monitor…")
+            onFetchThresholdAlert(name, deadline)
+            return
+        }
+
+        toast("$name has $seconds seconds remaining. It does not meet the HUD-transfer or immediate Monitor-handoff range. Skipping this LIVE…")
+        advanceFetchToNextLive()
     }
 
     private fun hudAlreadyContains(name: String): Boolean {
@@ -1341,6 +1354,61 @@ class TikTokNavigationService : AccessibilityService() {
         else toast("Opening the LIVE stream just left of carousel center: ${first.second}")
     }
 
+    private fun enqueuePendingMonitorAlarm(name: String, deadlineElapsedRealtime: Long) {
+        val key = normalize(name)
+        if (key.isBlank() || deadlineElapsedRealtime <= 0L) return
+        if (monitorAutoOpenPending && normalize(targetName) == key) {
+            android.util.Log.i("GivvyMonitor", "Ignoring duplicate alarm for the Monitor target already in progress: $name")
+            return
+        }
+        if (pendingMonitorAlarms.any { normalize(it.name) == key }) {
+            android.util.Log.i("GivvyMonitor", "Ignoring duplicate queued HUD alarm for $name")
+            return
+        }
+        if (pendingMonitorAlarms.size >= 10) {
+            android.util.Log.w("GivvyMonitor", "Pending HUD alarm queue is full; dropping $name")
+            toast("Monitor is busy and its pending alarm queue is full. Skipping $name.")
+            return
+        }
+        pendingMonitorAlarms.add(PendingMonitorAlarm(name, deadlineElapsedRealtime))
+        val remaining = ((deadlineElapsedRealtime - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L) / 1000L)
+        android.util.Log.i("GivvyMonitor", "Queued HUD alarm for $name while Monitor owns TikTok; about ${remaining}s remain")
+        toast("Monitor is busy. Queued the HUD alarm for $name.")
+    }
+
+    // Called only after the current Monitor attempt has released TikTok.
+    // A queued alarm is usable only when its original HUD deadline is still
+    // at least 20 seconds away; stale alarms are discarded permanently.
+    private fun dispatchNextPendingMonitorAlarmIfEligible(): Boolean {
+        if (automationCancelled) return false
+        while (pendingMonitorAlarms.isNotEmpty()) {
+            val pending = pendingMonitorAlarms.removeAt(0)
+            val remainingMs = pending.deadlineElapsedRealtime - android.os.SystemClock.elapsedRealtime()
+            if (remainingMs < 20_000L) {
+                val remainingSeconds = (remainingMs.coerceAtLeast(0L) / 1000L)
+                android.util.Log.i("GivvyMonitor", "Discarding pending HUD alarm for ${pending.name}: only ${remainingSeconds}s remain; 20s minimum required")
+                toast("Pending alarm for ${pending.name} abandoned: fewer than 20 seconds remain.")
+                continue
+            }
+
+            val remainingSeconds = remainingMs / 1000L
+            android.util.Log.i("GivvyMonitor", "Releasing Monitor for pending HUD alarm ${pending.name}; ${remainingSeconds}s remain")
+            toast("Monitor finished. Starting pending alarm for ${pending.name} with ${remainingSeconds}s remaining…")
+            // Clear the completion guard before broadcasting so requestReceiver
+            // starts this alarm instead of adding it back to the queue.
+            monitorHudHandoffPending = false
+            monitorHudClearWatchActive = false
+            sendBroadcast(Intent(ACTION_NAVIGATE)
+                .setPackage(packageName)
+                .putExtra(EXTRA_NAME, pending.name)
+                .putExtra(EXTRA_MONITOR_AUTO_OPEN, true)
+                .putExtra(EXTRA_MONITOR_DEADLINE_ELAPSED_REALTIME, pending.deadlineElapsedRealtime)
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
+            return true
+        }
+        return false
+    }
+
     private fun onFetchThresholdAlert(name: String, deadlineElapsedRealtime: Long) {
         if (automationCancelled || !fetchRunning) return
         val channel = name.trim().removePrefix("@").trim()
@@ -1349,6 +1417,7 @@ class TikTokNavigationService : AccessibilityService() {
         // Stop Fetch first, then hand its exact threshold-triggering HUD entry
         // directly into Monitor's normal LIVE-verification/giveaway-entry flow.
         val alreadyOnTarget = isCurrentTikTokLive(channel)
+        targetName = channel
         stopFetch("Fetch stopped by threshold alert for $channel. Monitor taking over…", returnToInbox = false, preserveStatsRun = true)
 
         setMonitorGiveawayScanActive(false)
@@ -1482,6 +1551,7 @@ class TikTokNavigationService : AccessibilityService() {
         fetchTransferReceiptConfirmed = false
         pendingFetchPinkBagDetected = false
         monitorAutoOpenPending = false
+        pendingMonitorAlarms.clear()
         setMonitorGiveawayScanActive(false)
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
@@ -3296,6 +3366,7 @@ class TikTokNavigationService : AccessibilityService() {
         monitorSendCommentInProgress = false
         step = Step.IDLE
         toast("$message Returning to Fetch…")
+        if (dispatchNextPendingMonitorAlarmIfEligible()) return
 
         if (!isTikTokForeground()) {
             android.util.Log.w("GivvyMonitor", "HUD target expired, but TikTok is not foreground; Fetch handoff deferred")
@@ -3451,6 +3522,7 @@ class TikTokNavigationService : AccessibilityService() {
         coldLaunchHandoffStarted = false
         handler.removeCallbacksAndMessages(null)
         toast(message)
+        if (dispatchNextPendingMonitorAlarmIfEligible()) return
     }
 
     private fun toast(message: String) {
@@ -3476,7 +3548,8 @@ class TikTokNavigationService : AccessibilityService() {
             coldLaunchHandoffStarted = false
             step = Step.IDLE
             monitorAutoOpenPending = false
-        setMonitorGiveawayScanActive(false)
+            pendingMonitorAlarms.clear()
+            setMonitorGiveawayScanActive(false)
             monitorSendCommentConfirmed = false
             monitorTimerTapInProgress = false
             monitorDeadlineElapsedRealtime = 0L
