@@ -107,7 +107,8 @@ class OverlayService : Service() {
  private val active=mutableListOf<Entry>()
  // A manually removed stream is suppressed from automatic re-adds briefly.
  private val removedStreamCooldowns=mutableMapOf<String,Long>()
- private val removedStreamCooldownMs=10_000L
+ // Manual and automatic HUD removals share the approved five-second re-add block.
+ private val removedStreamCooldownMs=5_000L
  private val ignoredNames by lazy {
   settings.getStringSet("ignored_streams", emptySet())?.toMutableSet() ?: mutableSetOf()
  }
@@ -156,6 +157,15 @@ class OverlayService : Service() {
   if(favorite) editor.putString("favorite_display_$key",name) else editor.remove("favorite_display_$key")
   editor.apply()
   refresh()
+ }
+ private fun removeStreamFromHud(name:String) {
+  val key=normalizedName(name)
+  if(key.isBlank())return
+  val now=SystemClock.elapsedRealtime()
+  removedStreamCooldowns[key]=now+removedStreamCooldownMs
+  active.removeAll { normalizedName(it.name)==key }
+  refresh()
+  GoblinNotice.show(this, "$name removed from the HUD for now.", Toast.LENGTH_SHORT)
  }
  private fun ignoreStream(name:String) {
   val key=normalizedName(name)
@@ -1423,10 +1433,12 @@ class OverlayService : Service() {
   val menu=PopupMenu(this,anchor)
   menu.menu.add(Menu.NONE,1,0,if(isFavorite(name)) "Unfavorite" else "Favorite")
   menu.menu.add(Menu.NONE,2,1,"Ignore")
+  menu.menu.add(Menu.NONE,3,2,"Remove")
   menu.setOnMenuItemClickListener { item ->
    when(item.itemId) {
     1 -> { setFavoriteStream(name,!isFavorite(name)); true }
     2 -> { showIgnoreConfirmation(name); true }
+    3 -> { removeStreamFromHud(name); true }
     else -> false
    }
   }
@@ -1529,12 +1541,14 @@ class OverlayService : Service() {
    conflictBlocks.forEach { block ->
     if(block.size==2) {
      val favorites=block.filter { isFavorite(it.name) }
-     if(favorites.size==1) {
-      entriesToRemove.add(block.first { !isFavorite(it.name) })
-     } else {
-      // Keep the existing longer-timer removal and tie behavior when both
-      // streams have the same favorite status.
-      entriesToRemove.add(block.maxBy { it.millis })
+     when(favorites.size) {
+      1 -> entriesToRemove.add(block.first { !isFavorite(it.name) })
+      2 -> {
+       // When both streams are favorites, keep the shortest timer and remove
+       // the longer one. Favorite status is retained for any later re-add.
+       entriesToRemove.add(block.maxBy { it.millis })
+      }
+      else -> entriesToRemove.add(block.maxBy { it.millis })
      }
     } else {
      val remaining=block.filterNot { candidate ->
