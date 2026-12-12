@@ -963,7 +963,7 @@ class TikTokNavigationService : AccessibilityService() {
         val prefs = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("carousel_thumbnail_scan_active", false)) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now < carouselThumbnailTapAllowedAt || now - lastCarouselThumbnailFrameAt < 350L) return
+        if (now < carouselThumbnailTapAllowedAt || now - lastCarouselThumbnailFrameAt < 120L) return
         lastCarouselThumbnailFrameAt = now
         if (!isTikTokForeground()) return
         val root = rootInActiveWindow ?: return
