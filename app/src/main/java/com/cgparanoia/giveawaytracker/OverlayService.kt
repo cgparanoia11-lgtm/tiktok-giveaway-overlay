@@ -976,6 +976,9 @@ class OverlayService : Service() {
      description("Conflicting stream rows are removed from the HUD only. They are not added to the Ignore List and may be detected again later.")
     }
     "Automation" -> {
+     heading("Fetch Detection")
+     description("When enabled, Fetch first watches for giveaway animation for 3 seconds, then uses the existing 8-second giveaway timer detection window. When disabled, Fetch skips the animation check and uses only the 8-second timer detection window.")
+     toggle("3-Second Animation Detection","fetch_giveaway_animation_detection_enabled",false)
      heading("Carousel Automation")
      description("Adjust carousel movement. Wait Time is the fallback only when TikTok doesn't expose a detectable refresh indicator; otherwise Goblin scans as soon as refresh finishes.")
      slider("Wait Time","automation_wait_time_seconds",1,5,3,"s")
