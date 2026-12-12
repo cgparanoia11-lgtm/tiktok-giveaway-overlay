@@ -107,7 +107,8 @@ class OverlayService : Service() {
  private val active=mutableListOf<Entry>()
  // A manually removed stream is suppressed from automatic re-adds briefly.
  private val removedStreamCooldowns=mutableMapOf<String,Long>()
- private val removedStreamCooldownMs=10_000L
+ // Manual and automatic HUD removals share the approved five-second re-add block.
+ private val removedStreamCooldownMs=5_000L
  private val ignoredNames by lazy {
   settings.getStringSet("ignored_streams", emptySet())?.toMutableSet() ?: mutableSetOf()
  }
@@ -156,6 +157,14 @@ class OverlayService : Service() {
   if(favorite) editor.putString("favorite_display_$key",name) else editor.remove("favorite_display_$key")
   editor.apply()
   refresh()
+ }
+ private fun removeStreamFromHud(name:String) {
+  val key=normalizedName(name)
+  if(key.isBlank())return
+  removedStreamCooldowns[key]=SystemClock.elapsedRealtime()+removedStreamCooldownMs
+  active.removeAll { normalizedName(it.name)==key }
+  refresh()
+  GoblinNotice.show(this, "$name removed from the HUD for now.", Toast.LENGTH_SHORT)
  }
  private fun ignoreStream(name:String) {
   val key=normalizedName(name)
