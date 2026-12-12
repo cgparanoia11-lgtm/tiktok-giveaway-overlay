@@ -67,60 +67,101 @@ class TikTokNavigationService : AccessibilityService() {
     // If it is not positively detected, release the bag-tap lock and keep scanning.
     private var monitorSendCommentCheckAfterElapsedRealtime = 0L
     // After Send comment succeeds, wait for this exact stream's HUD row to vanish.
+    // The HUD handoff remains independently guarded while Monitor state is cleaned up.
     private var monitorHudClearWatchActive = false
+    private var monitorHudHandoffPending = false
+    private var monitorHudAbsentSinceElapsedRealtime = 0L
     private val monitorHudClearWatchRunnable = object : Runnable {
         override fun run() {
-            if (!monitorHudClearWatchActive || !monitorAutoOpenPending ||
-                !monitorSendCommentConfirmed) {
-                monitorHudClearWatchActive = false
+            if (!monitorHudClearWatchActive || monitorHudHandoffPending ||
+                !monitorAutoOpenPending || !monitorSendCommentConfirmed) {
+                if (!monitorHudHandoffPending) monitorHudClearWatchActive = false
                 return
             }
+
             val wanted = normalize(targetName)
             val activeNames = getSharedPreferences("overlay_settings", Context.MODE_PRIVATE)
                 .getStringSet("active_hud_names", emptySet()) ?: emptySet()
             val stillInHud = wanted.isNotBlank() && activeNames.any { normalize(it) == wanted }
-            if (!stillInHud) {
-                // Keep the watcher marked active during the three-second delay so
-                // the HUD-expiry callback cannot schedule a second Back handoff.
-                android.util.Log.i("GivvyMonitor", "Associated HUD row cleared; waiting 3 seconds before one Back press")
-                toast("HUD entry cleared. Waiting 3 seconds before returning to Fetch…")
-                handler.postDelayed({
-                    monitorHudClearWatchActive = false
-                    if (!monitorAutoOpenPending || !monitorSendCommentConfirmed ||
-                        fetchRunning || step != Step.MONITOR_WAIT_TIMER || !isTikTokForeground()) return@postDelayed
-                    if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-                        toast("Monitor couldn't press Back after the HUD cleared. Fetch was not restarted.")
-                        monitorAutoOpenPending = false
-        setMonitorGiveawayScanActive(false)
-                        monitorSendCommentConfirmed = false
-                        step = Step.IDLE
-                        return@postDelayed
-                    }
-                    monitorAutoOpenPending = false
-        setMonitorGiveawayScanActive(false)
-                    monitorSendCommentConfirmed = false
-                    monitorSendCommentAttempted = false
-                    monitorSendCommentInProgress = false
-                    monitorTimerTapInProgress = false
-                    monitorDeadlineElapsedRealtime = 0L
-                    monitorLastTimerTapAt = 0L
-                    monitorTimerTapAttempted = false
-                    monitorGiveawayTapLocked = false
-                    handler.removeCallbacks(monitorVerifyRunnable)
-                    handler.removeCallbacks(monitorTargetWatchRunnable)
-                    step = Step.IDLE
-                    toast("Back pressed once. Waiting 1 second, then pressing HUD Fetch…")
-                    handler.postDelayed({
-                        if (step == Step.IDLE && !fetchRunning) {
-                            sendBroadcast(Intent(ACTION_MONITOR_PRESS_FETCH)
-                                .setPackage(packageName)
-                                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
-                        }
-                    }, 1000L)
-                }, 3000L)
+
+            if (stillInHud) {
+                // A transient HUD refresh/reappearance restarts the full confirmation period.
+                monitorHudAbsentSinceElapsedRealtime = 0L
+                handler.postDelayed(this, 250L)
                 return
             }
-            handler.postDelayed(this, 250L)
+
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (monitorHudAbsentSinceElapsedRealtime == 0L) {
+                monitorHudAbsentSinceElapsedRealtime = now
+                android.util.Log.i("GivvyMonitor", "Associated HUD row disappeared; confirming absence for 1 second")
+                handler.postDelayed(this, 250L)
+                return
+            }
+
+            val absentFor = now - monitorHudAbsentSinceElapsedRealtime
+            if (absentFor < 1_000L) {
+                handler.postDelayed(this, (1_000L - absentFor).coerceAtMost(250L))
+                return
+            }
+
+            // Cleanup happens BEFORE the post-cleanup pause, Back, and Fetch restart.
+            // Keep the separate handoff guard alive so cleanup cannot cancel its own delayed work.
+            monitorHudHandoffPending = true
+            monitorHudClearWatchActive = true
+            android.util.Log.i("GivvyMonitor", "HUD row stayed absent for 1 second; cleaning Monitor state before 3-second pause")
+            toast("HUD entry confirmed cleared. Cleaning up before returning to Fetch…")
+
+            handler.removeCallbacks(monitorVerifyRunnable)
+            handler.removeCallbacks(monitorTargetWatchRunnable)
+            monitorAutoOpenPending = false
+            setMonitorGiveawayScanActive(false)
+            monitorSendCommentConfirmed = false
+            monitorSendCommentCheckAfterElapsedRealtime = 0L
+            monitorTimerTapInProgress = false
+            monitorDeadlineElapsedRealtime = 0L
+            monitorLastTimerTapAt = 0L
+            monitorTimerTapAttempted = false
+            monitorGiveawayTapLocked = false
+            monitorSendCommentAttempted = false
+            monitorSendCommentInProgress = false
+            monitorHudAbsentSinceElapsedRealtime = 0L
+            step = Step.IDLE
+
+            android.util.Log.i("GivvyMonitor", "Monitor cleanup complete; waiting 3 seconds before one Back press")
+            handler.postDelayed({
+                if (!monitorHudHandoffPending) return@postDelayed
+                if (automationCancelled || !isTikTokForeground()) {
+                    android.util.Log.w("GivvyMonitor", "Handoff cancelled before Back: automation cancelled or TikTok not foreground")
+                    monitorHudHandoffPending = false
+                    monitorHudClearWatchActive = false
+                    return@postDelayed
+                }
+                if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                    android.util.Log.w("GivvyMonitor", "Back failed after HUD removal and cleanup; Fetch was not restarted")
+                    toast("Goblin couldn't press Back after cleanup. Fetch was not restarted.")
+                    monitorHudHandoffPending = false
+                    monitorHudClearWatchActive = false
+                    return@postDelayed
+                }
+
+                android.util.Log.i("GivvyMonitor", "Back pressed once; waiting 1 second before restarting Fetch")
+                toast("Back pressed once. Waiting 1 second, then restarting Fetch…")
+                handler.postDelayed({
+                    if (!monitorHudHandoffPending) return@postDelayed
+                    if (!automationCancelled && step == Step.IDLE && !fetchRunning && isTikTokForeground()) {
+                        monitorHudHandoffPending = false
+                        monitorHudClearWatchActive = false
+                        sendBroadcast(Intent(ACTION_MONITOR_PRESS_FETCH)
+                            .setPackage(packageName)
+                            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
+                    } else {
+                        android.util.Log.w("GivvyMonitor", "Fetch restart skipped: automation cancelled, Fetch already running, or TikTok not foreground")
+                        monitorHudHandoffPending = false
+                        monitorHudClearWatchActive = false
+                    }
+                }, 1_000L)
+            }, 3_000L)
         }
     }
     // One-shot diagnostics for the current Monitor run.
@@ -402,7 +443,12 @@ class TikTokNavigationService : AccessibilityService() {
         handler.removeCallbacks(monitorTargetWatchRunnable)
         handler.removeCallbacks(monitorHudClearWatchRunnable)
         monitorHudClearWatchActive = false
+        monitorHudHandoffPending = false
+        monitorHudAbsentSinceElapsedRealtime = 0L
         monitorAutoOpenPending = false
+        monitorHudClearWatchActive = false
+        monitorHudHandoffPending = false
+        monitorHudAbsentSinceElapsedRealtime = 0L
         setMonitorGiveawayScanActive(false)
         monitorTimerTapInProgress = false
         monitorDeadlineElapsedRealtime = 0L
@@ -2993,7 +3039,8 @@ class TikTokNavigationService : AccessibilityService() {
 
     private fun startMonitorHudClearWatch() {
         if (!monitorAutoOpenPending || !monitorSendCommentConfirmed ||
-            step != Step.MONITOR_WAIT_TIMER || monitorHudClearWatchActive) return
+            step != Step.MONITOR_WAIT_TIMER || monitorHudClearWatchActive || monitorHudHandoffPending) return
+        monitorHudAbsentSinceElapsedRealtime = 0L
         monitorHudClearWatchActive = true
         handler.removeCallbacks(monitorHudClearWatchRunnable)
         android.util.Log.i("GivvyMonitor", "Waiting for HUD removal of ${normalize(targetName)} before Back/Fetch")
